@@ -39,7 +39,7 @@ Fixed
 - Logging a character the console can't encode (e.g. ``→`` on a redirected Windows stdout) printed a ``--- Logging error ---`` traceback instead of the message; such characters are now escaped (:gh:`721` by :user:`wesselvannierop`)
 - :class:`zea.metrics.Metrics` gave wrong LPIPS and UltraPIPS values when ``image_range`` was not ``(0, 255)``: the images were translated twice (:gh:`715` by :user:`tristan-deep`)
 - The default ``elevation_angle_limits`` (and so ``ylims``) of a 3D grid are the transmits' elevation angles, and the default ``lateral_angle_limits`` their angles projected onto the x-z plane, where before the spherical ``azimuth_angles`` φ was used as if it were an elevation angle. Without ``polar_angles``, ``elevation_angle_limits`` is ``None`` (:gh:`712` by :user:`wesselvannierop`)
-- Conversion of elevation-steered Verasonics data: ``polar_angles`` and ``azimuth_angles`` now hold the spherical transmit angles converted from ``TX.Steer``, where ``azimuth_angles`` used to hold the elevation steering angle. Files converted from elevation-steered acquisitions need to be reconverted (:gh:`PRNUM` by :user:`wesselvannierop`)
+- Conversion of elevation-steered Verasonics data: ``polar_angles`` and ``azimuth_angles`` now hold the spherical transmit angles converted from ``TX.Steer``, where ``azimuth_angles`` used to hold the elevation steering angle. Files converted from elevation-steered acquisitions need to be reconverted (:gh:`713` by :user:`wesselvannierop`)
 
 
 v0.1.9 (2026-11-10)
