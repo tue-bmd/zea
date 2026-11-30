@@ -232,8 +232,8 @@ To find where a transmit falls on the grid, convert its spherical angles:
 
 .. math::
 
-   \text{polar} = \operatorname{atan}(\tan\theta\cos\phi), \qquad
-   \text{elevation} = \operatorname{atan}(\tan\theta\sin\phi)
+   \operatorname{atan}(x/z) = \operatorname{atan}(\tan\theta\cos\phi), \qquad
+   \operatorname{atan}(y/z) = \operatorname{atan}(\tan\theta\sin\phi)
 
 A transmit steered only along the array has a grid polar angle equal to :math:`\theta`.
 Once it is also steered in elevation, the two differ.
@@ -254,6 +254,11 @@ Once it is also steered in elevation, the two differ.
    along the array (``x``). We instead follow the
    `spherical coordinate system <https://en.wikipedia.org/wiki/Spherical_coordinate_system>`_ where
    azimuth :math:`\phi` is the rotation around the ``z`` axis.
+
+   "Elevation" keeps its ultrasound meaning: the tilt toward ``y``, across the array,
+   :math:`\operatorname{atan}(y/z)`. The spherical coordinate system uses the same word for
+   the complement of the polar angle, :math:`\pi/2 - \theta`, measured from the x-y plane;
+   zea does not use that angle.
 
 
 
