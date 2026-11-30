@@ -497,8 +497,7 @@ class ScanConvert(Operation):
                 "Pre-compute coordinates and pass them explicitly, or disable JIT."
             )
 
-        # The deprecated names only come from explicit inputs (e.g. an old config), which
-        # override the values Parameters derives under the current names, as they used to.
+        # Deprecated names (old configs) override the derived ones.
         limits = {
             "rlims": rlims,
             "polar_limits": polar_limits,

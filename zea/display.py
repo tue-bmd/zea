@@ -628,11 +628,7 @@ def compute_scan_convert_3d_coordinates(
 ):
     """Precompute coordinates for 3d scan conversion from frustum coordinates.
 
-    The volume is indexed by radius, the polar angle ``atan(x / z)`` and the elevation
-    angle ``atan(y / z)`` (see :func:`frustum_to_xyz`). Both angles are
-    projections onto the x-z and y-z planes, not the spherical ``polar_angles`` and
-    ``azimuth_angles`` of the transmits; at elevation 0 the volume reduces to the 2D sector
-    of :func:`scan_convert_2d`.
+    The volume is indexed by radius, polar and elevation angle (see :func:`frustum_to_xyz`).
 
     Args:
         image_shape (tuple): Shape of the volume, ``(..., n_r, n_polar, n_elevation)``.
@@ -749,9 +745,7 @@ def scan_convert_3d(
     Perform scan conversion on a 3D ultrasound image from frustum coordinates
     (radius, polar angle, elevation angle) to Cartesian coordinates (z, x, y).
 
-    The polar angle ``atan(x / z)`` and the elevation angle ``atan(y / z)`` (see
-    :func:`frustum_to_xyz`) are projections onto the x-z and y-z planes, not the
-    spherical ``polar_angles`` and ``azimuth_angles`` of the transmits.
+    See :func:`frustum_to_xyz` for the angles.
 
     Args:
         image (ndarray): The input 3D ultrasound image in frustum coordinates.
@@ -1228,14 +1222,13 @@ def inverse_scan_convert_2d(
 def frustum_to_xyz(radius, polar, elevation):
     """Convert frustum coordinates (radius, polar angle, elevation angle) to (x, y, z).
 
-    The polar angle ``atan(x / z)`` and the elevation angle ``atan(y / z)`` are projections
-    onto the x-z and y-z planes, not the spherical ``polar_angles`` and ``azimuth_angles``
-    of the transmits (see :ref:`angle-conventions`). Angles are defined in radians.
+    The angles are projections onto the x-z and y-z planes, not the spherical angles of
+    the transmits (see :ref:`angle-conventions`).
 
     Args:
         radius (ndarray): Radial coordinates of the points to convert.
-        polar (ndarray): Polar angles ``atan(x / z)`` of the points to convert.
-        elevation (ndarray): Elevation angles ``atan(y / z)`` of the points to convert.
+        polar (ndarray): Polar angles ``atan(x / z)`` [rad].
+        elevation (ndarray): Elevation angles ``atan(y / z)`` [rad].
 
     Returns:
         x (ndarray): X coordinates of the converted points.
@@ -1256,12 +1249,9 @@ def frustum_to_xz(radius, polar):
     """Convert polar coordinates (radius, polar angle) to (x, z): the 2D case of
     :func:`frustum_to_xyz`, at elevation 0.
 
-    The polar angle ``atan(x / z)`` is signed, positive toward +x. Angles are defined in
-    radians.
-
     Args:
         radius (ndarray): Radial coordinates of the points to convert.
-        polar (ndarray): Polar angles ``atan(x / z)`` of the points to convert.
+        polar (ndarray): Polar angles ``atan(x / z)`` [rad], positive toward +x.
 
     Returns:
         x (ndarray): X coordinates of the converted points.
@@ -1280,9 +1270,6 @@ def xz_to_frustum(x, z, polar_limits):
     """Convert (x, z) to polar coordinates (radius, polar angle), the inverse of
     :func:`frustum_to_xz`.
 
-    The polar angle ``atan(x / z)`` is signed, positive toward +x. Angles are defined in
-    radians.
-
     Args:
         x (ndarray): X coordinates of the points to convert.
         z (ndarray): Z coordinates of the points to convert.
@@ -1293,7 +1280,7 @@ def xz_to_frustum(x, z, polar_limits):
 
     Returns:
         radius (ndarray): Radial coordinates of the converted points.
-        polar (ndarray): Polar angles ``atan(x / z)`` of the converted points.
+        polar (ndarray): Polar angles ``atan(x / z)`` [rad].
     """
     if ops.size(x) != ops.size(z):
         raise ValueError("Number of elements in x and z should be the same")
@@ -1314,10 +1301,6 @@ def xyz_to_frustum(x, y, z, polar_limits, elevation_limits):
     """Convert (x, y, z) to frustum coordinates (radius, polar angle, elevation angle), the
     inverse of :func:`frustum_to_xyz`.
 
-    The polar angle ``atan(x / z)`` and the elevation angle ``atan(y / z)`` are projections
-    onto the x-z and y-z planes (see :ref:`angle-conventions`). Angles are defined in
-    radians.
-
     Args:
         x (ndarray): X coordinates of the points to convert.
         y (ndarray): Y coordinates of the points to convert.
@@ -1330,8 +1313,8 @@ def xyz_to_frustum(x, y, z, polar_limits, elevation_limits):
 
     Returns:
         radius (ndarray): Radial coordinates of the converted points.
-        polar (ndarray): Polar angles ``atan(x / z)`` of the converted points.
-        elevation (ndarray): Elevation angles ``atan(y / z)`` of the converted points.
+        polar (ndarray): Polar angles ``atan(x / z)`` [rad].
+        elevation (ndarray): Elevation angles ``atan(y / z)`` [rad].
     """
     if ops.size(x) != ops.size(y) or ops.size(x) != ops.size(z):
         raise ValueError("Number of elements in x, y, and z should be the same")

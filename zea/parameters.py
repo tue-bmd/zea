@@ -1009,13 +1009,9 @@ class Parameters(BaseParameters):
 
     @cache_with_dependencies("selected_transmits")
     def polar_angles(self):
-        """Polar angle ``theta`` [rad] of each transmit, of shape (n_tx,).
+        """Spherical polar angle ``theta`` [rad] of each transmit, from +z, of shape (n_tx,).
 
-        The spherical polar angle (physics convention): the angle between the transmit
-        direction and +z. Together with :attr:`azimuth_angles` it gives the direction
-        ``(sin(theta) cos(phi), sin(theta) sin(phi), cos(theta))``. In 2D imaging
-        ``phi = 0`` and ``theta`` is signed, positive toward +x, so it equals the polar
-        angle ``atan(x / z)`` of the grid (see :attr:`polar_limits`).
+        In 2D it is signed, positive toward +x. See :ref:`angle-conventions`.
         """
         value = self._params.get("polar_angles")
         if value is None:
@@ -1025,13 +1021,10 @@ class Parameters(BaseParameters):
 
     @cache_with_dependencies("polar_angles")
     def polar_limits(self):
-        """The polar angle ``atan(x / z)`` [rad] of the first and last column of a polar grid,
-        signed, positive toward +x. In 3D it is the angle of the projection onto the x-z
-        plane, next to :attr:`elevation_limits` for the y-z plane. Also used for scan
-        conversion, together with :attr:`rlims` for the rows.
+        """Polar angle ``atan(x / z)`` [rad] of the first and last column of a polar grid,
+        positive toward +x. Also used for scan conversion.
 
-        If not explicitly provided, the range of :attr:`polar_angles` with a 15 % margin
-        on each side.
+        Defaults to the range of :attr:`polar_angles` plus a 15 % margin on each side.
         """
         value = self._params.get("polar_limits")
         if value is None and self.polar_angles is not None:
@@ -1043,12 +1036,10 @@ class Parameters(BaseParameters):
 
     @cache_with_dependencies("selected_transmits", "n_tx")
     def azimuth_angles(self):
-        """Azimuth angle ``phi`` [rad] of each transmit, of shape (n_tx,).
+        """Spherical azimuth angle ``phi`` [rad] of each transmit, around z from +x, of shape
+        (n_tx,). Zero for 2D imaging.
 
-        The spherical azimuth angle (physics convention): the rotation of the transmit
-        direction around the z axis, from +x. Zero for 2D imaging. This is not the
-        ultrasound "azimuth" (lateral, along the array) direction; the transmit's angle in
-        the y-z plane is its elevation angle (see :attr:`elevation_limits`).
+        Not the ultrasound "azimuth" (lateral) direction. See :ref:`angle-conventions`.
         """
         value = self._params.get("azimuth_angles")
         if value is None:
@@ -1062,13 +1053,11 @@ class Parameters(BaseParameters):
 
     @cache_with_dependencies("selected_transmits", "n_tx")
     def elevation_limits(self):
-        """Elevation angle ``atan(y / z)`` [rad] of the first and last sample in elevation,
-        shape (2,). Sets the default :attr:`ylims`, and with :attr:`rlims` and
-        :attr:`polar_limits` spans a 3D frustum (see :func:`zea.display.scan_convert_3d`).
+        """Elevation angle ``atan(y / z)`` [rad] of the first and last sample in elevation.
+        Sets the default :attr:`ylims` and is used for 3D scan conversion.
 
-        If not explicitly provided, the range of :attr:`azimuth_angles` with a 15 % margin
-        on each side. Returns ``None`` if azimuth angles were not provided (e.g. standard
-        2D imaging).
+        Defaults to the range of :attr:`azimuth_angles` plus a 15 % margin on each side, or
+        ``None`` if azimuth angles were not provided (e.g. 2D imaging).
 
         The presence check uses the raw parameter to avoid triggering the
         :attr:`azimuth_angles` "using zeros" fallback warning for 2D data.

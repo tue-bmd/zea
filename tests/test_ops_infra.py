@@ -701,8 +701,7 @@ def test_scan_convert_guard_fires_inside_outer_jit():
 
 
 def test_scan_convert_deprecated_inputs_override_the_current_names():
-    """An old config's theta_range reaches ScanConvert next to the polar_limits derived by
-    Parameters, and overrides it instead of raising."""
+    """A deprecated input (old config) overrides the derived current name."""
     img = keras.ops.ones((4, 8), dtype="float32")
     scan_op = ops.ScanConvert(order=1, jit_compile=False, with_batch_dim=False)
     out = scan_op(data=img, rlims=(0.0, 1.0), polar_limits=(-0.3, 0.3), theta_range=(-0.5, 0.5))

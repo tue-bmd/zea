@@ -107,8 +107,7 @@ def test_scan_convert_in_process_smoke():
 
 
 def test_frustum_conversions():
-    """frustum_to_xyz takes the polar angle atan(x / z) and the elevation angle
-    atan(y / z), and xyz_to_frustum inverts it; the 2D pair is the case elevation = 0."""
+    """xyz_to_frustum inverts frustum_to_xyz, and the 2D pair matches elevation 0."""
     radius, polar, elevation = np.array([2.0]), np.array([0.3]), np.array([-0.2])
     x, y, z = display.frustum_to_xyz(radius=radius, polar=polar, elevation=elevation)
     np.testing.assert_allclose(np.arctan2(x, z), polar)
@@ -151,8 +150,7 @@ def test_frustum_convert_deprecated_names():
     ],
 )
 def test_scan_convert_3d_rejects_descending_angles(limits):
-    """3D scan conversion only supports ascending angles, so descending ones raise
-    instead of masking out the whole volume."""
+    """Descending angles raise instead of masking out the whole volume."""
     vol3d = np.ones((16, 10, 10), dtype=np.float32)
     with pytest.raises(AssertionError, match="should be less than"):
         display.scan_convert_3d(vol3d, rlims=(0, 1), **limits)
@@ -221,8 +219,7 @@ def test_scan_convert_deprecated_range_names():
 
 
 def test_cartesian_to_polar_matrix_angles_are_positive_toward_plus_x():
-    """Column ``j`` of the polar image samples at the polar angle ``atan(x / z)`` of
-    ``linspace(*polar_limits)[j]``, positive toward +x, as in :func:`scan_convert_2d`."""
+    """Polar columns run from polar_limits[0] toward +x, as in scan_convert_2d."""
     height, width, apex_x = 120, 241, 120.0
     xx = np.broadcast_to(np.arange(width, dtype=np.float32), (height, width))
     lateral = xx - apex_x  # each pixel holds its signed x
@@ -242,8 +239,7 @@ def test_cartesian_to_polar_matrix_angles_are_positive_toward_plus_x():
 
 
 def test_cartesian_to_polar_matrix_inverts_scan_convert_2d():
-    """With the same asymmetric polar_limits, cartesian_to_polar_matrix undoes
-    scan_convert_2d: both lay out the columns from polar_limits[0] toward +x."""
+    """cartesian_to_polar_matrix undoes scan_convert_2d with the same polar_limits."""
     rlims, polar_limits = (0.0, 100.0), (-0.3, 0.7)
     n_r, n_polar = 101, 41
     theta = np.linspace(*polar_limits, n_polar, dtype=np.float32)
