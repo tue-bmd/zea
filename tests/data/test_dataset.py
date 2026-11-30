@@ -700,27 +700,38 @@ class TestSweepWorkers:
 
 
 class TestParallelSweep:
-    """The per-file sweeps run in a thread pool when there are enough files."""
+    """Remote files are swept in a thread pool; local files serially."""
 
-    def test_parallel_matches_serial(self, dummy_dataset_path, monkeypatch):
-        """Validation results are identical, and in file order, with and without the pool."""
+    def test_local_files_are_swept_serially(self, dummy_dataset_path, monkeypatch):
+        """h5py serializes local opens, so the pool is skipped and results keep file order."""
         from zea.data import datasets
 
         folder = Path(dummy_dataset_path)
         TestValidation._broken_file(folder / "broken.hdf5")
         files = sorted(str(p) for p in folder.glob("*.hdf5")) * 4
         monkeypatch.setattr(datasets, "_PARALLEL_MIN_FILES", 2)
-
-        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_PARALLEL", "0")
-        serial = datasets._map_over_files(datasets._validate_h5_file, files, "serial")
         monkeypatch.setenv("ZEA_FIND_H5_SHAPES_PARALLEL", "1")
         with patch.object(
             datasets, "ThreadPoolExecutor", wraps=datasets.ThreadPoolExecutor
         ) as pool:
-            parallel = datasets._map_over_files(datasets._validate_h5_file, files, "parallel")
+            results = datasets._map_over_files(datasets._validate_h5_file, files, "sweep")
 
-        pool.assert_called_once()
-        assert parallel == serial
-        assert [error is None for error in parallel] == [
+        pool.assert_not_called()
+        assert [error is None for error in results] == [
             not f.endswith("broken.hdf5") for f in files
         ]
+
+    def test_remote_files_use_the_pool_in_order(self, monkeypatch):
+        """hf:// paths go through the pool, wrapped to fetch blocks outside h5py."""
+        from zea.data import datasets
+
+        files = [f"hf://org/repo/f{i}.hdf5" for i in range(8)]
+        monkeypatch.setattr(datasets, "_PARALLEL_MIN_FILES", 2)
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_PARALLEL", "1")
+        with patch.object(
+            datasets, "ThreadPoolExecutor", wraps=datasets.ThreadPoolExecutor
+        ) as pool:
+            results = datasets._map_over_files(str.upper, files, "sweep")
+
+        pool.assert_called_once()
+        assert results == [f.upper() for f in files]

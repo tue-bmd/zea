@@ -276,6 +276,35 @@ def _sweep_workers(n_files: int) -> int:
     return max(1, min(workers, os.cpu_count() or 1, n_files))
 
 
+# Rounds of fetch-and-retry per file; each round fetches the blocks the last attempt missed.
+_MAX_FETCH_ROUNDS = 8
+
+
+def _with_blocks_fetched_outside_h5py(func, file_path):
+    """Run ``func(file_path)``, fetching the remote blocks it needs outside h5py.
+
+    For ``hf://`` files, ``func`` first runs with block misses deferred: each attempt fails
+    fast at the first block that is not in memory, the block is fetched here, outside h5py's
+    global lock, and ``func`` runs again. Network waits of different threads then overlap
+    instead of queueing behind that lock. Local files run ``func`` directly.
+    """
+    if not str(file_path).startswith("hf://"):
+        return func(file_path)
+    from zea.data import hf_remote
+
+    for _ in range(_MAX_FETCH_ROUNDS):
+        with hf_remote.deferred_block_reads() as misses:
+            try:
+                result = func(file_path)
+            except Exception:
+                if not misses:
+                    raise
+        if not misses:
+            return result
+        hf_remote.fetch_deferred(misses)
+    return func(file_path)
+
+
 def _map_over_files(func, file_paths, desc, verbose=True):
     """Apply *func* to every file path, in parallel when that is worth its startup cost.
 
@@ -283,15 +312,22 @@ def _map_over_files(func, file_paths, desc, verbose=True):
     serially in the calling thread, and
     ``ZEA_FIND_H5_SHAPES_WORKERS`` to change the number of workers (see :func:`_sweep_workers`).
     """
-    parallel = len(file_paths) >= _PARALLEL_MIN_FILES and os.environ.get(
-        "ZEA_FIND_H5_SHAPES_PARALLEL", "1"
-    ) in ("1", "true", "yes")
+    # Only remote files are swept in parallel. h5py serializes all calls behind one global
+    # lock, so threads cannot overlap local opens and only add contention (2400 local files:
+    # 1.4 s serial, 5.7 s with 32 threads). Remote opens wait on the network, which threads
+    # can overlap once the blocks are fetched outside h5py.
+    remote = any(str(p).startswith("hf://") for p in file_paths)
+    parallel = (
+        remote
+        and len(file_paths) >= _PARALLEL_MIN_FILES
+        and os.environ.get("ZEA_FIND_H5_SHAPES_PARALLEL", "1") in ("1", "true", "yes")
+    )
 
     if parallel:
-        # Threads, not processes: each call waits on a file open (local disk or a
-        # network round trip), which releases the GIL. A process pool would spawn
-        # workers that each re-import zea and the Keras backend (seconds per worker
-        # on macOS/Windows), and would re-run an unguarded calling script.
+        func = functools.partial(_with_blocks_fetched_outside_h5py, func)
+        # Threads, not processes: a process pool would spawn workers that each re-import
+        # zea and the Keras backend (seconds per worker on macOS/Windows, and on Linux from
+        # Python 3.14, which defaults to forkserver), and would re-run an unguarded script.
         with ThreadPoolExecutor(_sweep_workers(len(file_paths))) as pool:
             return list(
                 tqdm.tqdm(

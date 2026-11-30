@@ -403,3 +403,44 @@ def test_small_reads_use_blocks_only_if_the_stream_keeps_them(small_cdn):
         assert remote._chunk_fetcher.blocks is None
     with File(HF_PATH, progress=False, cache=False) as remote:
         assert remote._chunk_fetcher.blocks is remote._stream_fileobj
+
+
+def _remote_shape(path):
+    with File(path, progress=False) as remote:
+        return remote[RAW].shape
+
+
+def test_deferred_reads_fail_fast_and_record_misses(small_cdn):
+    """Inside deferred_block_reads a miss raises instead of fetching, and is recorded;
+    after fetch_deferred the same read succeeds without another request."""
+    hf_remote._shared_blocks.clear()
+    with hf_remote.deferred_block_reads() as misses:
+        with pytest.raises(OSError):
+            _remote_shape(HF_PATH)
+    assert misses
+    hf_remote.fetch_deferred(misses)
+    before = small_cdn.server.count
+    with hf_remote.deferred_block_reads() as again:
+        _remote_shape(HF_PATH)
+    assert not again
+    assert small_cdn.server.count == before
+
+
+@pytest.mark.parametrize("block_size", [None, 1024])
+def test_sweep_fetches_blocks_outside_h5py(small_cdn, block_size, monkeypatch):
+    """The fetch-and-retry wrapper returns what a direct call returns, also when a file needs
+    more rounds than allowed (then the last attempt reads normally)."""
+    import functools
+
+    from zea.data import datasets
+
+    expected = _remote_shape(HF_PATH)
+    hf_remote._shared_blocks.clear()
+
+    def shape(path):
+        with File(path, progress=False, block_size=block_size) as remote:
+            return remote[RAW].shape
+
+    monkeypatch.setattr(datasets, "_MAX_FETCH_ROUNDS", 2)
+    run = functools.partial(datasets._with_blocks_fetched_outside_h5py, shape)
+    assert run(HF_PATH) == expected
