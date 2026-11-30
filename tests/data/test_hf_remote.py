@@ -268,7 +268,8 @@ def small_cdn(tmp_path, hub, monkeypatch):
 
 def test_small_reads_share_blocks(small_cdn):
     """Frame reads below MIN_BYTES are served from the file's blocks, not one request each."""
-    with File(HF_PATH, progress=False) as remote, File(small_cdn.path) as local:
+    # A block large enough for the whole test file, whatever the default block size.
+    with File(HF_PATH, progress=False, block_size=2**20) as remote, File(small_cdn.path) as local:
         assert remote[RAW][0].nbytes < chunk_reader.MIN_BYTES
         before = small_cdn.server.count
         for i in range(remote[RAW].shape[0]):
