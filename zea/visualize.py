@@ -463,7 +463,7 @@ def plot_frustum_vertices(
     elevation angle ``atan(y / z)``, as in :func:`zea.display.scan_convert_3d`.
 
     Args:
-        rlims (tuple): Radius ``(rho_min, rho_max)``.
+        rlims (tuple): Radius ``(r_min, r_max)``.
         polar_limits (tuple): Polar angle ``atan(x / z)`` of the first and last sample
             [rad].
         elevation_limits (tuple): Elevation angle ``atan(y / z)`` of the first and last

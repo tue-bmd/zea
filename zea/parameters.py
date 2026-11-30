@@ -348,6 +348,21 @@ class Parameters(BaseParameters):
         log.deprecated(f"Parameter `{name}` is deprecated, use `{new}` instead.")
         return new
 
+    @classmethod
+    def _rename_all(cls, params: dict) -> dict:
+        """Map deprecated names in ``params`` onto their current names.
+
+        Raises:
+            TypeError: If a parameter is given under both its current and deprecated name.
+        """
+        renamed = {}
+        for key, value in params.items():
+            new = cls._renamed(key)
+            if new in renamed:
+                raise TypeError(f"Got both {new!r} and its deprecated alias {key!r}.")
+            renamed[new] = value
+        return renamed
+
     # Add some defaults that are not stored in a file
     VALID_PARAMS["sound_speed"]["default"] = 1540.0
     VALID_PARAMS["probe_bandwidth_percent"]["default"] = 100.0
@@ -370,6 +385,9 @@ class Parameters(BaseParameters):
             return np.array([aperture_width, aperture_height, aperture_depth])
         return None
 
+    def __init__(self, **kwargs):
+        super().__init__(**self._rename_all(kwargs))
+
     def __getattr__(self, item):
         if item in Parameters._RENAMED_PARAMS:
             return getattr(self, Parameters._renamed(item))
@@ -380,11 +398,8 @@ class Parameters(BaseParameters):
 
         See :meth:`zea.internal.parameters.BaseParameters.update`.
         """
-        merged = {
-            self._renamed(key): value
-            for key, value in {**(dict(params) if params else {}), **kwargs}.items()
-        }
-        super().update(merged, force=force)
+        merged = {**(dict(params) if params else {}), **kwargs}
+        super().update(self._rename_all(merged), force=force)
 
     @classmethod
     def standardize_params(cls, **kwargs) -> dict:
@@ -392,9 +407,7 @@ class Parameters(BaseParameters):
 
         See :meth:`zea.internal.parameters.BaseParameters.standardize_params`.
         """
-        return super().standardize_params(
-            **{cls._renamed(key): value for key, value in kwargs.items()}
-        )
+        return super().standardize_params(**cls._rename_all(kwargs))
 
     @cache_with_dependencies("probe_geometry")
     def distance_to_apex(self):
@@ -1291,9 +1304,9 @@ class Parameters(BaseParameters):
 
     @cache_with_dependencies("zlims", "distance_to_apex")
     def rlims(self):
-        """Radius ``(rho_min, rho_max)`` [m] of the first and last row of a polar grid.
+        """Radius ``(r_min, r_max)`` [m] of the first and last row of a polar grid.
 
-        Rho is measured from the apex of the polar grid, so :attr:`zlims` (depths below
+        The radius is measured from the apex of the polar grid, so :attr:`zlims` (depths below
         the transducer) are shifted by :attr:`distance_to_apex`, matching the rows of
         :func:`~zea.beamform.pixelgrid.polar_pixel_grid`. Used for scan conversion,
         together with :attr:`polar_limits` for the columns."""

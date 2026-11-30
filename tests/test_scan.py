@@ -1460,3 +1460,18 @@ def test_azimuth_limits_is_a_deprecated_alias_of_elevation_limits():
     np.testing.assert_allclose(parameters.elevation_limits, (-0.2, 0.2))
     np.testing.assert_allclose(parameters.azimuth_limits, parameters.elevation_limits)
     assert "azimuth_limits" not in parameters._custom_params
+
+
+@pytest.mark.parametrize(
+    "init",
+    [
+        lambda: Parameters(polar_limits=(-0.1, 0.1), theta_range=(-0.5, 0.5)),
+        lambda: Parameters(theta_range=(-0.5, 0.5), polar_limits=(-0.1, 0.1)),
+        lambda: Parameters.safe_initialize(rlims=(0.0, 0.1), rho_range=(0.0, 0.2)),
+        lambda: Parameters().update({"elevation_limits": (-0.1, 0.1)}, phi_range=(-0.2, 0.2)),
+    ],
+)
+def test_renamed_parameter_and_its_alias_raise(init):
+    """Giving a parameter under both its current and deprecated name is an error."""
+    with pytest.raises(TypeError, match="deprecated alias"):
+        init()

@@ -468,7 +468,7 @@ def compute_scan_convert_2d_coordinates(
     in the apex frame.
 
     Args:
-        image_shape (tuple): Shape of the polar image, ``(..., n_rho, n_theta)``.
+        image_shape (tuple): Shape of the polar image, ``(..., n_r, n_polar)``.
         rlims (tuple): Radius of the first and last row, measured from the apex.
         polar_limits (tuple): Angle of the first and last column [rad].
         resolution (float, optional): Output pixel size. Derived from the polar image
@@ -550,8 +550,8 @@ def scan_convert_2d(
 
     Args:
         image (ndarray): The input 2D ultrasound image in polar coordinates.
-            Has dimensions (n_radius, n_polar) with optional batch.
-        rlims (tuple): Radius ``(rho_min, rho_max)`` of the first and last row,
+            Has dimensions (n_r, n_polar) with optional batch.
+        rlims (tuple): Radius ``(r_min, r_max)`` of the first and last row,
             measured from the apex of the polar grid. In the same unit as the output grid.
         polar_limits (tuple): Polar angle ``atan(x / z)`` of the first and last column
             [rad], from the z-axis in the x-z plane, positive towards +x.
@@ -635,7 +635,7 @@ def compute_scan_convert_3d_coordinates(
     of :func:`scan_convert_2d`.
 
     Args:
-        image_shape (tuple): Shape of the volume, ``(..., n_radius, n_polar, n_elevation)``.
+        image_shape (tuple): Shape of the volume, ``(..., n_r, n_polar, n_elevation)``.
         rlims (tuple): Radius of the first and last sample along the radius axis.
         polar_limits (tuple): Polar angle ``atan(x / z)`` of the first and last sample
             along the polar axis [rad], ascending.
@@ -755,8 +755,8 @@ def scan_convert_3d(
 
     Args:
         image (ndarray): The input 3D ultrasound image in frustum coordinates.
-            Has dimensions (n_radius, n_polar, n_elevation) with optional batch.
-        rlims (tuple): Radius ``(rho_min, rho_max)`` of the first and last sample.
+            Has dimensions (n_r, n_polar, n_elevation) with optional batch.
+        rlims (tuple): Radius ``(r_min, r_max)`` of the first and last sample.
         polar_limits (tuple): Polar angle ``atan(x / z)`` of the first and last sample
             [rad].
         elevation_limits (tuple): Elevation angle ``atan(y / z)`` of the first and last
@@ -943,7 +943,7 @@ def cartesian_to_polar_matrix(
     polar_shape=None,
     tip=None,
     r_max=None,
-    theta_range=None,
+    theta_range=None,  # TODO: make polar_limits positional when theta_range is removed
     interpolation_order=1,
     *,
     polar_limits=None,
@@ -1031,7 +1031,7 @@ def polar_to_cartesian_matrix(
     cartesian_shape: Tuple[int, int],
     tip: Union[Tuple[float, float], None] = None,
     r_max: Union[float, None] = None,
-    theta_range=None,
+    theta_range=None,  # TODO: make polar_limits positional when theta_range is removed
     pitch: float = 1.0,
     fill_value: float = 0.0,
     order: int = 1,
@@ -1099,7 +1099,7 @@ def polar_to_cartesian_coordinates(
     n_polar: int | None = None,
     tip: Union[Tuple[float, float], None] = None,
     r_max: Union[float, None] = None,
-    theta_range=None,
+    theta_range=None,  # TODO: make polar_limits positional when theta_range is removed
     pitch: float = 1.0,
     dtype: str = "float32",
     *,
@@ -1169,7 +1169,7 @@ def polar_to_cartesian_coordinates(
 def inverse_scan_convert_2d(
     cartesian_image,
     fill_value=0.0,
-    theta_range=None,
+    theta_range=None,  # TODO: make polar_limits positional when theta_range is removed
     output_size=None,
     interpolation_order=1,
     find_scan_cone=True,
