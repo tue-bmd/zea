@@ -192,12 +192,14 @@ The extent of the final produced image is defined by :attr:`~zea.Parameters.xlim
 Angle and radius names
 ~~~~~~~~~~~~~~~~~~~~~~
 
-zea uses two kinds of angles, in radians, both in the transducer frame (``x`` along
-the array, ``y`` across it, ``+z`` into the medium):
+zea uses two separate angle systems, in radians, both in the transducer frame (``x``
+along the array, ``y`` across it, ``+z`` into the medium). They are not the same
+coordinates: a transmit's :math:`\theta` is not directly a grid angle. Convert between them with the formula
+:ref:`below <angle-conversion>`.
 
-- **Transmit directions** are `spherical coordinates <https://en.wikipedia.org/wiki/Spherical_coordinate_system>`_, as stored in the file format.
-- **Grid and scan-conversion angles** are projections onto the x-z and y-z planes, so
-  a 3D volume is a frustum that extends the 2D sector in elevation.
+**Transmit directions (spherical).** Each transmit's steering direction is stored in
+`spherical coordinates <https://en.wikipedia.org/wiki/Spherical_coordinate_system>`_,
+as in the file format.
 
 .. list-table::
    :header-rows: 1
@@ -215,8 +217,22 @@ the array, ``y`` across it, ``+z`` into the medium):
    * - :math:`\phi`
      - Azimuth angle (spherical)
      - Rotation of a transmit direction around the ``z`` axis, measured from ``+x``.
-       Zero for 2D imaging.
+       Zero for 2D imaging. In 3D, kept in :math:`(-\pi/2, \pi/2]`, so the sign of
+       :math:`\theta` still gives the side in ``x``.
      - ``azimuth_angles``, one per transmit
+
+**Grid and scan conversion (projected).** Polar grids and scan conversion use a radius
+plus angles projected onto the x-z and y-z planes, so a 3D volume is a frustum that
+extends the 2D sector in elevation.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 18 46 24
+
+   * - Symbol
+     - Name
+     - Meaning
+     - Variables
    * - :math:`r`, :math:`\rho`
      - Radius
      - Distance from the apex of the polar grid [m]. Not the depth: depth is measured
@@ -232,7 +248,10 @@ the array, ``y`` across it, ``+z`` into the medium):
      - Angle from ``+z`` within the y-z plane, signed, positive toward ``+y``. Only in 3D.
      - ``elevation_limits``, first and last slice of a 3D frustum
 
-To find where a transmit falls on the grid, convert its spherical angles:
+.. _angle-conversion:
+
+**From transmit to grid.** To find where a transmit falls on the grid, convert its
+spherical angles:
 
 .. math::
 
@@ -241,10 +260,6 @@ To find where a transmit falls on the grid, convert its spherical angles:
 
 A transmit steered only along the array has a grid polar angle equal to :math:`\theta`.
 Once it is also steered in elevation, the two differ.
-
-**Signed** :math:`\theta`\ **.** :math:`\theta` is stored with a sign, positive toward
-``+x``. 2D data stores :math:`\phi = 0`. 3D data keeps :math:`\phi` in
-:math:`(-\pi/2, \pi/2]`, so the sign of :math:`\theta` still gives the side in ``x``.
 
 .. note::
 
