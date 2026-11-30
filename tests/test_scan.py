@@ -1498,3 +1498,28 @@ def test_default_angle_limits_project_the_transmit_directions():
     parameters.azimuth_angles = np.zeros_like(theta)
     np.testing.assert_allclose(parameters.polar_limits, np.deg2rad((-13.0, 13.0)), rtol=1e-6)
     np.testing.assert_allclose(parameters.elevation_limits, (0.0, 0.0))
+
+
+def test_elevation_limits_follow_a_later_azimuth_angles():
+    """Setting azimuth_angles after elevation_limits was read recomputes it."""
+    parameters = Parameters(n_tx=2, polar_angles=np.array([-0.3, 0.3]))
+    assert parameters.elevation_limits is None
+
+    parameters.azimuth_angles = np.full(2, np.pi / 2)
+    np.testing.assert_allclose(parameters.elevation_limits, (-0.3 * 1.3, 0.3 * 1.3))
+
+
+def test_default_polar_limits_of_elevation_only_steering():
+    """Transmits steered only in elevation (azimuth +-90 deg) span no polar sector."""
+    parameters = Parameters(
+        polar_angles=np.radians([10.0, 10.0]), azimuth_angles=np.radians([90.0, -90.0])
+    )
+    np.testing.assert_allclose(parameters.polar_limits, (0.0, 0.0), atol=1e-7)
+
+
+def test_default_elevation_limits_without_polar_angles():
+    """Azimuth angles alone don't give an elevation range: with the polar angles missing,
+    elevation_limits is None rather than a zero-width (0, 0)."""
+    parameters = Parameters(azimuth_angles=np.radians([90.0, -90.0]))
+    assert parameters.polar_angles is None
+    assert parameters.elevation_limits is None

@@ -1026,20 +1026,33 @@ class Parameters(BaseParameters):
 
         return value[self.selected_transmits]
 
+    def _xz_polar_angles(self):
+        """The transmits' polar angles ``atan2(sin(theta) cos(phi), cos(theta))`` [rad]
+        projected onto the x-z plane, of shape (n_tx,), as the grid's polar angles are (see
+        :ref:`angle-conventions`). Equal to :attr:`polar_angles` without
+        ``azimuth_angles``. ``None`` without ``polar_angles``.
+        """
+        polar = self.polar_angles
+        # The presence check uses the raw parameter to avoid triggering the
+        # :attr:`azimuth_angles` "using zeros" fallback warning for 2D data.
+        if polar is None or self._params.get("azimuth_angles") is None:
+            return polar
+        polar = np.asarray(polar, dtype=np.float64)
+        azimuth = np.asarray(self.azimuth_angles, dtype=np.float64)
+        return np.arctan2(np.sin(polar) * np.cos(azimuth), np.cos(polar))
+
     @cache_with_dependencies("polar_angles", optional=("azimuth_angles",))
     def polar_limits(self):
         """Polar angle ``atan(x / z)`` [rad] of the first and last column of a polar grid,
         positive toward +x. Also used for scan conversion.
 
-        Defaults to the range of the transmits' polar angles ``atan(tan(theta) cos(phi))``
-        plus a 15 % margin on each side.
+        Defaults to the range of the transmits' polar angles projected onto the x-z plane,
+        ``atan2(sin(theta) cos(phi), cos(theta))``, plus a 15 % margin on each side.
         """
         value = self._params.get("polar_limits")
-        if value is None and self.polar_angles is not None:
-            polar = self.polar_angles
-            if self._params.get("azimuth_angles") is not None:
-                polar = np.arctan(np.tan(polar) * np.cos(self.azimuth_angles))
-            value = _range_with_margin(polar)
+        angles = self._xz_polar_angles()
+        if value is None and angles is not None:
+            value = _range_with_margin(angles)
         return value
 
     @cache_with_dependencies("selected_transmits", "n_tx")
@@ -1066,8 +1079,9 @@ class Parameters(BaseParameters):
         """Elevation angle ``atan(y / z)`` [rad] of the first and last sample in elevation.
         Sets the default :attr:`ylims` and is used for 3D scan conversion.
 
-        Defaults to the range of the transmits' elevation angles ``atan(tan(theta) sin(phi))``
-        plus a 15 % margin on each side, or ``None`` without azimuth angles (e.g. 2D imaging).
+        Defaults to the range of the transmits' elevation angles
+        ``atan2(sin(theta) sin(phi), cos(theta))`` plus a 15 % margin on each side, or
+        ``None`` without azimuth or polar angles (e.g. 2D imaging).
 
         The presence check uses the raw parameter to avoid triggering the
         :attr:`azimuth_angles` "using zeros" fallback warning for 2D data.
@@ -1078,7 +1092,9 @@ class Parameters(BaseParameters):
             and self._params.get("azimuth_angles") is not None
             and self.polar_angles is not None
         ):
-            elevation = np.arctan(np.tan(self.polar_angles) * np.sin(self.azimuth_angles))
+            polar = np.asarray(self.polar_angles, dtype=np.float64)
+            azimuth = np.asarray(self.azimuth_angles, dtype=np.float64)
+            elevation = np.arctan2(np.sin(polar) * np.sin(azimuth), np.cos(polar))
             value = _range_with_margin(elevation)
         return value
 
