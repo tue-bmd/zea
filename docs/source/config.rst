@@ -201,32 +201,36 @@ the array, ``y`` across it, ``+z`` into the medium):
 
 .. list-table::
    :header-rows: 1
-   :widths: 14 30 56
+   :widths: 12 18 46 24
 
    * - Symbol
      - Name
      - Meaning
+     - Variables
    * - :math:`\theta`
-     - ``polar_angles``
-     - Spherical polar angle of each transmit: the angle between its direction and
-       ``+z``, signed, positive toward ``+x``.
+     - Polar angle (spherical)
+     - Angle between a transmit direction and the ``+z`` axis. Signed, positive toward
+       ``+x``.
+     - ``polar_angles``, one per transmit
    * - :math:`\phi`
-     - ``azimuth_angles``
-     - Spherical azimuth angle of each transmit: the rotation of its direction around
-       ``z``, from ``+x``. Zero for 2D imaging.
+     - Azimuth angle (spherical)
+     - Rotation of a transmit direction around the ``z`` axis, measured from ``+x``.
+       Zero for 2D imaging.
+     - ``azimuth_angles``, one per transmit
    * - :math:`r`, :math:`\rho`
-     - ``rlims``
-     - Radius from the apex of the polar grid, of the first and last row [m]. Not the
-       depth: :attr:`~zea.Parameters.zlims` is measured from the array, so
-       ``rlims = zlims + distance_to_apex``.
+     - Radius
+     - Distance from the apex of the polar grid [m]. Not the depth: depth is measured
+       from the array, so ``rlims = zlims + distance_to_apex``.
+     - ``rlims``, first and last row of a polar grid
    * - :math:`\operatorname{atan}(x/z)`
-     - ``polar_limits``
-     - Polar angle of the first and last column of a polar grid, signed, positive toward
-       ``+x``. In 3D, the angle of the projection onto the x-z plane.
+     - In-plane angle
+     - Angle from ``+z`` within the x-z plane, signed, positive toward ``+x``. In 3D, the
+       angle of the direction's projection onto that plane.
+     - ``polar_limits``, first and last column of a polar grid
    * - :math:`\operatorname{atan}(y/z)`
-     - ``elevation_limits``
-     - Elevation angle of the first and last sample of a 3D frustum, signed, positive
-       toward ``+y``. Only in 3D.
+     - Elevation angle
+     - Angle from ``+z`` within the y-z plane, signed, positive toward ``+y``. Only in 3D.
+     - ``elevation_limits``, first and last slice of a 3D frustum
 
 To find where a transmit falls on the grid, convert its spherical angles:
 
