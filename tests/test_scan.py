@@ -1475,3 +1475,26 @@ def test_renamed_parameter_and_its_alias_raise(init):
     """Giving a parameter under both its current and deprecated name is an error."""
     with pytest.raises(TypeError, match="deprecated alias"):
         init()
+
+
+def test_default_angle_limits_project_the_transmit_directions():
+    """Matrix-probe transmits tilted at most 10 deg give limits of about +-10 deg, not the
+    range of azimuth_angles."""
+    theta = np.deg2rad(np.repeat([-10.0, -5.0, 5.0, 10.0], 6))
+    phi = np.deg2rad(np.tile([-60.0, -30.0, 0.0, 30.0, 60.0, 90.0], 4))
+    parameters = Parameters(polar_angles=theta, azimuth_angles=phi, n_tx=len(theta))
+
+    elevation = np.arctan(np.tan(theta) * np.sin(phi))
+    polar = np.arctan(np.tan(theta) * np.cos(phi))
+    for limits, angles in (
+        (parameters.elevation_limits, elevation),
+        (parameters.polar_limits, polar),
+    ):
+        margin = 0.15 * (angles.max() - angles.min())
+        np.testing.assert_allclose(limits, (angles.min() - margin, angles.max() + margin))
+        assert np.all(np.abs(limits) < np.deg2rad(13.5))
+
+    # 2D: phi = 0, so polar_limits is the range of theta and there is no elevation
+    parameters.azimuth_angles = np.zeros_like(theta)
+    np.testing.assert_allclose(parameters.polar_limits, np.deg2rad((-13.0, 13.0)), rtol=1e-6)
+    np.testing.assert_allclose(parameters.elevation_limits, (0.0, 0.0))

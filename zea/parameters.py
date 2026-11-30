@@ -126,6 +126,13 @@ from zea.internal.utils import deprecated
 from zea.probes import Probe, fit_curved_probe_radius
 
 
+def _range_with_margin(values, margin=0.15):
+    """``(min, max)`` of ``values``, widened by ``margin`` times the range on each side."""
+    low, high = values.min(), values.max()
+    diff = high - low
+    return low - margin * diff, high + margin * diff
+
+
 class Parameters(BaseParameters):
     """Contains and computes all parameters relevant to an ultrasound acquisition.
 
@@ -1019,19 +1026,20 @@ class Parameters(BaseParameters):
 
         return value[self.selected_transmits]
 
-    @cache_with_dependencies("polar_angles")
+    @cache_with_dependencies("polar_angles", optional=("azimuth_angles",))
     def polar_limits(self):
         """Polar angle ``atan(x / z)`` [rad] of the first and last column of a polar grid,
         positive toward +x. Also used for scan conversion.
 
-        Defaults to the range of :attr:`polar_angles` plus a 15 % margin on each side.
+        Defaults to the range of the transmits' polar angles ``atan(tan(theta) cos(phi))``
+        plus a 15 % margin on each side.
         """
         value = self._params.get("polar_limits")
         if value is None and self.polar_angles is not None:
-            value = self.polar_angles.min(), self.polar_angles.max()
-            diff = value[1] - value[0]
-            # add 15% margin to the limits
-            value = (value[0] - 0.15 * diff, value[1] + 0.15 * diff)
+            polar = self.polar_angles
+            if self._params.get("azimuth_angles") is not None:
+                polar = np.arctan(np.tan(polar) * np.cos(self.azimuth_angles))
+            value = _range_with_margin(polar)
         return value
 
     @cache_with_dependencies("selected_transmits", "n_tx")
@@ -1051,24 +1059,27 @@ class Parameters(BaseParameters):
 
         return value[self.selected_transmits]
 
-    @cache_with_dependencies("selected_transmits", "n_tx")
+    @cache_with_dependencies(
+        "selected_transmits", "n_tx", optional=("polar_angles", "azimuth_angles")
+    )
     def elevation_limits(self):
         """Elevation angle ``atan(y / z)`` [rad] of the first and last sample in elevation.
         Sets the default :attr:`ylims` and is used for 3D scan conversion.
 
-        Defaults to the range of :attr:`azimuth_angles` plus a 15 % margin on each side, or
-        ``None`` if azimuth angles were not provided (e.g. 2D imaging).
+        Defaults to the range of the transmits' elevation angles ``atan(tan(theta) sin(phi))``
+        plus a 15 % margin on each side, or ``None`` without azimuth angles (e.g. 2D imaging).
 
         The presence check uses the raw parameter to avoid triggering the
         :attr:`azimuth_angles` "using zeros" fallback warning for 2D data.
         """
         value = self._params.get("elevation_limits")
-        if value is None and self._params.get("azimuth_angles") is not None:
-            azimuth_angles = self.azimuth_angles
-            value = azimuth_angles.min(), azimuth_angles.max()
-            diff = value[1] - value[0]
-            # add 15% margin to the limits
-            value = (value[0] - 0.15 * diff, value[1] + 0.15 * diff)
+        if (
+            value is None
+            and self._params.get("azimuth_angles") is not None
+            and self.polar_angles is not None
+        ):
+            elevation = np.arctan(np.tan(self.polar_angles) * np.sin(self.azimuth_angles))
+            value = _range_with_margin(elevation)
         return value
 
     @cache_with_dependencies("selected_transmits", "n_el", "n_tx")
