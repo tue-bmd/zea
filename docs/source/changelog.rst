@@ -31,6 +31,7 @@ Changed
 
 Fixed
 ^^^^^
+- Errors and debug logs from streamed ``hf://`` reads could show most of a signed CDN URL, including its policy and signature: redaction stopped at the single quotes the Hugging Face CDN puts in the query. The whole query string is now redacted (:gh:`PRNUM` by :user:`tristan-deep`)
 - :class:`zea.ops.LowPassFilterIQ` assumes baseband input and no longer reads ``center_frequency``, which filtered out stored IQ data and rotated the phase. :class:`zea.ops.Demodulate` no longer sets ``center_frequency`` to 0 (:gh:`722` by :user:`tristan-deep`)
 - ``zea convert cetus`` reported every file as written even when some failed, and did not say which file failed when converting in parallel. It now logs each failed file by name, counts only the files that were converted, and ends with an error before any upload if a file failed (:gh:`727` by :user:`swpenninga`)
 - :class:`zea.ops.Refocus` wrapped the start of each record onto its end; it now zero-pads fast time (``pad_fast_time=True``, the default) (:gh:`724` by :user:`wesselvannierop`)
