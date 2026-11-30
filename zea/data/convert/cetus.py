@@ -11,7 +11,7 @@ end-diastole (ED) and end-systole (ES).  Volumes are stored as NIfTI
 (``.nii.gz``) files with isotropic voxel spacing.
 
 Each converted file holds the scan-converted (Cartesian) volume and the same volume
-resampled onto a polar ``(rho, theta, phi)`` grid (``image_polar``), which can be scan
+resampled onto a polar ``(radius, polar, elevation)`` grid (``image_polar``), which can be scan
 converted back with :func:`zea.display.scan_convert_3d`. CETUS does not include the
 acquisition geometry, so the scan frustum (apex, angle ranges and depth) is estimated
 from every volume with :func:`zea.tools.fit_scan_cone.detect_frustum_parameters`.
@@ -73,7 +73,7 @@ from zea.data.convert.utils import (
 from zea.data.file import CustomElement, File
 from zea.tools.fit_scan_cone import detect_frustum_parameters
 
-# Default shape (n_rho, n_theta, n_phi) of the polar volume. The radial step is then close
+# Default shape (n_r, n_polar, n_elevation) of the polar volume. The radial step is then close
 # to the 0.58 mm voxel size of the Cartesian volumes.
 DEFAULT_POLAR_SHAPE = (256, 128, 128)
 
@@ -160,19 +160,19 @@ def cartesian_coordinates(shape, apex, spacing) -> np.ndarray:
 
 def _polar_grid_slabs(frustum, polar_shape, spacing, slab_size=16):
     """Yield radial slices, voxel indices and float32 coordinates with bounded temporaries."""
-    n_rho, n_theta, n_phi = polar_shape
-    rho = np.linspace(*frustum["rho_range"], n_rho)
-    tan_theta = np.tan(np.linspace(*frustum["theta_range"], n_theta))[None, :, None]
-    tan_phi = np.tan(np.linspace(*frustum["phi_range"], n_phi))[None, None, :]
-    denominator = np.sqrt(1 + tan_theta**2 + tan_phi**2)
+    n_r, n_polar, n_elevation = polar_shape
+    radius = np.linspace(*frustum["rlims"], n_r)
+    tan_polar = np.tan(np.linspace(*frustum["polar_limits"], n_polar))[None, :, None]
+    tan_elevation = np.tan(np.linspace(*frustum["elevation_limits"], n_elevation))[None, None, :]
+    denominator = np.sqrt(1 + tan_polar**2 + tan_elevation**2)
     apex = np.asarray(frustum["apex"], dtype=np.float64)
-    for start in range(0, n_rho, slab_size):
-        slab = slice(start, min(start + slab_size, n_rho))
-        z = rho[slab, None, None] / denominator
+    for start in range(0, n_r, slab_size):
+        slab = slice(start, min(start + slab_size, n_r))
+        z = radius[slab, None, None] / denominator
         indices = np.empty((3, *z.shape), dtype=np.float64)
         coordinates = np.empty((*z.shape, 3), dtype=np.float32)
         # Fill final arrays directly, avoiding stacked float64 coordinate copies.
-        for axis, component in ((0, z), (1, z * tan_theta), (2, z * tan_phi)):
+        for axis, component in ((0, z), (1, z * tan_polar), (2, z * tan_elevation)):
             coordinates[..., (2, 0, 1)[axis]] = component
             np.divide(component, spacing[axis], out=indices[axis])
             indices[axis] += apex[axis]
@@ -180,23 +180,23 @@ def _polar_grid_slabs(frustum, polar_shape, spacing, slab_size=16):
 
 
 def polar_grid(frustum, polar_shape, spacing):
-    """Sample positions of a regular ``(rho, theta, phi)`` grid spanning a scan frustum.
+    """Sample positions of a regular ``(radius, polar, elevation)`` grid spanning a scan frustum.
 
-    Uses the frustum convention of :func:`zea.display.frustum_convert_rtp2xyz`, so a volume
+    Uses the frustum convention of :func:`zea.display.frustum_to_xyz`, so a volume
     sampled on this grid can be scan converted back with :func:`zea.display.scan_convert_3d`
-    using the frustum's ``rho_range``, ``theta_range`` and ``phi_range``.
+    using the frustum's ``rlims``, ``polar_limits`` and ``elevation_limits``.
 
     Args:
         frustum (dict): Output of :func:`~zea.tools.fit_scan_cone.detect_frustum_parameters`,
-            with ``rho_range`` in metres.
-        polar_shape (tuple): Number of samples ``(n_rho, n_theta, n_phi)``.
+            with ``rlims`` in metres.
+        polar_shape (tuple): Number of samples ``(n_r, n_polar, n_elevation)``.
         spacing: Voxel size along ``(z, x, y)`` in metres.
 
     Returns:
         Tuple of:
-            - ``indices``: ``(3, n_rho, n_theta, n_phi)`` fractional voxel indices ``(z, x, y)``
+            - ``indices``: ``(3, n_r, n_polar, n_elevation)`` fractional voxel indices ``(z, x, y)``
               of the samples in the Cartesian volume, for :func:`scipy.ndimage.map_coordinates`.
-            - ``coordinates``: ``(n_rho, n_theta, n_phi, 3)`` float32 ``[x, y, z]`` positions of
+            - ``coordinates``: ``(n_r, n_polar, n_elevation, 3)`` float32 ``[x, y, z]`` positions of
               the samples in metres, with the apex at the origin.
     """
     indices = np.empty((3, *polar_shape), dtype=np.float64)
@@ -213,7 +213,7 @@ def _polar_volume(volume_db, frustum, polar_shape, spacing, name):
     Args:
         volume_db (np.ndarray): ``(z, x, y)`` volume in dB, with background at -60 dB.
         frustum (dict): Output of :func:`~zea.tools.fit_scan_cone.detect_frustum_parameters`.
-        polar_shape (tuple): Number of samples ``(n_rho, n_theta, n_phi)``.
+        polar_shape (tuple): Number of samples ``(n_r, n_polar, n_elevation)``.
         spacing: Voxel size along ``(z, x, y)`` in metres.
         name (str): File name, for log messages.
 
@@ -232,14 +232,22 @@ def _polar_volume(volume_db, frustum, polar_shape, spacing, name):
         )
     np.clip(values, -60.0, 0.0, out=values)
     image_polar = {
-        "values": values[np.newaxis, ...],  # (1, n_rho, n_theta, n_phi)
+        "values": values[np.newaxis, ...],  # (1, n_r, n_polar, n_elevation)
         "coordinates": coordinates,
     }
 
     polar_geometry = {
-        "rho_range": ("m", "Radial range of image_polar, measured from the apex."),
-        "theta_range": ("rad", "Azimuth range of image_polar, along x (second axis of image)."),
-        "phi_range": ("rad", "Elevation range of image_polar, along y (third axis of image)."),
+        "rlims": ("m", "Radius of the first and last sample of image_polar, from the apex."),
+        "polar_limits": (
+            "rad",
+            "Polar angle atan(x / z) of the first and last sample of image_polar along its "
+            "second axis.",
+        ),
+        "elevation_limits": (
+            "rad",
+            "Elevation angle atan(y / z) of the first and last sample of image_polar along its "
+            "third axis.",
+        ),
         "apex": ("voxel", "Estimated apex as a fractional (z, x, y) voxel index into image."),
     }
     custom = [
@@ -259,7 +267,7 @@ def _polar_volume(volume_db, frustum, polar_shape, spacing, name):
             description=(
                 "Shape of the imaging sector: 'pyramid' if it is the frustum of image_polar, "
                 "'fan' if it is a fan of 2-D azimuth sectors tilted in elevation, which the "
-                "frustum encloses, so image_polar has empty regions at its theta edges, or "
+                "frustum encloses, so image_polar has empty regions at its polar-angle edges, or "
                 "'unknown'."
             ),
             unit="",
@@ -287,9 +295,9 @@ def _validate_existing_output(output_path, polar_shape):
                 expected = {
                     "data/image_polar/values": (1, *polar_shape),
                     "data/image_polar/coordinates": (*polar_shape, 3),
-                    "custom/polar_geometry/rho_range": (2,),
-                    "custom/polar_geometry/theta_range": (2,),
-                    "custom/polar_geometry/phi_range": (2,),
+                    "custom/polar_geometry/rlims": (2,),
+                    "custom/polar_geometry/polar_limits": (2,),
+                    "custom/polar_geometry/elevation_limits": (2,),
                     "custom/polar_geometry/apex": (3,),
                     "custom/polar_geometry/sector_type": (),
                 }
@@ -309,15 +317,15 @@ def process_cetus(source_path, output_path, overwrite=False, polar_shape=DEFAULT
     """Convert a single CETUS patient time-point to a zea HDF5 file.
 
     Each file stores the 3D B-mode volume as ``image`` (scan-converted image) and the
-    same volume resampled onto a polar ``(rho, theta, phi)`` grid as ``image_polar``.
+    same volume resampled onto a polar ``(radius, polar, elevation)`` grid as ``image_polar``.
     The polar grid spans the scan frustum detected with
     :func:`~zea.tools.fit_scan_cone.detect_frustum_parameters` and is sampled with
     trilinear interpolation. Its ranges are stored as custom elements in the
-    ``polar_geometry`` group: ``rho_range`` (m), ``theta_range`` and ``phi_range`` (rad),
+    ``polar_geometry`` group: ``rlims`` (m), ``polar_limits`` and ``elevation_limits`` (rad),
     and the ``apex`` as a fractional ``(z, x, y)`` voxel index into ``image``. The group
     also holds the ``sector_type`` string: ``"pyramid"`` if the sector is the frustum itself,
     ``"fan"`` if it is a fan of tilted 2-D sectors that the frustum encloses, so that
-    ``image_polar`` has empty regions at its ``theta`` edges, or ``"unknown"``. With
+    ``image_polar`` has empty regions at its polar-angle edges, or ``"unknown"``. With
     ``polar_shape=None`` only ``image`` is stored, without ``image_polar`` and
     ``polar_geometry``.
 
@@ -335,7 +343,7 @@ def process_cetus(source_path, output_path, overwrite=False, polar_shape=DEFAULT
         output_path (str or Path): Path to the output ``.hdf5`` file.
         overwrite (bool, optional): Whether to overwrite an existing output file.
             Defaults to False.
-        polar_shape (tuple or None, optional): Shape ``(n_rho, n_theta, n_phi)`` of the polar
+        polar_shape (tuple or None, optional): Shape ``(n_r, n_polar, n_elevation)`` of the polar
             volume, or None to store only the Cartesian volume. Defaults to
             :data:`DEFAULT_POLAR_SHAPE`.
 
@@ -519,7 +527,7 @@ def convert_cetus(args):
               Girder server.
             - no_hyperthreading (bool, optional): If True, run tasks serially instead
               of using a process pool.
-            - polar_shape (tuple, optional): Shape ``(n_rho, n_theta, n_phi)`` of the
+            - polar_shape (tuple, optional): Shape ``(n_r, n_polar, n_elevation)`` of the
               polar volumes. Defaults to :data:`DEFAULT_POLAR_SHAPE`.
             - no_polar (bool, optional): If True, store only the Cartesian volumes,
               without ``image_polar``. Defaults to False.
@@ -732,11 +740,11 @@ Each HDF5 file follows the
 - `data/image/coordinates` - voxel positions `[x, y, z]` in metres with the estimated apex
   at the origin, shape `(z, x, y, 3)`
 - `data/image_polar/values` - the B-mode volume resampled onto a polar grid, in dB, shape
-  `(1, rho, theta, phi)`, `(1, 256, 128, 128)` by default (`--polar-shape`). This and the
+  `(1, radius, polar, elevation)`, `(1, 256, 128, 128)` by default (`--polar-shape`). This and the
   `polar_geometry` elements below are left out when converting with `--no-polar`.
 - `data/image_polar/coordinates` - `[x, y, z]` position in metres of every polar sample, in
-  the same frame as `data/image/coordinates`, shape `(rho, theta, phi, 3)`
-- `custom/polar_geometry/rho_range`, `theta_range`, `phi_range` - extent of the polar grid
+  the same frame as `data/image/coordinates`, shape `(radius, polar, elevation, 3)`
+- `custom/polar_geometry/rlims`, `polar_limits`, `elevation_limits` - extent of the polar grid
   (metres and radians), and `custom/polar_geometry/apex` - the apex as a `(z, x, y)` voxel
   index into `data/image`
 - `custom/polar_geometry/sector_type` - shape of the imaging sector: `pyramid` or `fan` (see
@@ -749,12 +757,13 @@ Each HDF5 file follows the
 ## Polar volumes
 
 CETUS ships only the scan-converted (Cartesian) volumes, without the acquisition geometry.
-For every volume, the scan frustum (apex, azimuth `theta` and elevation `phi` ranges, and
+For every volume, the scan frustum (apex, polar and elevation angle limits, and
 depth) is estimated from the voxels that hold data, with
 `zea.tools.fit_scan_cone.detect_frustum_parameters`. The volume is then resampled onto a
-regular `(rho, theta, phi)` grid with trilinear interpolation, using the zea frustum
-convention (`tan(theta) = x / z`, `tan(phi) = y / z`). It can be scan converted back with
-`zea.display.scan_convert_3d` and the ranges in `custom/polar_geometry`.
+regular `(radius, polar, elevation)` grid with trilinear interpolation, using the zea
+frustum convention (polar angle `atan(x / z)`, elevation angle `atan(y / z)`). It can be
+scan converted back with `zea.display.scan_convert_3d` and the limits in
+`custom/polar_geometry`.
 
 This is an inverse scan conversion, so it adds an interpolation step and only approximates
 the original beam geometry. The sector comes in two shapes, stored as
@@ -764,7 +773,7 @@ the original beam geometry. The sector comes in two shapes, stored as
 - `fan` (30 volumes, 15 patients): the sector is a fan of 2-D azimuth sectors tilted in
   elevation, which is narrowest in azimuth at zero elevation. The polar grid is a frustum
   that encloses the whole sector, so about 5-10% of it lies outside the sector, in curved
-  regions at its `theta` edges.
+  regions at its polar-angle edges.
 
 Samples outside the source array are filled with -60 dB. Background padding inside the
 array, including cropped sector corners, is also -60 dB before resampling. Near the sector

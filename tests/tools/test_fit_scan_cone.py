@@ -9,8 +9,8 @@ from zea.tools.fit_scan_cone import detect_frustum_parameters
 def make_frustum_mask(
     shape,
     apex,
-    theta_range,
-    phi_range,
+    polar_limits,
+    elevation_limits,
     rho_max,
     spacing=(1.0, 1.0, 1.0),
     fan_of_sectors=False,
@@ -20,8 +20,8 @@ def make_frustum_mask(
     Args:
         shape: Volume shape ``(n_z, n_x, n_y)``.
         apex: Apex as a fractional voxel index ``(z, x, y)``; ``z`` may be negative.
-        theta_range: Azimuth range in radians, along ``x``.
-        phi_range: Elevation range in radians, along ``y``.
+        polar_limits: Polar angle ``atan(x / z)`` limits in radians, along ``x``.
+        elevation_limits: Elevation angle ``atan(y / z)`` limits in radians, along ``y``.
         rho_max: Radius of the far cap, in units of ``spacing``.
         spacing: Voxel size along ``(z, x, y)``.
         fan_of_sectors: If True, model a fan of 2-D sectors tilted in elevation, where
@@ -34,10 +34,10 @@ def make_frustum_mask(
     in_plane_depth = np.sqrt(depth**2 + y**2) if fan_of_sectors else depth
     return (
         (z > 0)
-        & (x >= in_plane_depth * np.tan(theta_range[0]))
-        & (x <= in_plane_depth * np.tan(theta_range[1]))
-        & (y >= depth * np.tan(phi_range[0]))
-        & (y <= depth * np.tan(phi_range[1]))
+        & (x >= in_plane_depth * np.tan(polar_limits[0]))
+        & (x <= in_plane_depth * np.tan(polar_limits[1]))
+        & (y >= depth * np.tan(elevation_limits[0]))
+        & (y <= depth * np.tan(elevation_limits[1]))
         & (np.sqrt(z**2 + x**2 + y**2) <= rho_max)
     )
 
@@ -68,13 +68,13 @@ def test_detect_frustum_recovers_parameters(name):
     result = detect_frustum_parameters(mask)
 
     np.testing.assert_allclose(result["apex"], cfg["apex"], atol=1.0)
-    np.testing.assert_allclose(result["theta_range"], cfg["theta"], atol=np.radians(1.5))
-    np.testing.assert_allclose(result["phi_range"], cfg["phi"], atol=np.radians(1.5))
+    np.testing.assert_allclose(result["polar_limits"], cfg["theta"], atol=np.radians(1.5))
+    np.testing.assert_allclose(result["elevation_limits"], cfg["phi"], atol=np.radians(1.5))
     # rho_max is the farthest data voxel, which may lie below a volume that clips the cap.
-    assert result["rho_range"][1] <= cfg["rho"] + 1e-6
-    assert result["rho_range"][1] > cfg["rho"] - 2.0 or name == "clipped_by_borders"
+    assert result["rlims"][1] <= cfg["rho"] + 1e-6
+    assert result["rlims"][1] > cfg["rho"] - 2.0 or name == "clipped_by_borders"
     # The nearest data lies just below the apex, or in the first row if the apex is above it.
-    assert result["rho_range"][0] < max(0.0, -cfg["apex"][0]) + 1.5
+    assert result["rlims"][0] < max(0.0, -cfg["apex"][0]) + 1.5
     assert max(result["edge_rms"]) < 1.0
     assert result["apex_depth_spread"] < 1.5
     assert result["sector_type"] == "pyramid"
@@ -94,9 +94,9 @@ def test_detect_frustum_physical_spacing():
     # voxel inside the true boundary. With wide, shallow voxels this moves the apex down by
     # about 0.5 * 0.8 / 0.5 / tan(0.6) = 1.2 voxels.
     np.testing.assert_allclose(result["apex"], apex, atol=1.5)
-    np.testing.assert_allclose(result["theta_range"], theta, atol=np.radians(1.5))
-    np.testing.assert_allclose(result["phi_range"], phi, atol=np.radians(1.5))
-    np.testing.assert_allclose(result["rho_range"][1], rho, atol=2 * max(spacing))
+    np.testing.assert_allclose(result["polar_limits"], theta, atol=np.radians(1.5))
+    np.testing.assert_allclose(result["elevation_limits"], phi, atol=np.radians(1.5))
+    np.testing.assert_allclose(result["rlims"][1], rho, atol=2 * max(spacing))
     assert result["sector_type"] == "pyramid"
 
 
@@ -110,8 +110,8 @@ def test_detect_frustum_fan_of_sectors_gives_bounding_frustum():
 
     # In frustum terms, the sector is widest in x at the elevation extremes.
     corner = np.arctan(np.tan(theta[1]) / np.cos(phi[1]))
-    np.testing.assert_allclose(result["theta_range"], (-corner, corner), atol=np.radians(1.5))
-    np.testing.assert_allclose(result["phi_range"], phi, atol=np.radians(1.5))
+    np.testing.assert_allclose(result["polar_limits"], (-corner, corner), atol=np.radians(1.5))
+    np.testing.assert_allclose(result["elevation_limits"], phi, atol=np.radians(1.5))
     # The azimuth edges widen as 1 / cos(phi), the elevation edges do not widen.
     assert result["sector_type"] == "fan"
     np.testing.assert_allclose(result["edge_widening"], (1.0, 0.0), atol=0.3)
@@ -138,7 +138,7 @@ def test_detect_frustum_ignores_stray_voxels():
     mask[2, 1, 1] = mask[30, 0, 0] = mask[5, 68, 2] = True  # far outside the sector
     noisy = detect_frustum_parameters(mask)
 
-    for key in ("apex", "theta_range", "phi_range", "rho_range"):
+    for key in ("apex", "polar_limits", "elevation_limits", "rlims"):
         np.testing.assert_allclose(noisy[key], clean[key])
 
 
@@ -183,8 +183,8 @@ def test_detect_frustum_same_sign_slopes(axis, sign, clipped):
     # Fitting the outermost voxel centres insets the narrow sector's faces, shifting
     # their intersection by up to 1.5 depth voxels rather than the true geometric apex.
     np.testing.assert_allclose(result["apex"], apex, atol=1.5)
-    np.testing.assert_allclose(result["theta_range"], theta, atol=np.radians(1.5))
-    np.testing.assert_allclose(result["phi_range"], phi, atol=np.radians(1.5))
+    np.testing.assert_allclose(result["polar_limits"], theta, atol=np.radians(1.5))
+    np.testing.assert_allclose(result["elevation_limits"], phi, atol=np.radians(1.5))
     assert max(result["edge_rms"]) < 1.0
 
 

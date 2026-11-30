@@ -22,7 +22,7 @@ Current
 
 New Features
 ^^^^^^^^^^^^
-- :func:`zea.tools.fit_scan_cone.detect_frustum_parameters` estimates the scan frustum (apex, azimuth and elevation ranges and depth) of a scan-converted 3-D volume, like :func:`~zea.tools.fit_scan_cone.detect_cone_parameters` does for 2-D images. ``zea convert cetus`` uses it to also store every CETUS volume on a polar ``(rho, theta, phi)`` grid as ``image_polar``, with its ranges under ``custom/polar_geometry``, so it can be scan converted back with :func:`zea.display.scan_convert_3d`. Set the grid size with ``--polar-shape`` (:gh:`727` by :user:`swpenninga`)
+- :func:`zea.tools.fit_scan_cone.detect_frustum_parameters` estimates the scan frustum (apex, polar and elevation angle limits, and depth) of a scan-converted 3-D volume, like :func:`~zea.tools.fit_scan_cone.detect_cone_parameters` does for 2-D images. ``zea convert cetus`` uses it to also store every CETUS volume on a polar ``(radius, polar, elevation)`` grid as ``image_polar``, with its ``rlims``, ``polar_limits`` and ``elevation_limits`` under ``custom/polar_geometry``, so it can be scan converted back with :func:`zea.display.scan_convert_3d`. Set the grid size with ``--polar-shape`` (:gh:`727` by :user:`swpenninga`)
 
 Changed
 ^^^^^^^

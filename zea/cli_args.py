@@ -769,7 +769,7 @@ class _Cetus:
     no_hyperthreading: bool = False
     """Disable hyperthreading for multiprocessing."""
     polar_shape: tuple[int, int, int] = (256, 128, 128)
-    """Shape (n_rho, n_theta, n_phi) of the polar volumes stored as image_polar."""
+    """Shape (n_r, n_polar, n_elevation) of the polar volumes stored as image_polar."""
     no_polar: bool = False
     """Store only the Cartesian volumes, without the polar volumes (image_polar)."""
     upload: bool = False
