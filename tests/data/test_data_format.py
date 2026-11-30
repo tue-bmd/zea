@@ -1,5 +1,6 @@
 """Test generating and validating zea data format."""
 
+import io
 import os
 import shutil
 import subprocess
@@ -650,3 +651,71 @@ def test_save_file_custom_metadata(tmp_hdf5_path, _parameters):
     with File(tmp_hdf5_path) as f:
         assert "metadata" in f
         assert f["metadata/credit"][()] == b"Test Lab, 2024"
+
+
+class _ReadExtent(io.RawIOBase):
+    """A read-only file object that records how far into the file h5py reads."""
+
+    def __init__(self, path):
+        super().__init__()
+        self._file = open(path, "rb")
+        self.max_end = 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def readinto(self, buffer):
+        start = self._file.tell()
+        n = self._file.readinto(buffer)
+        self.max_end = max(self.max_end, start + n)
+        return n
+
+    def seek(self, offset, whence=0):
+        return self._file.seek(offset, whence)
+
+    def tell(self):
+        return self._file.tell()
+
+    def close(self):
+        self._file.close()
+        super().close()
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_metadata_is_written_before_the_data(tmp_hdf5_path, tmp_path, lazy):
+    """All headers and attributes sit at the start of the file, ahead of the array data.
+
+    Otherwise a header that grows after a large array was written (a dataset's attributes,
+    a group's later links) continues past the data, and opening the file over hf:// has to
+    fetch that far block too. Many chunks make the chunk index fill the first metadata page
+    while the data is written, which is when it used to happen.
+    """
+    frames = 1500
+    # Random, so it does not compress away and the data really lies between the metadata
+    # pages; zeros would make the whole file smaller than the bound below.
+    values = np.random.default_rng(0).standard_normal((frames, n_tx, n_ax, n_el, n_ch))
+    values = values.astype(np.float32)
+    if lazy:  # a file-backed array takes the slab-by-slab write path
+        mapped = np.memmap(tmp_path / "raw.bin", dtype=np.float32, mode="w+", shape=values.shape)
+        mapped[:] = values
+        mapped.flush()
+        values = mapped
+    scan = {**SCAN, "time_to_next_transmit": np.ones((frames, n_tx), dtype=np.float32)}
+    File.create(path=tmp_hdf5_path, data={"raw_data": values}, scan=scan, probe=PROBE)
+
+    with h5py.File(tmp_hdf5_path, "r") as file:
+        assert file["tracks/track_0/data/raw_data"].id.get_num_chunks() >= 1000
+
+    # Open and walk every header and attribute, as a reader does, without touching the
+    # chunk index (that lives with the data, by design).
+    extent = _ReadExtent(tmp_hdf5_path)
+    with h5py.File(extent, "r") as file:
+        file.visititems(lambda name, obj: (getattr(obj, "shape", None), dict(obj.attrs)))
+    extent.close()
+    assert os.path.getsize(tmp_hdf5_path) > 10 * 2**20  # the data is far larger
+    assert extent.max_end <= 2 * PAGED_LAYOUT["fs_page_size"]
+    with File(tmp_hdf5_path) as file:  # and the data is all there
+        assert np.array_equal(file["data/raw_data"][:], values)
