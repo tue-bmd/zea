@@ -31,7 +31,7 @@ Features
 """
 
 import functools
-import multiprocessing
+from concurrent.futures import ThreadPoolExecutor
 import os
 from collections import OrderedDict
 from pathlib import Path
@@ -66,9 +66,8 @@ if TYPE_CHECKING:
 FILE_HANDLE_CACHE_CAPACITY = 128
 # Below this many files the sweeps stay serial; sized for network opens
 _PARALLEL_MIN_FILES = 32
-# Default cap on worker processes for those sweeps (ZEA_FIND_H5_SHAPES_WORKERS). Each worker
-# imports zea, and a sweep spends most of its time waiting on file opens, so one process per
-# core (256 on a large node) costs startup time and buys nothing.
+# Default cap on worker threads for those sweeps (ZEA_FIND_H5_SHAPES_WORKERS). A sweep spends
+# most of its time waiting on file opens, so more threads than this buy nothing.
 _DEFAULT_SWEEP_WORKERS = 32
 # How many invalid files a validation error spells out before summarising the rest.
 _MAX_LISTED_INVALID_FILES = 10
@@ -247,8 +246,7 @@ def _shape_and_metadata_gaps(file_path, key, metadata_paths, revision=None):
 
     Both metadata passes ride along with the shape read so that a dataset is swept
     once, not three times: the file is open either way, and shapes and presence both
-    come off the handles without reading data. Must stay importable at module level
-    -- it runs in a :mod:`multiprocessing` worker.
+    come off the handles without reading data. It runs in a sweep worker thread.
     """
     # Imported here rather than at module scope: zea.data.metadata imports from us.
     from zea.data.metadata import metadata_signature, missing_metadata_paths
@@ -264,7 +262,7 @@ def _shape_and_metadata_gaps(file_path, key, metadata_paths, revision=None):
 
 
 def _sweep_workers(n_files: int) -> int:
-    """Worker processes for a parallel sweep over ``n_files`` files.
+    """Worker threads for a parallel sweep over ``n_files`` files.
 
     ``ZEA_FIND_H5_SHAPES_WORKERS`` if set, else :data:`_DEFAULT_SWEEP_WORKERS`, and never more
     than the number of cores or files.
@@ -273,9 +271,7 @@ def _sweep_workers(n_files: int) -> int:
     try:
         workers = int(value) if value else _DEFAULT_SWEEP_WORKERS
     except ValueError:
-        log.warning(
-            f"Ignoring ZEA_FIND_H5_SHAPES_WORKERS={value!r}: expected a number of processes."
-        )
+        log.warning(f"Ignoring ZEA_FIND_H5_SHAPES_WORKERS={value!r}: expected a number of threads.")
         workers = _DEFAULT_SWEEP_WORKERS
     return max(1, min(workers, os.cpu_count() or 1, n_files))
 
@@ -283,9 +279,8 @@ def _sweep_workers(n_files: int) -> int:
 def _map_over_files(func, file_paths, desc, verbose=True):
     """Apply *func* to every file path, in parallel when that is worth its startup cost.
 
-    ``func`` must be importable at module level -- it runs in a
-    :mod:`multiprocessing` worker. Set ``ZEA_FIND_H5_SHAPES_PARALLEL=0`` to force the
-    main process (e.g. when calling from a worker yourself), and
+    ``func`` runs in a worker thread. Set ``ZEA_FIND_H5_SHAPES_PARALLEL=0`` to run it
+    serially in the calling thread, and
     ``ZEA_FIND_H5_SHAPES_WORKERS`` to change the number of workers (see :func:`_sweep_workers`).
     """
     parallel = len(file_paths) >= _PARALLEL_MIN_FILES and os.environ.get(
@@ -293,12 +288,14 @@ def _map_over_files(func, file_paths, desc, verbose=True):
     ) in ("1", "true", "yes")
 
     if parallel:
-        # make sure to call this from within a function or use if __name__ == "__main__"
-        # to avoid freezing the main process
-        with multiprocessing.Pool(_sweep_workers(len(file_paths))) as pool:
+        # Threads, not processes: each call waits on a file open (local disk or a
+        # network round trip), which releases the GIL. A process pool would spawn
+        # workers that each re-import zea and the Keras backend (seconds per worker
+        # on macOS/Windows), and would re-run an unguarded calling script.
+        with ThreadPoolExecutor(_sweep_workers(len(file_paths))) as pool:
             return list(
                 tqdm.tqdm(
-                    pool.imap(func, file_paths),
+                    pool.map(func, file_paths),
                     total=len(file_paths),
                     desc=desc,
                     disable=not verbose,
@@ -368,11 +365,11 @@ def _file_hash(filepaths, revision: str | None = None):
 def _validate_h5_file(file_path):
     """Validate one file. Returns ``None`` when valid, else the error message.
 
-    Must stay importable at module level -- it runs in a :mod:`multiprocessing` worker.
+    It runs in a sweep worker thread.
     """
     try:
         # validate=False on the open, then validate explicitly: the error belongs in the
-        # returned report, not raised out of a worker process.
+        # returned report, not raised out of a worker.
         with File(file_path, validate=False) as file:
             validate_file(file=file)
     except Exception as e:  # noqa: BLE001 -- reported per file, never raised from a worker

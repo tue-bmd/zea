@@ -43,14 +43,14 @@ Here are the environment variables that ``zea`` uses at runtime. Below the table
      - ``60``
      - Any positive integer, or ``<= 0`` to disable timeout.
    * - ``ZEA_FIND_H5_SHAPES_PARALLEL``
-     - If set to ``1``, will use parallel processing for the per-file sweeps over a dataset
-       (reading HDF5 file shapes, and validating files against the zea format).
+     - If set to ``1``, runs the per-file sweeps over a dataset (reading HDF5 file shapes,
+       and validating files against the zea format) in a thread pool.
      - ``1``
      - ``0``, ``1``
    * - ``ZEA_FIND_H5_SHAPES_WORKERS``
-     - Number of worker processes for those parallel sweeps. The sweeps mostly wait on file
-       opens (over the network for ``hf://`` files), so more processes than this rarely help,
-       and each one has to import ``zea``. Never more than the number of cores or files.
+     - Number of worker threads for those parallel sweeps. The sweeps mostly wait on file
+       opens (over the network for ``hf://`` files), so more threads than this rarely help.
+       Never more than the number of cores or files.
      - ``32``
      - Any positive integer.
    * - ``ZEA_TEST_DEVICE``

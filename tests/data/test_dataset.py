@@ -667,7 +667,7 @@ class TestValidation:
 
 
 class TestSweepWorkers:
-    """The parallel per-file sweeps use a bounded, configurable number of processes."""
+    """The parallel per-file sweeps use a bounded, configurable number of threads."""
 
     def test_default_is_bounded(self, monkeypatch):
         from zea.data import datasets
@@ -697,3 +697,30 @@ class TestSweepWorkers:
         monkeypatch.setenv("ZEA_FIND_H5_SHAPES_WORKERS", "lots")
         monkeypatch.setattr(datasets.os, "cpu_count", lambda: 256)
         assert datasets._sweep_workers(10_000) == datasets._DEFAULT_SWEEP_WORKERS
+
+
+class TestParallelSweep:
+    """The per-file sweeps run in a thread pool when there are enough files."""
+
+    def test_parallel_matches_serial(self, dummy_dataset_path, monkeypatch):
+        """Validation results are identical, and in file order, with and without the pool."""
+        from zea.data import datasets
+
+        folder = Path(dummy_dataset_path)
+        TestValidation._broken_file(folder / "broken.hdf5")
+        files = sorted(str(p) for p in folder.glob("*.hdf5")) * 4
+        monkeypatch.setattr(datasets, "_PARALLEL_MIN_FILES", 2)
+
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_PARALLEL", "0")
+        serial = datasets._map_over_files(datasets._validate_h5_file, files, "serial")
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_PARALLEL", "1")
+        with patch.object(
+            datasets, "ThreadPoolExecutor", wraps=datasets.ThreadPoolExecutor
+        ) as pool:
+            parallel = datasets._map_over_files(datasets._validate_h5_file, files, "parallel")
+
+        pool.assert_called_once()
+        assert parallel == serial
+        assert [error is None for error in parallel] == [
+            not f.endswith("broken.hdf5") for f in files
+        ]
