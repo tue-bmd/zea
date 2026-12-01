@@ -237,16 +237,20 @@ extends the 2D sector in elevation.
      - Radius
      - Distance from the apex of the polar grid [m]. Not the depth: depth is measured
        from the array, so ``rlims = zlims + distance_to_apex``.
-     - ``rlims``, first and last row of a polar grid
+     - ``rlims``, first and last row of a polar grid; ``radius`` in the frustum functions
+       (:func:`zea.display.frustum_to_xyz` etc.); ``n_r`` rows; ``dr`` row spacing from
+       :class:`zea.ops.ScanConvert`
    * - :math:`\operatorname{atan}(x/z)`
-     - In-plane angle
+     - Lateral angle
      - Angle from ``+z`` within the x-z plane, signed, positive toward ``+x``. In 3D, the
        angle of the direction's projection onto that plane.
-     - ``polar_limits``, first and last column of a polar grid
+     - ``polar_limits``, first and last column of a polar grid; ``polar`` in the frustum
+       functions; ``n_polar`` columns; ``d_polar`` column spacing
    * - :math:`\operatorname{atan}(y/z)`
      - Elevation angle
      - Angle from ``+z`` within the y-z plane, signed, positive toward ``+y``. Only in 3D.
-     - ``elevation_limits``, first and last slice of a 3D frustum
+     - ``elevation_limits``, first and last slice of a 3D frustum; ``elevation`` in the
+       frustum functions; ``n_elevation`` slices; ``d_elevation`` slice spacing
 
 .. _angle-conversion:
 
