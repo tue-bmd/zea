@@ -1555,9 +1555,14 @@ class VerasonicsFile(h5py.File):
             first_frame = self.cast_to_integer(first_frame) - 1  # make 0-based
             last_frame = self.cast_to_integer(last_frame) - 1  # make 0-based
             indices = np.arange(first_frame, first_frame + n_frames) % n_frames
-            assert indices[-1] == last_frame, (
-                "The last frame index does not match the expected last frame index."
-            )
+            if indices[-1] != last_frame:
+                # The buffer was not filled, e.g. because the sequence was stopped early.
+                log.warning(
+                    f"Image buffer {image_buffer_index} (ImgDataP{{{image_buffer_index + 1}}}) is "
+                    f"not full: firstFrame={first_frame + 1} and lastFrame={last_frame + 1} of "
+                    f"{n_frames} frames. Keeping its frames in stored order."
+                )
+                return np.arange(n_frames)
             return indices
         except KeyError:
             log.warning(
@@ -1582,7 +1587,8 @@ class VerasonicsFile(h5py.File):
                 independently from the RF buffers. Defaults to 0.
 
         Returns:
-            `image_data` (`np.ndarray`): The image data.
+            `image_data` (`np.ndarray`): The image data, or None if the file has no image data
+            or this buffer is empty.
         """
         # Check if the file contains image data
         if "ImgDataP" not in self:
@@ -1604,7 +1610,15 @@ class VerasonicsFile(h5py.File):
         indices = self.get_image_data_p_frame_order(image_buffer_index)
         image_data = image_data[indices, :, :]
 
+        if not np.any(image_data):
+            log.warning(
+                f"Skipping image buffer {image_buffer_index} "
+                f"(ImgDataP{{{image_buffer_index + 1}}}): it is empty."
+            )
+            return None
+
         # Normalize and log-compress the image data
+        image_data = ops.convert_to_tensor(image_data)
         image_data = normalize(image_data, output_range=(0, 1), input_range=(0, None))
         image_data = log_compress(image_data)
         image_data = ops.convert_to_numpy(image_data)
@@ -1795,12 +1809,15 @@ class VerasonicsFile(h5py.File):
         if n_image_buffers == 0:
             log.info("No ImgDataP image buffer found in file; skipping.")
         for image_buffer_index in range(n_image_buffers):
+            image_data = self.read_image_data_p(
+                frames=frames, image_buffer_index=image_buffer_index
+            )
+            if image_data is None:
+                continue
             custom_elements.append(
                 CustomElement(
                     name=f"verasonics_image_buffer_{image_buffer_index}",
-                    data=self.read_image_data_p(
-                        frames=frames, image_buffer_index=image_buffer_index
-                    ),
+                    data=image_data,
                     description=(
                         f"The Verasonics ImgDataP{{{image_buffer_index + 1}}} buffer. "
                         "WARNING: This buffer may skip frames compared to the raw data! "

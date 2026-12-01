@@ -793,3 +793,33 @@ def test_full_workspace_converts_to_one_track_per_buffer(tmp_path):
     with File(tmp_path / "raw_data.hdf5", "r") as f:
         f.validate()
         assert f.track_labels == ["rf_buffer_0", "rf_buffer_1"]
+
+
+@pytest.mark.parametrize("first_frame, last_frame", [(1, 2), (0, 0)])
+def test_image_buffer_that_is_not_full_keeps_order(tmp_path, first_frame, last_frame):
+    """A sequence stopped before ImgDataP is full does not abort the conversion."""
+    ws = VerasonicsWorkspace(n_image_buffers=1)
+    ws.variables["Resource"]["ImageBuffer"] = {
+        "numFrames": 3,
+        "firstFrame": first_frame,
+        "lastFrame": last_frame,
+    }
+    mat = ws.write(tmp_path / "raw_data.mat")
+
+    with VerasonicsFile(str(mat), "r") as vf:
+        np.testing.assert_array_equal(vf.get_image_data_p_frame_order(0), [0, 1, 2])
+        _, _, custom = vf.read_verasonics_file()
+    assert "verasonics_image_buffer_0" in [element.name for element in custom]
+
+
+def test_empty_image_buffer_is_skipped(tmp_path):
+    """An image buffer that was never written is left out, the other keeps its number."""
+    ws = VerasonicsWorkspace(n_image_buffers=2)
+    ws.variables["ImgDataP"][0] = np.zeros_like(ws.variables["ImgDataP"][0])
+    mat = ws.write(tmp_path / "raw_data.mat")
+
+    with VerasonicsFile(str(mat), "r") as vf:
+        _, _, custom = vf.read_verasonics_file()
+    names = [element.name for element in custom]
+    assert "verasonics_image_buffer_0" not in names
+    assert "verasonics_image_buffer_1" in names
