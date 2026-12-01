@@ -785,6 +785,30 @@ class _Cetus:
 
 
 @dataclass
+class _Mitea:
+    """Convert MITEA dataset (3-D echocardiography with CMR-derived LV labels)."""
+
+    src: tyro.conf.Positional[Path]
+    """The extracted 'mitea' folder, with images/, labels/ and demographics.csv. MITEA must be
+    requested from the Cardiac Atlas Project; it is not downloaded automatically."""
+    dst: tyro.conf.Positional[Path]
+    """Destination folder path."""
+    subjects: list[str] | None = None
+    """Only convert these subjects, e.g. MITEA_001 MITEA_050. Defaults to all 134."""
+    no_hyperthreading: bool = False
+    """Disable hyperthreading for multiprocessing."""
+    polar_shape: tuple[int, int, int] = (160, 128, 128)
+    """Shape (n_rho, n_theta, n_phi) of the polar volumes stored as image_polar."""
+    no_polar: bool = False
+    """Store only the Cartesian volumes, without the polar volumes (image_polar)."""
+
+    def run(self):
+        from zea.data.convert.mitea import convert_mitea
+
+        convert_mitea(self)
+
+
+@dataclass
 class _Picmus:
     """Convert PICMUS dataset."""
 
@@ -911,6 +935,7 @@ ConvertDataset = Union[
     Annotated[_EchonetLVH, tyro.conf.subcommand("echonetlvh")],
     Annotated[_Camus, tyro.conf.subcommand("camus")],
     Annotated[_Cetus, tyro.conf.subcommand("cetus")],
+    Annotated[_Mitea, tyro.conf.subcommand("mitea")],
     Annotated[_Picmus, tyro.conf.subcommand("picmus")],
     Annotated[_Verasonics, tyro.conf.subcommand("verasonics")],
     Annotated[_EchoXFlow, tyro.conf.subcommand("echoxflow")],

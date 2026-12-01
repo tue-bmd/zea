@@ -65,6 +65,7 @@ def run_subprocess(cmd, **kwargs):
         pytest.param("echonetlvh", marks=pytest.mark.jax),
         "camus",
         "cetus",
+        "mitea",
         "picmus",
         "verasonics",
         "us4us",
@@ -151,6 +152,8 @@ def create_test_data_for_dataset(dataset, src):
         extra_args = create_camus_test_data(src)
     elif dataset == "cetus":
         extra_args = create_cetus_test_data(src)
+    elif dataset == "mitea":
+        extra_args = create_mitea_test_data(src)
     elif dataset == "picmus":
         create_picmus_test_data(src)
     elif dataset == "verasonics":
@@ -182,6 +185,8 @@ def verify_converted_test_dataset(dataset, src, dst):
         verify_converted_camus_test_data(dst)
     elif dataset == "cetus":
         verify_converted_cetus_test_data(dst)
+    elif dataset == "mitea":
+        verify_converted_mitea_test_data(dst)
     elif dataset == "picmus":
         verify_converted_picmus_test_data(dst)
     elif dataset == "verasonics":
@@ -553,6 +558,66 @@ def create_cetus_test_data(src):
     return ["--no-hyperthreading", "--polar-shape", *map(str, CETUS_TEST_POLAR_SHAPE)]
 
 
+# Synthetic MITEA volume: stored (x, y, depth) like the real volumes, with the apex at the top of
+# the depth axis, 1 mm voxels and zeros outside the sector.
+MITEA_TEST_SHAPE = (60, 56, 44)  # (x, y, depth) in NumPy order
+MITEA_TEST_FRUSTUM = {
+    "apex": (0.5, 30.0, 28.0),  # (z, x, y) after moving depth to the front
+    "theta_range": (-0.6, 0.6),
+    "phi_range": (-0.55, 0.55),
+    "rho_max": 42.0,
+}
+MITEA_TEST_POLAR_SHAPE = (24, 12, 12)
+
+
+def write_mitea_test_volume(src, name, rng):
+    """Write a MITEA-like ``images/<name>.nii.gz`` and ``labels/<name>.nii.gz`` pair."""
+    zxy_shape = (MITEA_TEST_SHAPE[2], MITEA_TEST_SHAPE[0], MITEA_TEST_SHAPE[1])
+    sector = make_frustum_mask(
+        zxy_shape,
+        MITEA_TEST_FRUSTUM["apex"],
+        MITEA_TEST_FRUSTUM["theta_range"],
+        MITEA_TEST_FRUSTUM["phi_range"],
+        MITEA_TEST_FRUSTUM["rho_max"],
+    )
+    vol = np.zeros(zxy_shape, dtype=np.uint8)
+    vol[sector] = rng.integers(1, 160, sector.sum())
+
+    # An ellipsoidal cavity (2) inside a myocardium shell (1)
+    z, x, y = np.meshgrid(*[np.arange(n) for n in zxy_shape], indexing="ij")
+    r = ((z - 24) / 10) ** 2 + ((x - 30) / 6) ** 2 + ((y - 28) / 6) ** 2
+    label = np.zeros(zxy_shape, dtype=np.uint8)
+    label[r <= 1.6] = 1
+    label[r <= 1] = 2
+
+    for array, folder in ((vol, "images"), (label, "labels")):
+        (src / folder).mkdir(exist_ok=True)
+        # Back to the raw (x, y, depth) NumPy order
+        image = sitk.GetImageFromArray(np.transpose(array, (1, 2, 0)))
+        image.SetSpacing((1.0, 1.0, 1.0))
+        sitk.WriteImage(image, str(src / folder / f"{name}.nii.gz"))
+
+
+def create_mitea_test_data(src):
+    """Create MITEA-like test data: two subjects, two scans each, at ED and ES."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    for subject in ("MITEA_001", "MITEA_002"):
+        for scan in ("scan1", "scan2"):
+            for tp in ("ED", "ES"):
+                write_mitea_test_volume(src, f"{subject}_{scan}_{tp}", rng)
+    with open(src / "demographics.csv", "w") as f:
+        f.write("mitea_id,category,age,height_cm,weight_kg,sex,image_quality\n")
+        f.write("MITEA_001,healthy,47,175,86,M,Excellent\n")
+    # Only convert one subject, to cover --subjects
+    return [
+        "--no-hyperthreading",
+        "--subjects",
+        "MITEA_001",
+        "--polar-shape",
+        *map(str, MITEA_TEST_POLAR_SHAPE),
+    ]
+
+
 def create_picmus_test_data(src):
     """
     Creates test hdf5 files ending in iq or rf with random content,
@@ -907,6 +972,53 @@ def verify_converted_cetus_test_data(dst):
     # Exercise the error branch of get_split (not reachable via normal conversion)
     with pytest.raises(ValueError):
         get_split(0)
+
+
+def verify_converted_mitea_test_data(dst):
+    """Verify the MITEA conversion: one folder per selected subject, depth-first volumes."""
+    files = sorted(f.name for f in dst.rglob("*.hdf5"))
+    assert files == [
+        f"MITEA_001_{scan}_{tp}.hdf5" for scan in ("scan1", "scan2") for tp in ("ED", "ES")
+    ]
+    assert all(f.parent.name == "MITEA_001" for f in dst.rglob("*.hdf5"))
+
+    with File(dst / "MITEA_001" / "MITEA_001_scan1_ED.hdf5", "r") as f:
+        f.validate()
+        image = f.data.image.values[:]
+        x_size, y_size, depth_size = MITEA_TEST_SHAPE
+        assert image.shape == (1, depth_size, x_size, y_size)
+        assert image.min() == -60.0
+
+        seg = f.data.segmentation.values[:]
+        assert seg.shape == (*image.shape, 2)
+        labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.data.segmentation.labels[:]
+        ]
+        assert labels == ["myocardium", "cavity"]
+        assert seg[..., 0].any() and seg[..., 1].any()
+        assert not (seg[..., 0] & seg[..., 1]).any()
+
+        # Coordinates are [x, y, z] in metres, 1 mm apart, with the apex at the origin.
+        coordinates = f.data.image.coordinates[:]
+        np.testing.assert_allclose(
+            coordinates[1, 0, 0] - coordinates[0, 0, 0], [0, 0, 1e-3], atol=1e-7
+        )
+        np.testing.assert_allclose(
+            coordinates[0, 1, 0] - coordinates[0, 0, 0], [1e-3, 0, 0], atol=1e-7
+        )
+
+        polar = f.data.image_polar.values[:]
+        assert polar.shape == (1, *MITEA_TEST_POLAR_SHAPE)
+        assert np.mean(polar <= -60) < 0.05
+        geometry = read_polar_geometry(f)
+        assert geometry["sector_type"] == "pyramid"
+        np.testing.assert_allclose(geometry["apex"], MITEA_TEST_FRUSTUM["apex"], atol=1.0)
+        np.testing.assert_allclose(
+            geometry["theta_range"], MITEA_TEST_FRUSTUM["theta_range"], atol=0.05
+        )
+
+        assert f.metadata.subject.id == "MITEA_001"
+        assert "healthy" in f.metadata.text_report
 
 
 def verify_converted_picmus_test_data(dst):
