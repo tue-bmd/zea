@@ -57,17 +57,13 @@ not split: each subject gets its own folder.
 from __future__ import annotations
 
 import csv
-import os
-import sys
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
-from tqdm import tqdm
 
 from zea import log
-from zea.data.convert.cetus import _polar_volume, _validate_existing_output, cartesian_coordinates
-from zea.data.convert.utils import sitk_load
+from zea.data.convert.frustum import cartesian_coordinates, polar_volume, validate_existing_output
+from zea.data.convert.utils import run_conversion_tasks, sitk_load
 from zea.data.file import File
 from zea.tools.fit_scan_cone import detect_frustum_parameters
 
@@ -184,7 +180,7 @@ def process_mitea(
         if overwrite:
             output_path.unlink()
         else:
-            _validate_existing_output(output_path, polar_shape)
+            validate_existing_output(output_path, polar_shape)
             log.info("Output file %s already exists. Skipping.", log.yellow(output_path))
             return
 
@@ -209,7 +205,7 @@ def process_mitea(
 
     custom = []
     if polar_shape is not None:
-        data["image_polar"], custom = _polar_volume(
+        data["image_polar"], custom = polar_volume(
             volume_db, frustum, polar_shape, voxel_spacing, source_path.name
         )
 
@@ -319,7 +315,9 @@ def convert_mitea(args):
         if subjects is not None and subject not in subjects:
             continue
         output = dst / subject / source.name.replace(".nii.gz", ".hdf5")
-        tasks.append((str(source), str(output), demographics, polar_shape))
+        # Only this subject's row, so workers are not sent the whole table
+        subject_demographics = {subject: demographics[subject]} if subject in demographics else {}
+        tasks.append((str(source), str(output), subject_demographics, polar_shape))
 
     if subjects is not None:
         missing = subjects - {parse_name(Path(t[0]).name)[0] for t in tasks}
@@ -330,28 +328,9 @@ def convert_mitea(args):
         return
     log.info(f"Found {len(tasks)} files to convert.")
 
-    failures = {}
-    if getattr(args, "no_hyperthreading", False):
-        for task in tqdm(tasks, desc="Processing files (serial)"):
-            try:
-                _process_task(task)
-            except Exception as exc:
-                failures[task[0]] = exc
-                log.error("Failed to convert %s: %s", log.yellow(task[0]), exc)
-    else:
-        max_workers = min(len(tasks), os.cpu_count() or 1)
-        if sys.platform == "win32":
-            max_workers = min(max_workers, 61)
-        with ProcessPoolExecutor(max_workers=max_workers) as exe:
-            futures = {exe.submit(_process_task, task): task for task in tasks}
-            for future in tqdm(as_completed(futures), total=len(futures), desc="Processing files"):
-                try:
-                    future.result()
-                except Exception as exc:
-                    source = futures[future][0]
-                    failures[source] = exc
-                    log.error("Failed to convert %s: %s", log.yellow(source), exc)
-
+    failures = run_conversion_tasks(
+        _process_task, tasks, no_hyperthreading=getattr(args, "no_hyperthreading", False)
+    )
     log.info(
         "Conversion complete. %d of %d files converted or already present in %s.",
         len(tasks) - len(failures),

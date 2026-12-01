@@ -591,7 +591,7 @@ def write_mitea_test_volume(src, name, rng):
     label[r <= 1] = 2
 
     for array, folder in ((vol, "images"), (label, "labels")):
-        (src / folder).mkdir(exist_ok=True)
+        (src / folder).mkdir(parents=True, exist_ok=True)
         # Back to the raw (x, y, depth) NumPy order
         image = sitk.GetImageFromArray(np.transpose(array, (1, 2, 0)))
         image.SetSpacing((1.0, 1.0, 1.0))
@@ -2067,6 +2067,35 @@ def test_cetus_no_polar(tmp_path):
         convert(tmp_path / "upload", no_polar=True, upload=True)
 
 
+def test_mitea_no_polar_missing_and_mismatched_labels(tmp_path, attach_caplog):
+    """--no-polar stores only the Cartesian volume, a volume without a label is converted
+    without a segmentation, and a label that does not match its volume fails that file."""
+    from zea.data.convert.mitea import convert_mitea
+
+    src = tmp_path / "mitea"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    for name in ("MITEA_001_scan1_ED", "MITEA_001_scan1_ES", "MITEA_002_scan1_ED"):
+        write_mitea_test_volume(src, name, rng)
+    (src / "labels" / "MITEA_001_scan1_ES.nii.gz").unlink()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "labels" / "MITEA_002_scan1_ED.nii.gz"),
+    )
+
+    args = types.SimpleNamespace(
+        src=src, dst=tmp_path / "dst", no_polar=True, no_hyperthreading=True
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 3 MITEA files failed.*MITEA_002_scan1_ED"):
+        convert_mitea(args)
+
+    with File(tmp_path / "dst" / "MITEA_001" / "MITEA_001_scan1_ED.hdf5", "r") as f:
+        assert "image_polar" not in f["data"] and "segmentation" in f["data"]
+        assert len(f.custom) == 0
+    with File(tmp_path / "dst" / "MITEA_001" / "MITEA_001_scan1_ES.hdf5", "r") as f:
+        assert "segmentation" not in f["data"]
+    assert any("No label for MITEA_001_scan1_ES" in r.getMessage() for r in attach_caplog.records)
+
+
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
 def test_cetus_conversion_reports_failed_files(tmp_path, attach_caplog, no_hyperthreading):
     """A file that fails is logged by name, counted in the summary, and fails the run after
@@ -2102,7 +2131,7 @@ def test_cetus_conversion_reports_failed_files(tmp_path, attach_caplog, no_hyper
 def test_cetus_polar_grid_uses_zea_frustum_convention(shape):
     """polar_grid places samples where zea.display.frustum_convert_rtp2xyz does, so that
     zea.display.scan_convert_3d inverts the polar resampling."""
-    from zea.data.convert.cetus import polar_grid
+    from zea.data.convert.frustum import polar_grid
     from zea.display import frustum_convert_rtp2xyz
 
     frustum = {
@@ -2135,7 +2164,7 @@ def test_cetus_polar_sampling_in_slabs(monkeypatch):
     """Chunked sampling keeps the dense-grid values, including slab seams and fill."""
     from scipy import ndimage
 
-    from zea.data.convert.cetus import _polar_volume, polar_grid
+    from zea.data.convert.frustum import polar_grid, polar_volume
 
     frustum = {
         "apex": (-2.0, 12.0, 10.0),
@@ -2156,7 +2185,7 @@ def test_cetus_polar_sampling_in_slabs(monkeypatch):
         return sample(volume, indices, **kwargs)
 
     monkeypatch.setattr(ndimage, "map_coordinates", record_sampling)
-    image, _ = _polar_volume(volume, frustum, shape, spacing, "synthetic")
+    image, _ = polar_volume(volume, frustum, shape, spacing, "synthetic")
     assert len(slab_sizes) > 1
     assert max(slab_sizes) <= 16
     assert sum(slab_sizes) == shape[0]
@@ -2235,18 +2264,18 @@ def test_cetus_skips_compatible_existing_output(tmp_path, polar_shape):
 )
 def test_cetus_process_pool_worker_limits(tmp_path, monkeypatch, platform, cpus, expected_workers):
     """A full 90-volume batch respects CPU, task-count and Windows process-pool limits."""
-    from zea.data.convert import cetus
+    from zea.data.convert import cetus, utils
 
     src = tmp_path / "src"
     src.mkdir()
     for patient in range(1, 46):
         for time_point in ("ED", "ES"):
             (src / f"patient{patient:02d}_{time_point}.nii.gz").touch()
-    monkeypatch.setattr(cetus, "sys", types.SimpleNamespace(platform=platform))
-    monkeypatch.setattr(cetus.os, "cpu_count", lambda: cpus)
+    monkeypatch.setattr(utils, "sys", types.SimpleNamespace(platform=platform))
+    monkeypatch.setattr(utils.os, "cpu_count", lambda: cpus)
     # Inspect scheduling without spawning workers or reading synthetic placeholder files.
-    with mock.patch.object(cetus, "ProcessPoolExecutor") as executor:
-        monkeypatch.setattr(cetus, "as_completed", lambda futures: [])
+    with mock.patch.object(utils, "ProcessPoolExecutor") as executor:
+        monkeypatch.setattr(utils, "as_completed", lambda futures: [])
         cetus.convert_cetus(types.SimpleNamespace(src=src, dst=tmp_path / "dst"))
         executor.assert_called_once_with(max_workers=expected_workers)
         assert executor.return_value.__enter__.return_value.submit.call_count == 90
