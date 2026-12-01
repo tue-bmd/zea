@@ -71,6 +71,17 @@ def test_plot_image_grid(images, kwargs):
         {"slice_x": 10, "slice_y": 10, "slice_z": 10},
         {"slice_x": 10},
         {"resolution": 0.5, "slice_x": 10},
+        {
+            "slice_x": 10,
+            "show_axes": {
+                "x": "x",
+                "y": "y",
+                "z": "z",
+                "x_extent": ["0", "1"],
+                "y_extent": ["0", "1"],
+                "z_extent": ["0", "1"],
+            },
+        },
     ],
 )
 def test_plot_biplanes(kwargs):
