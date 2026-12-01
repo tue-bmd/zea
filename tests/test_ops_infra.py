@@ -691,21 +691,24 @@ def test_scan_convert_guard_fires_inside_outer_jit():
     ops.Pipeline(operations=[scan_op], jit_options="pipeline", validate=False)
     assert scan_op._is_jitted is True
     with pytest.raises(ValueError, match="coordinates must be provided"):
-        scan_op(data=img, rlims=(0.0, 1.0), polar_limits=(-0.5, 0.5))
+        scan_op(data=img, rlims=(0.0, 1.0), lateral_angle_limits=(-0.5, 0.5))
 
     # Eager (no JIT anywhere): coordinates are computed on the fly, no error.
     eager_op = ops.ScanConvert(order=1, jit_compile=False, with_batch_dim=False)
     assert eager_op._is_jitted is False
-    out = eager_op(data=img, rlims=(0.0, 1.0), polar_limits=(-0.5, 0.5))
+    out = eager_op(data=img, rlims=(0.0, 1.0), lateral_angle_limits=(-0.5, 0.5))
     assert "data" in out
 
 
-def test_scan_convert_deprecated_inputs_override_the_current_names():
+@pytest.mark.parametrize("old", ["theta_range", "polar_limits"])
+def test_scan_convert_deprecated_inputs_override_the_current_names(old):
     """A deprecated input (old config) overrides the derived current name."""
     img = keras.ops.ones((4, 8), dtype="float32")
     scan_op = ops.ScanConvert(order=1, jit_compile=False, with_batch_dim=False)
-    out = scan_op(data=img, rlims=(0.0, 1.0), polar_limits=(-0.3, 0.3), theta_range=(-0.5, 0.5))
-    np.testing.assert_allclose(out["polar_limits"], (-0.5, 0.5))
+    out = scan_op(
+        data=img, rlims=(0.0, 1.0), lateral_angle_limits=(-0.3, 0.3), **{old: (-0.5, 0.5)}
+    )
+    np.testing.assert_allclose(out["lateral_angle_limits"], (-0.5, 0.5))
 
 
 def test_pipeline_set_params():
@@ -1852,11 +1855,13 @@ def test_pipeline_unused_key_typo_warns(monkeypatch):
 
 
 def test_pipeline_valid_parameter_not_flagged_as_typo(monkeypatch):
-    """A real ``zea.Parameters`` field is never reported as a typo.
+    """A real ``zea.Parameters`` field, or a deprecated alias of one, is never reported
+    as a typo.
 
-    ``polar_limits`` fuzzy-matches the pipeline's ``polar_angles``, but it is a
-    legitimate parameter that shapes *derived* inputs (the beamforming grid), so
-    it belongs in the benign debug list rather than the typo warning.
+    ``polar_limits`` (deprecated, now ``lateral_angle_limits``) fuzzy-matches the
+    pipeline's ``polar_angles``, but it is a legitimate parameter that shapes *derived*
+    inputs (the beamforming grid), so it belongs in the benign debug list rather than the
+    typo warning.
     """
     import numpy as np
 
@@ -1883,7 +1888,8 @@ def test_pipeline_valid_parameter_not_flagged_as_typo(monkeypatch):
 def test_pipeline_missing_key_does_not_blame_valid_parameter():
     """A missing key is not blamed on a real ``zea.Parameters`` name.
 
-    ``polar_limits`` fuzzy-matches the missing ``polar_angles``, but suggesting it as
+    ``polar_limits`` (deprecated alias of ``lateral_angle_limits``) fuzzy-matches the
+    missing ``polar_angles``, but suggesting it as
     the typo would send the user to rename a parameter that is legitimately theirs.
     """
     import numpy as np
@@ -1901,7 +1907,7 @@ def test_pipeline_missing_key_does_not_blame_valid_parameter():
 
     msg = str(excinfo.value)
     assert "polar_angles" in msg
-    assert "did you mean" not in msg, "polar_limits is a real parameter, not the typo"
+    assert "did you mean" not in msg, "polar_limits is a known (deprecated) parameter, not a typo"
 
 
 def test_pipeline_nested_error_not_double_wrapped():

@@ -275,7 +275,7 @@ def create_echonetlvh_test_data(src):
 
     # Common parameters for scan conversion
     rlims = (0.0, 60.0)  # mm
-    polar_limits = (-np.pi / 4, np.pi / 4)  # radians
+    lateral_angle_limits = (-np.pi / 4, np.pi / 4)  # radians
 
     # Padding to add around scan cone (should be cropped by conversion)
     pad_top = 10
@@ -315,7 +315,7 @@ def create_echonetlvh_test_data(src):
             ref_cartesian, _ = scan_convert_2d(
                 ref_polar,
                 rlims=rlims,
-                polar_limits=polar_limits,
+                lateral_angle_limits=lateral_angle_limits,
                 resolution=1.0,
             )
             ref_cartesian = np.array(ref_cartesian)
@@ -367,7 +367,9 @@ def create_echonetlvh_test_data(src):
             polar_img = np.clip(polar_img, 0, 1).astype(np.float32)
 
             # Scan convert to create Cartesian image with scan cone
-            cartesian_img, _ = scan_convert_2d(polar_img, rlims=rlims, polar_limits=polar_limits)
+            cartesian_img, _ = scan_convert_2d(
+                polar_img, rlims=rlims, lateral_angle_limits=lateral_angle_limits
+            )
             cartesian_img = np.array(cartesian_img)
 
             # Add padding around the scan cone
@@ -483,8 +485,8 @@ def create_camus_test_data(src):
 CETUS_TEST_SHAPE = (44, 64, 60)
 CETUS_TEST_FRUSTUM = {
     "apex": (-2.0, 32.0, 30.0),
-    "polar_limits": (-0.6, 0.6),
-    "elevation_limits": (-0.55, 0.55),
+    "lateral_angle_limits": (-0.6, 0.6),
+    "elevation_angle_limits": (-0.55, 0.55),
     "rho_max": 40.0,  # voxels
 }
 CETUS_TEST_SPACING = 0.0005763
@@ -500,8 +502,8 @@ def write_cetus_test_volume(path, rng):
     sector = make_frustum_mask(
         CETUS_TEST_SHAPE,
         CETUS_TEST_FRUSTUM["apex"],
-        CETUS_TEST_FRUSTUM["polar_limits"],
-        CETUS_TEST_FRUSTUM["elevation_limits"],
+        CETUS_TEST_FRUSTUM["lateral_angle_limits"],
+        CETUS_TEST_FRUSTUM["elevation_angle_limits"],
         CETUS_TEST_FRUSTUM["rho_max"],
     )
     vol = np.full(CETUS_TEST_SHAPE, 10.0, dtype=np.float32)
@@ -898,7 +900,13 @@ def verify_converted_cetus_test_data(dst):
         # (nearly) all data.
         assert np.mean(polar <= -60) < 0.05
         geometry = read_polar_geometry(f)
-        assert set(geometry) == {"rlims", "polar_limits", "elevation_limits", "apex", "sector_type"}
+        assert set(geometry) == {
+            "rlims",
+            "lateral_angle_limits",
+            "elevation_angle_limits",
+            "apex",
+            "sector_type",
+        }
         assert geometry["sector_type"] == "pyramid"
         np.testing.assert_allclose(geometry["apex"], CETUS_TEST_FRUSTUM["apex"], atol=1.0)
 
@@ -1844,7 +1852,7 @@ def test_cetus_polar_volume_matches_geometry(tmp_path):
         geometry = read_polar_geometry(f)
 
     tol = np.radians(2)
-    for key in ("polar_limits", "elevation_limits"):
+    for key in ("lateral_angle_limits", "elevation_angle_limits"):
         np.testing.assert_allclose(geometry[key], CETUS_TEST_FRUSTUM[key], atol=tol)
     rho_max = CETUS_TEST_FRUSTUM["rho_max"] * CETUS_TEST_SPACING
     np.testing.assert_allclose(geometry["rlims"][1], rho_max, atol=2 * CETUS_TEST_SPACING)
@@ -1887,8 +1895,8 @@ def test_cetus_zero_padding_planes(tmp_path):
 
     with File(output, "r") as f:
         geometry = read_polar_geometry(f)
-    np.testing.assert_allclose(geometry["polar_limits"], theta, atol=np.radians(2))
-    np.testing.assert_allclose(geometry["elevation_limits"], phi, atol=np.radians(2))
+    np.testing.assert_allclose(geometry["lateral_angle_limits"], theta, atol=np.radians(2))
+    np.testing.assert_allclose(geometry["elevation_angle_limits"], phi, atol=np.radians(2))
     np.testing.assert_allclose(geometry["apex"], apex, atol=1.5)
     # Clipping by the borders does not make the sector look like anything but a pyramid
     assert geometry["sector_type"] == "pyramid"
@@ -1994,8 +2002,8 @@ def test_cetus_polar_grid_uses_zea_frustum_convention(shape):
     frustum = {
         "apex": (-3.0, 40.0, 35.0),
         "rlims": (0.002, 0.12),
-        "polar_limits": (-0.7, 0.6),
-        "elevation_limits": (-0.5, 0.65),
+        "lateral_angle_limits": (-0.7, 0.6),
+        "elevation_angle_limits": (-0.5, 0.65),
     }
     spacing = np.array([0.5e-3, 0.6e-3, 0.7e-3])
     indices, coordinates = polar_grid(frustum, shape, spacing)
@@ -2004,8 +2012,8 @@ def test_cetus_polar_grid_uses_zea_frustum_convention(shape):
 
     rho, theta, phi = np.meshgrid(
         np.linspace(*frustum["rlims"], shape[0]),
-        np.linspace(*frustum["polar_limits"], shape[1]),
-        np.linspace(*frustum["elevation_limits"], shape[2]),
+        np.linspace(*frustum["lateral_angle_limits"], shape[1]),
+        np.linspace(*frustum["elevation_angle_limits"], shape[2]),
         indexing="ij",
     )
     x, y, z = (np.asarray(v) for v in frustum_to_xyz(rho, theta, phi))
@@ -2026,8 +2034,8 @@ def test_cetus_polar_sampling_in_slabs(monkeypatch):
     frustum = {
         "apex": (-2.0, 12.0, 10.0),
         "rlims": (0.0, 40.0),
-        "polar_limits": (-0.6, 0.5),
-        "elevation_limits": (-0.4, 0.7),
+        "lateral_angle_limits": (-0.6, 0.5),
+        "elevation_angle_limits": (-0.4, 0.7),
         "sector_type": "pyramid",
     }
     shape, spacing = (35, 7, 5), (1.0, 0.8, 1.2)

@@ -10,8 +10,8 @@ This module provides functionality to:
 4. Crop and center the image around the cone
 5. Visualize the detected cone and its parameters
 6. Detect the scan frustum of a 3-D volume (:func:`detect_frustum_parameters`), so it can be
-   resampled onto a polar ``(radius, polar, elevation)`` grid, and tell whether the sector is a
-   pyramid or a fan of tilted 2-D sectors
+   resampled onto a polar ``(radius, lateral angle, elevation angle)`` grid, and tell whether
+   the sector is a pyramid or a fan of tilted 2-D sectors
 """
 
 import argparse
@@ -648,11 +648,11 @@ def detect_frustum_parameters(
     """Detect the scan frustum of a scan-converted 3-D ultrasound volume.
 
     This is the 3-D counterpart of :func:`detect_cone_parameters`. Seen from its apex, the
-    imaging sector of a volumetric scan spans a range of polar angles ``atan(x / z)`` and
+    imaging sector of a volumetric scan spans a range of lateral angles ``atan(x / z)`` and
     elevation angles ``atan(y / z)`` and is closed at depth by a spherical cap. This function
     estimates the apex and these ranges in the frustum convention of
     :func:`zea.display.frustum_to_xyz`, so the volume can be resampled onto a polar
-    ``(radius, polar, elevation)`` grid and scan converted back with
+    ``(radius, lateral angle, elevation angle)`` grid and scan converted back with
     :func:`zea.display.scan_convert_3d`.
 
     The volume is indexed ``(z, x, y)``, as for 3-D maps in the zea format: depth along the first
@@ -710,8 +710,9 @@ def detect_frustum_parameters(
 
         - ``apex``: ``(z, x, y)`` position of the apex as a fractional voxel index. ``z`` is
           negative when the apex lies above the volume.
-        - ``polar_limits``: ``(min, max)`` polar angle ``atan(x / z)`` in radians, along ``x``.
-        - ``elevation_limits``: ``(min, max)`` elevation angle ``atan(y / z)`` in radians,
+        - ``lateral_angle_limits``: ``(min, max)`` lateral angle ``atan(x / z)`` in radians,
+          along ``x``.
+        - ``elevation_angle_limits``: ``(min, max)`` elevation angle ``atan(y / z)`` in radians,
           along ``y``.
         - ``rlims``: ``(r_min, r_max)`` distance from the apex to the nearest and the farthest
           data voxel, in units of ``spacing``.
@@ -723,7 +724,7 @@ def detect_frustum_parameters(
         - ``sector_type``: Shape of the sector. ``"pyramid"`` if it is the frustum itself, so
           the polar grid lies inside the sector. ``"fan"`` if it is a fan of azimuth sectors
           tilted in elevation, which the frustum encloses, so the polar grid has empty regions
-          at its polar-angle edges. ``"unknown"`` if it is neither, or the widening could not be
+          at its lateral-angle edges. ``"unknown"`` if it is neither, or the widening could not be
           measured.
         - ``edge_widening``: The exponents ``(k_polar, k_elevation)`` from which ``sector_type`` is
           derived: about ``(0, 0)`` for a pyramid and ``(1, 0)`` for a fan.
@@ -808,8 +809,8 @@ def detect_frustum_parameters(
 
     return {
         "apex": tuple(float(v) for v in apex),
-        "polar_limits": (float(np.arctan(sx_low)), float(np.arctan(sx_high))),
-        "elevation_limits": (float(np.arctan(sy_low)), float(np.arctan(sy_high))),
+        "lateral_angle_limits": (float(np.arctan(sx_low)), float(np.arctan(sx_high))),
+        "elevation_angle_limits": (float(np.arctan(sy_low)), float(np.arctan(sy_high))),
         "rlims": rlims,
         "edge_rms": edge_rms,
         "apex_depth_spread": float(abs(axis_apex_depths[0] - axis_apex_depths[1]) / spacing[0]),

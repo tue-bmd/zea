@@ -422,11 +422,11 @@ class ScanConvert(Operation):
         "y_lim",
         "z_lim",
         "rlims",
-        "polar_limits",
-        "elevation_limits",
+        "lateral_angle_limits",
+        "elevation_angle_limits",
         "dr",
-        "d_polar",
-        "d_elevation",
+        "d_lateral_angle",
+        "d_elevation_angle",
     ]
 
     def __init__(self, order=1, **kwargs):
@@ -455,8 +455,8 @@ class ScanConvert(Operation):
     def call(
         self,
         rlims=None,
-        polar_limits=None,
-        elevation_limits=None,
+        lateral_angle_limits=None,
+        elevation_angle_limits=None,
         resolution=None,
         coordinates=None,
         fill_value=None,
@@ -468,9 +468,9 @@ class ScanConvert(Operation):
         Args:
             rlims (Tuple): Radius of the first and last row of the polar image, measured
                 from the apex of the polar grid. Defined in meters.
-            polar_limits (Tuple): Polar angle ``atan(x / z)`` of the first and last column
+            lateral_angle_limits (Tuple): Lateral angle ``atan(x / z)`` of the first and last column
                 of the polar image (2D) or frustum (3D). Defined in radians.
-            elevation_limits (Tuple): Elevation angle ``atan(y / z)`` of the first and last
+            elevation_angle_limits (Tuple): Elevation angle ``atan(y / z)`` of the first and last
                 sample of a 3D frustum. Defined in radians.
             resolution (float): Resolution of the output image in meters per pixel.
                 if None, the resolution is computed based on the input data.
@@ -500,13 +500,14 @@ class ScanConvert(Operation):
         # Deprecated names (old configs) override the derived ones.
         limits = {
             "rlims": rlims,
-            "polar_limits": polar_limits,
-            "elevation_limits": elevation_limits,
+            "lateral_angle_limits": lateral_angle_limits,
+            "elevation_angle_limits": elevation_angle_limits,
         }
         for old, new in (
             ("rho_range", "rlims"),
-            ("theta_range", "polar_limits"),
-            ("phi_range", "elevation_limits"),
+            ("theta_range", "lateral_angle_limits"),
+            ("polar_limits", "lateral_angle_limits"),
+            ("phi_range", "elevation_angle_limits"),
         ):
             if kwargs.get(old) is not None:
                 log.deprecated(f"ScanConvert input `{old}` is deprecated, use `{new}` instead.")
@@ -515,8 +516,8 @@ class ScanConvert(Operation):
         data_out, parameters = scan_convert(
             data,
             limits["rlims"],
-            limits["polar_limits"],
-            limits["elevation_limits"],
+            limits["lateral_angle_limits"],
+            limits["elevation_angle_limits"],
             resolution,
             coordinates,
             fill_value,

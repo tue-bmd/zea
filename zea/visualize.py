@@ -433,17 +433,17 @@ def plot_biplanes(
 
 def plot_frustum_vertices(
     rlims=None,
-    polar_limits=None,
-    elevation_limits=None,
+    lateral_angle_limits=None,
+    elevation_angle_limits=None,
     num_points=20,
-    elevation_plane=None,
-    polar_plane=None,
+    elevation_angle_plane=None,
+    lateral_angle_plane=None,
     radius_plane=None,
     fig=None,
     ax=None,
     frustum_style=None,
-    elevation_style=None,
-    polar_style=None,
+    elevation_angle_style=None,
+    lateral_angle_style=None,
     radius_style=None,
     *,
     rho_range=None,
@@ -459,20 +459,21 @@ def plot_frustum_vertices(
     """
     Plots the vertices of a frustum and highlights specified planes.
 
-    The frustum is spanned by the radius, the polar angle ``atan(x / z)`` and the
+    The frustum is spanned by the radius, the lateral angle ``atan(x / z)`` and the
     elevation angle ``atan(y / z)``, as in :func:`zea.display.scan_convert_3d`.
 
     Args:
         rlims (tuple): Radius ``(r_min, r_max)``.
-        polar_limits (tuple): Polar angle ``atan(x / z)`` of the first and last sample
+        lateral_angle_limits (tuple): Lateral angle ``atan(x / z)`` of the first and last sample
             [rad].
-        elevation_limits (tuple): Elevation angle ``atan(y / z)`` of the first and last
+        elevation_angle_limits (tuple): Elevation angle ``atan(y / z)`` of the first and last
             sample [rad].
         num_points (int, optional): Number of points to generate along each edge.
             Defaults to 20.
-        elevation_plane (float or list, optional): Elevation angle(s) at which to plot
+        elevation_angle_plane (float or list, optional): Elevation angle(s) at which to plot
             plane(s). Defaults to None.
-        polar_plane (float or list, optional): Polar angle(s) at which to plot plane(s).
+        lateral_angle_plane (float or list, optional): Lateral angle(s) at which to plot
+            plane(s).
             Defaults to None.
         radius_plane (float or list, optional): Radius (radii) at which to plot plane(s).
             Defaults to None.
@@ -483,28 +484,28 @@ def plot_frustum_vertices(
         frustum_style (dict, optional): Style dictionary for frustum edges. Can include
             'color', 'linestyle', 'linewidth', 'alpha', etc.
             Defaults to {'color': 'blue', 'linestyle': '-', 'linewidth': 2}.
-        elevation_style (dict, optional): Style dictionary for elevation plane(s). Can
+        elevation_angle_style (dict, optional): Style dictionary for elevation angle plane(s). Can
             include 'color', 'linestyle', 'linewidth', 'alpha', etc.
             Defaults to {'color': 'yellow', 'linestyle': '-'}.
-        polar_style (dict, optional): Style dictionary for polar plane(s). Can include
-            'color', 'linestyle', 'linewidth', 'alpha', etc.
+        lateral_angle_style (dict, optional): Style dictionary for lateral angle plane(s).
+            Can include 'color', 'linestyle', 'linewidth', 'alpha', etc.
             Defaults to {'color': 'green', 'linestyle': '--'}.
         radius_style (dict, optional): Style dictionary for radius plane(s). Can include
             'color', 'linestyle', 'linewidth', 'alpha', etc.
             Defaults to {'color': 'red', 'linestyle': '--'}.
         rho_range (tuple, optional): Deprecated, use ``rlims``.
-        theta_range (tuple, optional): Deprecated, use ``polar_limits``.
-        phi_range (tuple, optional): Deprecated, use ``elevation_limits``.
+        theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``.
+        phi_range (tuple, optional): Deprecated, use ``elevation_angle_limits``.
         phi_plane, theta_plane, rho_plane (optional): Deprecated, use
-            ``elevation_plane``, ``polar_plane`` and ``radius_plane``.
+            ``elevation_angle_plane``, ``lateral_angle_plane`` and ``radius_plane``.
         phi_style, theta_style, rho_style (dict, optional): Deprecated, use
-            ``elevation_style``, ``polar_style`` and ``radius_style``.
+            ``elevation_angle_style``, ``lateral_angle_style`` and ``radius_style``.
 
     Returns:
         tuple: A tuple containing the figure and axes objects (fig, ax).
 
     Raises:
-        ValueError: If no plane is specified (elevation_plane, polar_plane, or
+        ValueError: If no plane is specified (elevation_angle_plane, lateral_angle_plane, or
             radius_plane).
 
     Example:
@@ -513,29 +514,39 @@ def plot_frustum_vertices(
             >>> from zea.visualize import plot_frustum_vertices
             >>> fig, ax = plot_frustum_vertices(
             ...     rlims=[0.1e-3, 10e-3],  # in m
-            ...     polar_limits=[-0.6, 0.6],  # in rad
-            ...     elevation_limits=[-0.6, 0.6],  # in rad
-            ...     elevation_plane=0,
-            ...     elevation_style={"color": "red", "linestyle": "--", "linewidth": 2},
-            ...     polar_plane=0.2,
-            ...     polar_style={"color": "green", "linestyle": ":", "alpha": 0.7},
+            ...     lateral_angle_limits=[-0.6, 0.6],  # in rad
+            ...     elevation_angle_limits=[-0.6, 0.6],  # in rad
+            ...     elevation_angle_plane=0,
+            ...     elevation_angle_style={"color": "red", "linestyle": "--", "linewidth": 2},
+            ...     lateral_angle_plane=0.2,
+            ...     lateral_angle_style={"color": "green", "linestyle": ":", "alpha": 0.7},
             ...     frustum_style={"color": "blue", "linewidth": 1.5},
             ... )
     """
     caller = "plot_frustum_vertices"
     rho_lims = deprecated_alias(rlims, rho_range, "rho_range", "rlims", caller)
-    theta_lims = deprecated_alias(polar_limits, theta_range, "theta_range", "polar_limits", caller)
+    theta_lims = deprecated_alias(
+        lateral_angle_limits, theta_range, "theta_range", "lateral_angle_limits", caller
+    )
     phi_lims = deprecated_alias(
-        elevation_limits, phi_range, "phi_range", "elevation_limits", caller
+        elevation_angle_limits, phi_range, "phi_range", "elevation_angle_limits", caller
     )
     if rho_lims is None or theta_lims is None or phi_lims is None:
-        raise ValueError("rlims, polar_limits and elevation_limits are required.")
+        raise ValueError("rlims, lateral_angle_limits and elevation_angle_limits are required.")
     # Below, theta, phi and rho stand for the polar angle, the elevation angle and the radius.
-    phi_plane = deprecated_alias(elevation_plane, phi_plane, "phi_plane", "elevation_plane", caller)
-    theta_plane = deprecated_alias(polar_plane, theta_plane, "theta_plane", "polar_plane", caller)
+    phi_plane = deprecated_alias(
+        elevation_angle_plane, phi_plane, "phi_plane", "elevation_angle_plane", caller
+    )
+    theta_plane = deprecated_alias(
+        lateral_angle_plane, theta_plane, "theta_plane", "lateral_angle_plane", caller
+    )
     rho_plane = deprecated_alias(radius_plane, rho_plane, "rho_plane", "radius_plane", caller)
-    phi_style = deprecated_alias(elevation_style, phi_style, "phi_style", "elevation_style", caller)
-    theta_style = deprecated_alias(polar_style, theta_style, "theta_style", "polar_style", caller)
+    phi_style = deprecated_alias(
+        elevation_angle_style, phi_style, "phi_style", "elevation_angle_style", caller
+    )
+    theta_style = deprecated_alias(
+        lateral_angle_style, theta_style, "theta_style", "lateral_angle_style", caller
+    )
     rho_style = deprecated_alias(radius_style, rho_style, "rho_style", "radius_style", caller)
 
     # Convert single values to lists

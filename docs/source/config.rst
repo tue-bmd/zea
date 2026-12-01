@@ -244,13 +244,15 @@ extends the 2D sector in elevation.
      - Lateral angle
      - Angle from ``+z`` within the x-z plane, signed, positive toward ``+x``. In 3D, the
        angle of the direction's projection onto that plane.
-     - ``polar_limits``, first and last column of a polar grid; ``polar`` in the frustum
-       functions; ``n_polar`` columns; ``d_polar`` column spacing
+     - ``lateral_angle_limits``, first and last column of a polar grid; ``lateral_angle``
+       in the frustum functions; ``n_lateral_angles`` columns; ``d_lateral_angle`` column
+       spacing
    * - :math:`\operatorname{atan}(y/z)`
      - Elevation angle
      - Angle from ``+z`` within the y-z plane, signed, positive toward ``+y``. Only in 3D.
-     - ``elevation_limits``, first and last slice of a 3D frustum; ``elevation`` in the
-       frustum functions; ``n_elevation`` slices; ``d_elevation`` slice spacing
+     - ``elevation_angle_limits``, first and last slice of a 3D frustum;
+       ``elevation_angle`` in the frustum functions; ``n_elevation_angles`` slices;
+       ``d_elevation_angle`` slice spacing
 
 .. _angle-conversion:
 
@@ -262,7 +264,7 @@ spherical angles:
    \operatorname{atan}(x/z) = \operatorname{atan}(\tan\theta\cos\phi), \qquad
    \operatorname{atan}(y/z) = \operatorname{atan}(\tan\theta\sin\phi)
 
-A transmit steered only along the array has a grid polar angle equal to :math:`\theta`.
+A transmit steered only along the array has a lateral angle equal to :math:`\theta`.
 Once it is also steered in elevation, the two differ.
 
 .. note::

@@ -17,7 +17,7 @@ data:
 # parameter names — see the spec reference in data-acquisition. Arbitrary custom
 # parameters are forwarded to the pipeline unchanged.
 parameters:
-  polar_limits: [-0.78, 0.78]
+  lateral_angle_limits: [-0.78, 0.78]
   rlims: [0, 1]
   fill_value: -60
 

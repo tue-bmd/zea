@@ -5,6 +5,7 @@ from keras import ops
 
 from zea import log
 from zea.beamform.geometry import compute_element_normals, is_plane_wave
+from zea.internal.utils import deprecated_alias
 
 eps = 1e-10
 
@@ -613,7 +614,7 @@ def radial_pixel_grid(rlims, dr, oris, dirs, num_radial_pixels=None):
         dr (float): Pixel spacing in radius
         oris (np.ndarray): Origin of each ray in Cartesian coordinates (x, y, z)
             with shape (nrays, 3)
-        dirs (np.ndarray): Direction of each ray [rad], shape (nrays, 2): the polar angle
+        dirs (np.ndarray): Direction of each ray [rad], shape (nrays, 2): the lateral angle
             ``atan(x / z)`` in column 0 and the elevation angle ``atan(y / z)`` in column 1
             (currently ignored).
         num_radial_pixels (int, optional): Number of samples along each ray. Derived from
@@ -641,11 +642,13 @@ def radial_pixel_grid(rlims, dr, oris, dirs, num_radial_pixels=None):
 
 
 def polar_pixel_grid(
-    polar_limits,
-    zlims,
-    num_radial_pixels: int,
-    num_polar_pixels: int,
+    lateral_angle_limits=None,
+    zlims=None,
+    num_radial_pixels: int | None = None,
+    num_polar_pixels: int | None = None,
     distance_to_apex: float = 0.0,
+    *,
+    polar_limits=None,
 ):
     """Generate a polar grid.
 
@@ -653,7 +656,8 @@ def polar_pixel_grid(
     Currently only 2D grids (no elevation steering) are supported.
 
     Args:
-        polar_limits (tuple): Polar limits of pixel grid ([polar_min, polar_max])
+        lateral_angle_limits (tuple): Lateral angle limits of pixel grid
+            ([lateral_angle_min, lateral_angle_max])
         zlims (tuple): Depth limits of pixel grid ([zmin, zmax]), measured from the
             transducer surface (``z = 0``) just like for a Cartesian grid.
         num_radial_pixels (int, optional): Number of depth pixels.
@@ -662,12 +666,24 @@ def polar_pixel_grid(
             apex of the pixel grid, the point the rays fan out from. For a curved probe
             that point is the centre of curvature, so this equals the probe's radius of
             curvature (see :func:`~zea.probes.fit_curved_probe_radius`).
+        polar_limits (tuple, optional): Deprecated, use ``lateral_angle_limits``.
 
     Returns:
         grid (np.ndarray): Pixel grid of size (num_radial_pixels, num_polar_pixels, 3)
         in Cartesian coordinates (x, y, z)
     """
-    assert len(polar_limits) == 2, "polar_limits must be a tuple of length 2."
+    lateral_angle_limits = deprecated_alias(
+        lateral_angle_limits,
+        polar_limits,
+        "polar_limits",
+        "lateral_angle_limits",
+        "polar_pixel_grid",
+    )
+    assert lateral_angle_limits is not None, "lateral_angle_limits must be given."
+    assert zlims is not None, "zlims must be given."
+    assert num_radial_pixels is not None, "num_radial_pixels must be given."
+    assert num_polar_pixels is not None, "num_polar_pixels must be given."
+    assert len(lateral_angle_limits) == 2, "lateral_angle_limits must be a tuple of length 2."
     assert len(zlims) == 2, "zlims must be a tuple of length 2."
 
     # Radii are measured from the apex, depths from the transducer surface.
@@ -676,7 +692,7 @@ def polar_pixel_grid(
 
     oris = np.array([0, 0, -distance_to_apex])
     oris = np.tile(oris, (num_polar_pixels, 1))
-    dirs_az = np.linspace(*polar_limits, num_polar_pixels)
+    dirs_az = np.linspace(*lateral_angle_limits, num_polar_pixels)
 
     dirs_el = np.zeros(num_polar_pixels)
     dirs = np.vstack((dirs_az, dirs_el)).T
