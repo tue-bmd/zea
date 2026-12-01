@@ -455,3 +455,26 @@ def test_sweep_fetches_blocks_outside_h5py(small_cdn, block_size, rounds, monkey
     run = functools.partial(datasets._with_blocks_fetched_outside_h5py, shape)
     assert run(HF_PATH) == expected
     assert len(fetched) == rounds
+
+
+def test_sweep_reports_a_failed_fetch_like_a_direct_call(small_cdn, monkeypatch):
+    """If fetching a missed block fails for good, the wrapper reads normally, so validation
+    reports the failure for that file and the shape sweep raises, as without the wrapper."""
+    import functools
+
+    from zea.data import datasets
+
+    def fail(self, offset, size):
+        raise chunk_reader.RemoteReadError("network down")
+
+    hf_remote._shared_blocks.clear()
+    monkeypatch.setattr(chunk_reader.HTTPFetcher, "read_range", fail)
+
+    validate = functools.partial(
+        datasets._with_blocks_fetched_outside_h5py, datasets._validate_h5_file
+    )
+    assert "network down" in validate(HF_PATH)
+
+    shape = functools.partial(datasets._with_blocks_fetched_outside_h5py, _remote_shape)
+    with pytest.raises(OSError):
+        shape(HF_PATH)

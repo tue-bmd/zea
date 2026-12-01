@@ -301,7 +301,12 @@ def _with_blocks_fetched_outside_h5py(func, file_path):
                     raise
         if not misses:
             return result
-        hf_remote.fetch_deferred(misses)
+        try:
+            hf_remote.fetch_deferred(misses)
+        except OSError:
+            # Read normally instead, so func meets the failure itself and handles it as it
+            # always has (validation reports it for this file, the shape sweep raises).
+            break
     return func(file_path)
 
 
