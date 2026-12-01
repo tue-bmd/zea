@@ -427,21 +427,31 @@ def test_deferred_reads_fail_fast_and_record_misses(small_cdn):
     assert small_cdn.server.count == before
 
 
-@pytest.mark.parametrize("block_size", [None, 1024])
-def test_sweep_fetches_blocks_outside_h5py(small_cdn, block_size, monkeypatch):
-    """The fetch-and-retry wrapper returns what a direct call returns, also when a file needs
-    more rounds than allowed (then the last attempt reads normally)."""
+@pytest.mark.parametrize("block_size, rounds", [(None, 1), (1024, 2)])
+def test_sweep_fetches_blocks_outside_h5py(small_cdn, block_size, rounds, monkeypatch):
+    """The fetch-and-retry wrapper fetches the missed blocks and returns what a direct call
+    returns, also when a file needs more rounds than allowed (then the last attempt reads
+    normally): one round with the default blocks, the limit of two with tiny ones."""
     import functools
 
     from zea.data import datasets
 
-    expected = _remote_shape(HF_PATH)
+    # From the local copy: reading over hf:// would put the blocks in the chunk cache, and
+    # the wrapper would then never miss.
+    with File(small_cdn.path) as local:
+        expected = local[RAW].shape
     hf_remote._shared_blocks.clear()
 
     def shape(path):
         with File(path, progress=False, block_size=block_size) as remote:
             return remote[RAW].shape
 
+    fetched = []
+    fetch_deferred = hf_remote.fetch_deferred
+    monkeypatch.setattr(
+        hf_remote, "fetch_deferred", lambda misses: (fetched.append(1), fetch_deferred(misses))
+    )
     monkeypatch.setattr(datasets, "_MAX_FETCH_ROUNDS", 2)
     run = functools.partial(datasets._with_blocks_fetched_outside_h5py, shape)
     assert run(HF_PATH) == expected
+    assert len(fetched) == rounds
