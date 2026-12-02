@@ -24,6 +24,9 @@ so the scan frustum is estimated from every volume with
 (:mod:`zea.data.convert.cetus`). All MITEA sectors are pyramids. Pass ``--no-polar`` to store
 only the Cartesian volumes.
 
+The output folder gets a ``README.md`` that marks it as a local MITEA folder
+(``zea_repo_id: local/mitea``), so other converters refuse to write into it or upload it.
+
 The raw volumes are stored with the depth axis last. The converter moves it to the front, so
 ``image`` is indexed ``(z, x, y)`` like the other 3-D zea datasets. The labels
 (1 = myocardium, 2 = cavity) are stored as a multi-label segmentation with channels
@@ -63,7 +66,12 @@ import numpy as np
 
 from zea import log
 from zea.data.convert.frustum import cartesian_coordinates, polar_volume, validate_existing_output
-from zea.data.convert.utils import run_conversion_tasks, sitk_load
+from zea.data.convert.utils import (
+    check_output_dir_ownership,
+    run_conversion_tasks,
+    sitk_load,
+    write_dataset_card,
+)
 from zea.data.file import File
 from zea.tools.fit_scan_cone import detect_frustum_parameters
 
@@ -85,6 +93,19 @@ MITEA_LICENSE = (
 
 # Label values in the MITEA label volumes, in the order of the segmentation channels.
 MITEA_SEG_LABELS = {"myocardium": 1, "cavity": 2}
+
+# Ownership marker of converted MITEA folders. Not a Hub repository: MITEA may not be uploaded.
+MITEA_OWNER_ID = "local/mitea"
+_OUTPUT_README = f"""\
+---
+zea_repo_id: {MITEA_OWNER_ID}
+---
+
+# MITEA (converted with zea)
+
+Converted with `zea convert mitea`. License: {MITEA_LICENSE}.
+Do not upload or share these files publicly.
+"""
 
 # The raw volumes are stored (x, y, depth) in NumPy order; this moves depth to the front.
 _DEPTH_FIRST = (2, 0, 1)
@@ -176,13 +197,11 @@ def process_mitea(
     output_path = Path(output_path)
     demographics = demographics or {}
 
-    if output_path.exists():
-        if overwrite:
-            output_path.unlink()
-        else:
-            validate_existing_output(output_path, polar_shape)
-            log.info("Output file %s already exists. Skipping.", log.yellow(output_path))
-            return
+    # With overwrite, File.create replaces the existing file only once the new one is written.
+    if output_path.exists() and not overwrite:
+        validate_existing_output(output_path, polar_shape)
+        log.info("Output file %s already exists. Skipping.", log.yellow(output_path))
+        return
 
     subject, scan, time_point = parse_name(source_path.name)
 
@@ -286,6 +305,7 @@ def convert_mitea(args):
             - no_polar (bool, optional): Store only the Cartesian volumes.
 
     Raises:
+        FileExistsError: If ``dst`` holds another dataset.
         FileNotFoundError: If ``src`` has no ``images`` folder.
         ValueError: If ``polar_shape`` is invalid.
         RuntimeError: If any file failed to convert, after the other files are written.
@@ -298,6 +318,9 @@ def convert_mitea(args):
         polar_shape = tuple(getattr(args, "polar_shape", DEFAULT_POLAR_SHAPE))
         if len(polar_shape) != 3 or min(polar_shape) < 2:
             raise ValueError(f"polar_shape must be three sizes of at least 2, got {polar_shape}")
+
+    # Refuse folders of other datasets, so that e.g. a CETUS upload cannot pick up MITEA files.
+    check_output_dir_ownership(dst, MITEA_OWNER_ID)
 
     images = src / "images"
     if not images.is_dir():
@@ -337,6 +360,9 @@ def convert_mitea(args):
         len(tasks),
         log.yellow(dst),
     )
+    # Written even after failures, so that a rerun into this folder passes the ownership check.
+    dst.mkdir(parents=True, exist_ok=True)
+    write_dataset_card(dst, _OUTPUT_README)
     if failures:
         raise RuntimeError(
             f"{len(failures)} of {len(tasks)} MITEA files failed to convert: "

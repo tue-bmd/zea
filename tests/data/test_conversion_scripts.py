@@ -2094,6 +2094,41 @@ def test_mitea_no_polar_missing_and_mismatched_labels(tmp_path, attach_caplog):
     with File(tmp_path / "dst" / "MITEA_001" / "MITEA_001_scan1_ES.hdf5", "r") as f:
         assert "segmentation" not in f["data"]
     assert any("No label for MITEA_001_scan1_ES" in r.getMessage() for r in attach_caplog.records)
+    # Marked as MITEA even after a partial run, so a rerun into this folder is allowed
+    assert "zea_repo_id: local/mitea" in (tmp_path / "dst" / "README.md").read_text()
+
+
+def test_mitea_output_folder_ownership_and_overwrite(tmp_path):
+    """MITEA refuses another dataset's folder, CETUS refuses to upload a MITEA folder, and a
+    failed overwrite keeps the existing file."""
+    from zea.data.convert.cetus import _HF_REPO_ID as CETUS_REPO_ID
+    from zea.data.convert.mitea import convert_mitea, process_mitea
+    from zea.data.convert.utils import require_output_dir_ownership
+
+    src = tmp_path / "mitea"
+    write_mitea_test_volume(src, "MITEA_001_scan1_ED", np.random.default_rng(DEFAULT_TEST_SEED))
+
+    cetus_dst = tmp_path / "cetus"
+    cetus_dst.mkdir()
+    (cetus_dst / "README.md").write_text(f"---\nzea_repo_id: {CETUS_REPO_ID}\n---\n")
+    with pytest.raises(FileExistsError, match="different dataset"):
+        convert_mitea(types.SimpleNamespace(src=src, dst=cetus_dst, no_polar=True))
+    assert not (cetus_dst / "MITEA_001").exists()
+
+    dst = tmp_path / "dst"
+    convert_mitea(types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True))
+    with pytest.raises(ValueError, match="does not declare"):
+        require_output_dir_ownership(dst, CETUS_REPO_ID)
+
+    output = dst / "MITEA_001" / "MITEA_001_scan1_ED.hdf5"
+    before = output.read_bytes()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "labels" / "MITEA_001_scan1_ED.nii.gz"),
+    )
+    with pytest.raises(ValueError):
+        process_mitea(src / "images" / "MITEA_001_scan1_ED.nii.gz", output, overwrite=True)
+    assert output.read_bytes() == before
 
 
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
