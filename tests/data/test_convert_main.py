@@ -174,9 +174,12 @@ def test_verasonics_flags():
 def test_echoxflow_defaults():
     args = parse_args(["echoxflow", "src", "dst"])
     assert args.croissant is None
-    assert args.min_frames == 10
-    assert args.min_fps == 30.0
+    assert args.min_frames == 0
+    assert args.min_fps == 0.0
+    assert args.modalities is None
+    assert args.exams is None
     assert args.limit is None
+    assert args.no_hyperthreading is False
     assert args.overwrite is False
     assert args.hf_repo_id == ""
 
@@ -191,14 +194,23 @@ def test_echoxflow_flags():
             "5",
             "--min-fps",
             "15",
+            "--modalities",
+            "2d_brightness_mode",
+            "3d_brightness_mode",
+            "--exams",
+            "exam_001",
             "--limit",
             "2",
+            "--no-hyperthreading",
             "--overwrite",
         ]
     )
     assert args.min_frames == 5
     assert args.min_fps == 15
+    assert args.modalities == ["2d_brightness_mode", "3d_brightness_mode"]
+    assert args.exams == ["exam_001"]
     assert args.limit == 2
+    assert args.no_hyperthreading is True
     assert args.overwrite is True
 
 

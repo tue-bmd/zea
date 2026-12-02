@@ -871,7 +871,7 @@ class _Verasonics:
 
 @dataclass
 class _EchoXFlow:
-    """Convert EchoXFlow dataset."""
+    """Convert EchoXFlow dataset (all 2-D, 3-D, Doppler, 1-D, ECG, and annotation data)."""
 
     src: tyro.conf.Positional[str]
     """EchoXFlow data root, e.g. /data/EchoXFlow/data"""
@@ -879,12 +879,18 @@ class _EchoXFlow:
     """Destination folder path."""
     croissant: str | None = None
     """Path to croissant.json (default: <src>/croissant.json)."""
-    min_frames: int = 10
-    """Minimum B-mode frame count."""
-    min_fps: float = 30.0
-    """Minimum frame rate (Hz)."""
+    min_frames: int = 0
+    """Minimum primary B-mode frame count (default 0 keeps all recordings)."""
+    min_fps: float = 0.0
+    """Minimum primary B-mode frame rate in Hz (default 0.0 keeps all recordings)."""
+    modalities: list[str] | None = None
+    """Only convert recordings containing at least one of these EchoXFlow content types."""
+    exams: list[str] | None = None
+    """Only convert recordings belonging to these exam IDs."""
     limit: int | None = None
     """Convert at most N recordings."""
+    no_hyperthreading: bool = False
+    """Run conversion serially instead of in a process pool."""
     overwrite: bool = False
     """Overwrite existing output files."""
     upload: bool = False
