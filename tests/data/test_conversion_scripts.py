@@ -274,8 +274,8 @@ def create_echonetlvh_test_data(src):
     extra_args.extend(["--rejection_path", str(rejection_path)])
 
     # Common parameters for scan conversion
-    rho_range = (0.0, 60.0)  # mm
-    theta_range = (-np.pi / 4, np.pi / 4)  # radians
+    rlims = (0.0, 60.0)  # mm
+    lateral_angle_limits = (-np.pi / 4, np.pi / 4)  # radians
 
     # Padding to add around scan cone (should be cropped by conversion)
     pad_top = 10
@@ -314,8 +314,8 @@ def create_echonetlvh_test_data(src):
             ref_polar = np.ones(polar_shape, dtype=np.float32)
             ref_cartesian, _ = scan_convert_2d(
                 ref_polar,
-                rho_range=rho_range,
-                theta_range=theta_range,
+                rlims=rlims,
+                lateral_angle_limits=lateral_angle_limits,
                 resolution=1.0,
             )
             ref_cartesian = np.array(ref_cartesian)
@@ -368,7 +368,7 @@ def create_echonetlvh_test_data(src):
 
             # Scan convert to create Cartesian image with scan cone
             cartesian_img, _ = scan_convert_2d(
-                polar_img, rho_range=rho_range, theta_range=theta_range
+                polar_img, rlims=rlims, lateral_angle_limits=lateral_angle_limits
             )
             cartesian_img = np.array(cartesian_img)
 
@@ -485,8 +485,8 @@ def create_camus_test_data(src):
 CETUS_TEST_SHAPE = (44, 64, 60)
 CETUS_TEST_FRUSTUM = {
     "apex": (-2.0, 32.0, 30.0),
-    "theta_range": (-0.6, 0.6),
-    "phi_range": (-0.55, 0.55),
+    "lateral_angle_limits": (-0.6, 0.6),
+    "elevation_angle_limits": (-0.55, 0.55),
     "rho_max": 40.0,  # voxels
 }
 CETUS_TEST_SPACING = 0.0005763
@@ -502,8 +502,8 @@ def write_cetus_test_volume(path, rng):
     sector = make_frustum_mask(
         CETUS_TEST_SHAPE,
         CETUS_TEST_FRUSTUM["apex"],
-        CETUS_TEST_FRUSTUM["theta_range"],
-        CETUS_TEST_FRUSTUM["phi_range"],
+        CETUS_TEST_FRUSTUM["lateral_angle_limits"],
+        CETUS_TEST_FRUSTUM["elevation_angle_limits"],
         CETUS_TEST_FRUSTUM["rho_max"],
     )
     vol = np.full(CETUS_TEST_SHAPE, 10.0, dtype=np.float32)
@@ -900,7 +900,13 @@ def verify_converted_cetus_test_data(dst):
         # (nearly) all data.
         assert np.mean(polar <= -60) < 0.05
         geometry = read_polar_geometry(f)
-        assert set(geometry) == {"rho_range", "theta_range", "phi_range", "apex", "sector_type"}
+        assert set(geometry) == {
+            "rlims",
+            "lateral_angle_limits",
+            "elevation_angle_limits",
+            "apex",
+            "sector_type",
+        }
         assert geometry["sector_type"] == "pyramid"
         np.testing.assert_allclose(geometry["apex"], CETUS_TEST_FRUSTUM["apex"], atol=1.0)
 
@@ -1846,10 +1852,10 @@ def test_cetus_polar_volume_matches_geometry(tmp_path):
         geometry = read_polar_geometry(f)
 
     tol = np.radians(2)
-    np.testing.assert_allclose(geometry["theta_range"], CETUS_TEST_FRUSTUM["theta_range"], atol=tol)
-    np.testing.assert_allclose(geometry["phi_range"], CETUS_TEST_FRUSTUM["phi_range"], atol=tol)
+    for key in ("lateral_angle_limits", "elevation_angle_limits"):
+        np.testing.assert_allclose(geometry[key], CETUS_TEST_FRUSTUM[key], atol=tol)
     rho_max = CETUS_TEST_FRUSTUM["rho_max"] * CETUS_TEST_SPACING
-    np.testing.assert_allclose(geometry["rho_range"][1], rho_max, atol=2 * CETUS_TEST_SPACING)
+    np.testing.assert_allclose(geometry["rlims"][1], rho_max, atol=2 * CETUS_TEST_SPACING)
 
     # Image coordinates: x along the second axis, y along the third, z (depth) along the first,
     # all zero at the apex.
@@ -1873,9 +1879,9 @@ def test_cetus_zero_padding_planes(tmp_path):
     from zea.data.convert.cetus import process_cetus
 
     shape, apex = (48, 50, 46), (-2.0, 25.0, 23.0)
-    theta, phi = (-0.75, 0.75), (-0.7, 0.7)
+    lateral, elevation = (-0.75, 0.75), (-0.7, 0.7)
     # Wide and deep enough to be clipped by the lateral borders and the bottom of the volume
-    sector = make_frustum_mask(shape, apex, theta, phi, 60.0)
+    sector = make_frustum_mask(shape, apex, lateral, elevation, 60.0)
     vol = np.full(shape, 10.0, dtype=np.float32)
     vol[sector] = np.random.default_rng(DEFAULT_TEST_SEED).uniform(30, 255, sector.sum())
     vol[-1] = vol[:, -1] = vol[:, :, -1] = 0.0
@@ -1889,8 +1895,8 @@ def test_cetus_zero_padding_planes(tmp_path):
 
     with File(output, "r") as f:
         geometry = read_polar_geometry(f)
-    np.testing.assert_allclose(geometry["theta_range"], theta, atol=np.radians(2))
-    np.testing.assert_allclose(geometry["phi_range"], phi, atol=np.radians(2))
+    np.testing.assert_allclose(geometry["lateral_angle_limits"], lateral, atol=np.radians(2))
+    np.testing.assert_allclose(geometry["elevation_angle_limits"], elevation, atol=np.radians(2))
     np.testing.assert_allclose(geometry["apex"], apex, atol=1.5)
     # Clipping by the borders does not make the sector look like anything but a pyramid
     assert geometry["sector_type"] == "pyramid"
@@ -1898,8 +1904,8 @@ def test_cetus_zero_padding_planes(tmp_path):
 
 def test_cetus_fan_sector(tmp_path):
     """A fan of 2-D sectors tilted in elevation is stored with sector_type "fan". Its polar
-    grid is the frustum that encloses the fan, so at zero elevation the azimuth edges of the
-    grid lie outside the sector, while the central azimuth plane is all data."""
+    grid is the frustum that encloses the fan, so at zero elevation the lateral-angle edges of
+    the grid lie outside the sector, while the central lateral-angle plane is all data."""
     from zea.data.convert.cetus import process_cetus
 
     shape, apex = (60, 80, 64), (-2.0, 40.0, 32.0)
@@ -1919,10 +1925,10 @@ def test_cetus_fan_sector(tmp_path):
         polar = f.data.image_polar.values[0]
     assert geometry["sector_type"] == "fan"
 
-    rho = slice(polar.shape[0] // 4, 3 * polar.shape[0] // 4)  # away from the apex and the cap
-    mid_phi = polar.shape[2] // 2
-    assert np.all(polar[rho, [0, -1], mid_phi] <= -60.0)
-    assert np.all(polar[rho, polar.shape[1] // 2, :] > -60.0)
+    radii = slice(polar.shape[0] // 4, 3 * polar.shape[0] // 4)  # away from the apex and the cap
+    mid_elevation = polar.shape[2] // 2
+    assert np.all(polar[radii, [0, -1], mid_elevation] <= -60.0)
+    assert np.all(polar[radii, polar.shape[1] // 2, :] > -60.0)
 
 
 def test_cetus_no_polar(tmp_path):
@@ -1988,29 +1994,29 @@ def test_cetus_conversion_reports_failed_files(tmp_path, attach_caplog, no_hyper
 
 @pytest.mark.parametrize("shape", [(9, 7, 5), (35, 7, 5)])
 def test_cetus_polar_grid_uses_zea_frustum_convention(shape):
-    """polar_grid places samples where zea.display.frustum_convert_rtp2xyz does, so that
+    """polar_grid places samples where zea.display.frustum_to_xyz does, so that
     zea.display.scan_convert_3d inverts the polar resampling."""
     from zea.data.convert.cetus import polar_grid
-    from zea.display import frustum_convert_rtp2xyz
+    from zea.display import frustum_to_xyz
 
     frustum = {
         "apex": (-3.0, 40.0, 35.0),
-        "rho_range": (0.002, 0.12),
-        "theta_range": (-0.7, 0.6),
-        "phi_range": (-0.5, 0.65),
+        "rlims": (0.002, 0.12),
+        "lateral_angle_limits": (-0.7, 0.6),
+        "elevation_angle_limits": (-0.5, 0.65),
     }
     spacing = np.array([0.5e-3, 0.6e-3, 0.7e-3])
     indices, coordinates = polar_grid(frustum, shape, spacing)
     assert indices.shape == (3, *shape)
     assert coordinates.shape == (*shape, 3)
 
-    rho, theta, phi = np.meshgrid(
-        np.linspace(*frustum["rho_range"], shape[0]),
-        np.linspace(*frustum["theta_range"], shape[1]),
-        np.linspace(*frustum["phi_range"], shape[2]),
+    radius, lateral_angle, elevation_angle = np.meshgrid(
+        np.linspace(*frustum["rlims"], shape[0]),
+        np.linspace(*frustum["lateral_angle_limits"], shape[1]),
+        np.linspace(*frustum["elevation_angle_limits"], shape[2]),
         indexing="ij",
     )
-    x, y, z = (np.asarray(v) for v in frustum_convert_rtp2xyz(rho, theta, phi))
+    x, y, z = (np.asarray(v) for v in frustum_to_xyz(radius, lateral_angle, elevation_angle))
     np.testing.assert_allclose(coordinates, np.stack([x, y, z], axis=-1), rtol=1e-5, atol=1e-9)
     expected_indices = (
         np.asarray(frustum["apex"])[:, None, None, None]
@@ -2027,9 +2033,9 @@ def test_cetus_polar_sampling_in_slabs(monkeypatch):
 
     frustum = {
         "apex": (-2.0, 12.0, 10.0),
-        "rho_range": (0.0, 40.0),
-        "theta_range": (-0.6, 0.5),
-        "phi_range": (-0.4, 0.7),
+        "rlims": (0.0, 40.0),
+        "lateral_angle_limits": (-0.6, 0.5),
+        "elevation_angle_limits": (-0.4, 0.7),
         "sector_type": "pyramid",
     }
     shape, spacing = (35, 7, 5), (1.0, 0.8, 1.2)
