@@ -391,7 +391,7 @@ def test_polar_grid_zlims_are_depths_below_the_transducer(distance_to_apex):
     below the transducer surface, regardless of where the apex sits."""
     zlims = (0.005, 0.07)
     grid = polar_pixel_grid(
-        polar_limits=(-0.3, 0.3),
+        lateral_angle_limits=(-0.3, 0.3),
         zlims=zlims,
         num_radial_pixels=256,
         num_polar_pixels=128,
@@ -410,7 +410,7 @@ def test_polar_grid_rays_fan_out_from_the_apex():
     distance_to_apex = 0.05
     zlims = (0.005, 0.07)
     grid = polar_pixel_grid(
-        polar_limits=(-0.3, 0.3),
+        lateral_angle_limits=(-0.3, 0.3),
         zlims=zlims,
         num_radial_pixels=256,
         num_polar_pixels=128,
@@ -420,3 +420,13 @@ def test_polar_grid_rays_fan_out_from_the_apex():
     radii = np.hypot(grid[..., 0], grid[..., 2] + distance_to_apex)
     assert radii.min() == pytest.approx(zlims[0] + distance_to_apex, abs=1e-6)
     assert radii.max() == pytest.approx(zlims[1] + distance_to_apex, abs=1e-3)
+
+
+def test_polar_grid_polar_limits_is_a_deprecated_alias():
+    """``polar_limits=`` still works, as a deprecated alias of ``lateral_angle_limits``."""
+    kwargs = dict(zlims=(0.005, 0.07), num_radial_pixels=16, num_polar_pixels=8)
+    new = polar_pixel_grid(lateral_angle_limits=(-0.3, 0.3), **kwargs)
+    old = polar_pixel_grid(polar_limits=(-0.3, 0.3), **kwargs)
+    np.testing.assert_allclose(old, new)
+    with pytest.raises(TypeError, match="deprecated alias"):
+        polar_pixel_grid(lateral_angle_limits=(-0.3, 0.3), polar_limits=(-0.3, 0.3), **kwargs)

@@ -17,8 +17,8 @@ the archive and point ``src`` to the ``mitea`` folder that holds ``images/``, ``
 and ``demographics.csv``.
 
 Each converted file holds the Cartesian volume (``image``) and the same volume resampled
-onto a polar ``(rho, theta, phi)`` grid (``image_polar``), which can be scan converted back
-with :func:`zea.display.scan_convert_3d`. MITEA does not include the acquisition geometry,
+onto a polar ``(radius, lateral angle, elevation angle)`` grid (``image_polar``), which can be
+scan converted back with :func:`zea.display.scan_convert_3d`. MITEA does not include the acquisition geometry,
 so the scan frustum is estimated from every volume with
 :func:`zea.tools.fit_scan_cone.detect_frustum_parameters`, as for CETUS
 (:mod:`zea.data.convert.cetus`). All MITEA sectors are pyramids. Pass ``--no-polar`` to store
@@ -75,8 +75,8 @@ from zea.data.convert.utils import (
 from zea.data.file import File
 from zea.tools.fit_scan_cone import detect_frustum_parameters
 
-# Default shape (n_rho, n_theta, n_phi) of the polar volume. The sectors are 100 to 160 mm
-# deep, so the radial step is 0.6 to 1 mm, close to the 1 mm voxel size.
+# Default shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volume. The sectors
+# are 100 to 160 mm deep, so the radial step is 0.6 to 1 mm, close to the 1 mm voxel size.
 DEFAULT_POLAR_SHAPE = (160, 128, 128)
 
 MITEA_CITATION = (
@@ -186,8 +186,9 @@ def process_mitea(
         demographics (dict, optional): Output of :func:`read_demographics`.
         overwrite (bool, optional): Whether to overwrite an existing output file.
             Defaults to False.
-        polar_shape (tuple or None, optional): Shape ``(n_rho, n_theta, n_phi)`` of the polar
-            volume, or None to store only the Cartesian volume.
+        polar_shape (tuple or None, optional): Shape
+            ``(n_r, n_lateral_angles, n_elevation_angles)`` of the polar volume, or None to
+            store only the Cartesian volume.
 
     Raises:
         ValueError: If the scan frustum cannot be detected, the label does not match the
@@ -300,8 +301,9 @@ def convert_mitea(args):
             - subjects (list[str], optional): Only convert these subjects, e.g.
               ``["MITEA_001", "MITEA_050"]``. Defaults to all.
             - no_hyperthreading (bool, optional): Run serially instead of in a process pool.
-            - polar_shape (tuple, optional): Shape ``(n_rho, n_theta, n_phi)`` of the polar
-              volumes. Defaults to :data:`DEFAULT_POLAR_SHAPE`.
+            - polar_shape (tuple, optional): Shape
+              ``(n_r, n_lateral_angles, n_elevation_angles)`` of the polar volumes. Defaults
+              to :data:`DEFAULT_POLAR_SHAPE`.
             - no_polar (bool, optional): Store only the Cartesian volumes.
 
     Raises:

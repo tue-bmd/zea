@@ -2,7 +2,7 @@
 
 Shared by the 3-D converters (:mod:`~zea.data.convert.cetus`, :mod:`~zea.data.convert.mitea`).
 The scan frustum comes from :func:`zea.tools.fit_scan_cone.detect_frustum_parameters`, and the
-polar grid follows the frustum convention of :func:`zea.display.frustum_convert_rtp2xyz`, so a
+polar grid follows the frustum convention of :func:`zea.display.frustum_to_xyz`, so a
 polar volume can be scan converted back with :func:`zea.display.scan_convert_3d`.
 """
 
@@ -15,7 +15,7 @@ from zea.data.file import CustomElement, File
 
 
 def cartesian_coordinates(shape, apex, spacing) -> np.ndarray:
-    """Per-voxel ``[x, y, z]`` positions of a CETUS volume, with the apex at the origin.
+    """Per-voxel ``[x, y, z]`` positions of a volume, with the apex at the origin.
 
     Args:
         shape: Volume shape ``(n_z, n_x, n_y)``.
@@ -35,19 +35,23 @@ def cartesian_coordinates(shape, apex, spacing) -> np.ndarray:
 
 def _polar_grid_slabs(frustum, polar_shape, spacing, slab_size=16):
     """Yield radial slices, voxel indices and float32 coordinates with bounded temporaries."""
-    n_rho, n_theta, n_phi = polar_shape
-    rho = np.linspace(*frustum["rho_range"], n_rho)
-    tan_theta = np.tan(np.linspace(*frustum["theta_range"], n_theta))[None, :, None]
-    tan_phi = np.tan(np.linspace(*frustum["phi_range"], n_phi))[None, None, :]
-    denominator = np.sqrt(1 + tan_theta**2 + tan_phi**2)
+    n_r, n_lateral_angles, n_elevation_angles = polar_shape
+    radius = np.linspace(*frustum["rlims"], n_r)
+    tan_lateral_angle = np.tan(np.linspace(*frustum["lateral_angle_limits"], n_lateral_angles))[
+        None, :, None
+    ]
+    tan_elevation = np.tan(np.linspace(*frustum["elevation_angle_limits"], n_elevation_angles))[
+        None, None, :
+    ]
+    denominator = np.sqrt(1 + tan_lateral_angle**2 + tan_elevation**2)
     apex = np.asarray(frustum["apex"], dtype=np.float64)
-    for start in range(0, n_rho, slab_size):
-        slab = slice(start, min(start + slab_size, n_rho))
-        z = rho[slab, None, None] / denominator
+    for start in range(0, n_r, slab_size):
+        slab = slice(start, min(start + slab_size, n_r))
+        z = radius[slab, None, None] / denominator
         indices = np.empty((3, *z.shape), dtype=np.float64)
         coordinates = np.empty((*z.shape, 3), dtype=np.float32)
         # Fill final arrays directly, avoiding stacked float64 coordinate copies.
-        for axis, component in ((0, z), (1, z * tan_theta), (2, z * tan_phi)):
+        for axis, component in ((0, z), (1, z * tan_lateral_angle), (2, z * tan_elevation)):
             coordinates[..., (2, 0, 1)[axis]] = component
             np.divide(component, spacing[axis], out=indices[axis])
             indices[axis] += apex[axis]
@@ -55,24 +59,26 @@ def _polar_grid_slabs(frustum, polar_shape, spacing, slab_size=16):
 
 
 def polar_grid(frustum, polar_shape, spacing):
-    """Sample positions of a regular ``(rho, theta, phi)`` grid spanning a scan frustum.
+    """Sample positions of a regular ``(radius, lateral angle, elevation angle)`` grid
+    spanning a scan frustum.
 
-    Uses the frustum convention of :func:`zea.display.frustum_convert_rtp2xyz`, so a volume
+    Uses the frustum convention of :func:`zea.display.frustum_to_xyz`, so a volume
     sampled on this grid can be scan converted back with :func:`zea.display.scan_convert_3d`
-    using the frustum's ``rho_range``, ``theta_range`` and ``phi_range``.
+    using the frustum's ``rlims``, ``lateral_angle_limits`` and ``elevation_angle_limits``.
 
     Args:
         frustum (dict): Output of :func:`~zea.tools.fit_scan_cone.detect_frustum_parameters`,
-            with ``rho_range`` in metres.
-        polar_shape (tuple): Number of samples ``(n_rho, n_theta, n_phi)``.
+            with ``rlims`` in metres.
+        polar_shape (tuple): Number of samples ``(n_r, n_lateral_angles, n_elevation_angles)``.
         spacing: Voxel size along ``(z, x, y)`` in metres.
 
     Returns:
         Tuple of:
-            - ``indices``: ``(3, n_rho, n_theta, n_phi)`` fractional voxel indices ``(z, x, y)``
-              of the samples in the Cartesian volume, for :func:`scipy.ndimage.map_coordinates`.
-            - ``coordinates``: ``(n_rho, n_theta, n_phi, 3)`` float32 ``[x, y, z]`` positions of
-              the samples in metres, with the apex at the origin.
+            - ``indices``: ``(3, n_r, n_lateral_angles, n_elevation_angles)`` fractional
+              voxel indices ``(z, x, y)`` of the samples in the Cartesian volume, for
+              :func:`scipy.ndimage.map_coordinates`.
+            - ``coordinates``: ``(n_r, n_lateral_angles, n_elevation_angles, 3)`` float32
+              ``[x, y, z]`` positions of the samples in metres, with the apex at the origin.
     """
     indices = np.empty((3, *polar_shape), dtype=np.float64)
     coordinates = np.empty((*polar_shape, 3), dtype=np.float32)
@@ -88,7 +94,7 @@ def polar_volume(volume_db, frustum, polar_shape, spacing, name):
     Args:
         volume_db (np.ndarray): ``(z, x, y)`` volume in dB, with background at -60 dB.
         frustum (dict): Output of :func:`~zea.tools.fit_scan_cone.detect_frustum_parameters`.
-        polar_shape (tuple): Number of samples ``(n_rho, n_theta, n_phi)``.
+        polar_shape (tuple): Number of samples ``(n_r, n_lateral_angles, n_elevation_angles)``.
         spacing: Voxel size along ``(z, x, y)`` in metres.
         name (str): File name, for log messages.
 
@@ -107,14 +113,22 @@ def polar_volume(volume_db, frustum, polar_shape, spacing, name):
         )
     np.clip(values, -60.0, 0.0, out=values)
     image_polar = {
-        "values": values[np.newaxis, ...],  # (1, n_rho, n_theta, n_phi)
+        "values": values[np.newaxis, ...],  # (1, n_r, n_lateral_angles, n_elevation_angles)
         "coordinates": coordinates,
     }
 
     polar_geometry = {
-        "rho_range": ("m", "Radial range of image_polar, measured from the apex."),
-        "theta_range": ("rad", "Azimuth range of image_polar, along x (second axis of image)."),
-        "phi_range": ("rad", "Elevation range of image_polar, along y (third axis of image)."),
+        "rlims": ("m", "Radius of the first and last sample of image_polar, from the apex."),
+        "lateral_angle_limits": (
+            "rad",
+            "Lateral angle atan(x / z) of the first and last sample of image_polar along its "
+            "second axis.",
+        ),
+        "elevation_angle_limits": (
+            "rad",
+            "Elevation angle atan(y / z) of the first and last sample of image_polar along its "
+            "third axis.",
+        ),
         "apex": ("voxel", "Estimated apex as a fractional (z, x, y) voxel index into image."),
     }
     custom = [
@@ -133,8 +147,8 @@ def polar_volume(volume_db, frustum, polar_shape, spacing, name):
             data=frustum["sector_type"],
             description=(
                 "Shape of the imaging sector: 'pyramid' if it is the frustum of image_polar, "
-                "'fan' if it is a fan of 2-D azimuth sectors tilted in elevation, which the "
-                "frustum encloses, so image_polar has empty regions at its theta edges, or "
+                "'fan' if it is a fan of 2-D sectors tilted in elevation, which the "
+                "frustum encloses, so image_polar has empty regions at its lateral-angle edges, or "
                 "'unknown'."
             ),
             unit="",
@@ -162,9 +176,9 @@ def validate_existing_output(output_path, polar_shape):
                 expected = {
                     "data/image_polar/values": (1, *polar_shape),
                     "data/image_polar/coordinates": (*polar_shape, 3),
-                    "custom/polar_geometry/rho_range": (2,),
-                    "custom/polar_geometry/theta_range": (2,),
-                    "custom/polar_geometry/phi_range": (2,),
+                    "custom/polar_geometry/rlims": (2,),
+                    "custom/polar_geometry/lateral_angle_limits": (2,),
+                    "custom/polar_geometry/elevation_angle_limits": (2,),
                     "custom/polar_geometry/apex": (3,),
                     "custom/polar_geometry/sector_type": (),
                 }
