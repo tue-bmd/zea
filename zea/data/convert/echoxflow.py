@@ -72,6 +72,10 @@ the converter at the data root, which is the folder containing ``croissant.json`
    zea convert echoxflow /data/EchoXFlow/data ./output
    zea convert echoxflow /data/EchoXFlow/data ./output --limit 10
    zea convert echoxflow /data/EchoXFlow/data ./output --modalities 3d_brightness_mode
+   zea convert echoxflow /data/EchoXFlow/data ./output --workers 32
+
+Conversion runs purely on CPU and automatically selects Keras's NumPy backend
+without claiming a GPU.
 """
 
 from __future__ import annotations
@@ -80,6 +84,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 from collections import defaultdict
@@ -151,7 +156,14 @@ def _sanitize_snake_case(name: str, prefix: str = "item_") -> str:
 
 
 def read_zarr_attrs(group_or_array_dir: Path) -> dict[str, Any]:
-    """Read ``.zattrs`` JSON from a Zarr v2 directory, returning ``{}`` if absent."""
+    """Read ``.zattrs`` JSON metadata from a Zarr v2 group or array directory.
+
+    Args:
+        group_or_array_dir: Path to the Zarr v2 directory.
+
+    Returns:
+        Parsed JSON dictionary, or ``{}`` if ``.zattrs`` does not exist.
+    """
     attrs_path = group_or_array_dir / ".zattrs"
     if not attrs_path.exists():
         return {}
@@ -159,7 +171,17 @@ def read_zarr_attrs(group_or_array_dir: Path) -> dict[str, Any]:
 
 
 def read_zarr_array(array_dir: Path) -> np.ndarray:
-    """Read a Zarr v2 array directory directly using ``numcodecs``."""
+    """Read a Zarr v2 array directory directly using ``numcodecs``.
+
+    Args:
+        array_dir: Path to the Zarr v2 array directory containing ``.zarray``.
+
+    Returns:
+        NumPy array decoded from the Zarr chunks.
+
+    Raises:
+        FileNotFoundError: If ``.zarray`` metadata is missing.
+    """
     zarray_path = array_dir / ".zarray"
     if not zarray_path.exists():
         raise FileNotFoundError(f"Missing .zarray metadata at {zarray_path}")
@@ -230,7 +252,15 @@ def _strip_prefix(row: dict[str, Any], prefix: str) -> dict[str, Any]:
 
 
 def load_croissant_catalog(croissant_path: Path) -> dict[str, Any]:
-    """Parse EchoXFlow's ``croissant.json`` into recording, SHA-256, and link indices."""
+    """Parse EchoXFlow's ``croissant.json`` into recording, SHA-256, and link indices.
+
+    Args:
+        croissant_path: Path to ``croissant.json``.
+
+    Returns:
+        Dictionary with keys ``recordings``, ``recordings_by_id``,
+        ``array_sha256``, and ``links_by_target``.
+    """
     raw = json.loads(croissant_path.read_text())
     record_sets = {rs.get("name"): rs.get("data", []) for rs in raw.get("recordSet", [])}
 
@@ -262,7 +292,16 @@ def load_croissant_catalog(croissant_path: Path) -> dict[str, Any]:
 
 
 def load_splits(src_root: Path, croissant_path: Path) -> tuple[dict[str, int], Path | None]:
-    """Locate and parse ``splits.csv`` into ``{exam_id: five_fold_split}``."""
+    """Locate and parse ``splits.csv`` into ``{exam_id: five_fold_split}``.
+
+    Args:
+        src_root: EchoXFlow data root directory.
+        croissant_path: Path to ``croissant.json``.
+
+    Returns:
+        Tuple of ``(splits_dict, splits_csv_path)``. If no ``splits.csv`` is
+        found, returns ``({}, None)``.
+    """
     candidates = [
         src_root / "splits.csv",
         src_root.parent / "splits.csv",
@@ -308,7 +347,17 @@ def _primary_bmode_stats(rec: dict[str, Any]) -> tuple[int, float]:
 
 
 def sector_coordinates_2d(geometry: dict | None, height: int, width: int) -> np.ndarray | None:
-    """Build a zea ``(H, W, 3)`` Cartesian grid from 2-D EchoXFlow sector geometry."""
+    """Build a zea ``(H, W, 3)`` Cartesian grid from 2-D EchoXFlow sector geometry.
+
+    Args:
+        geometry: EchoXFlow 2-D sector geometry dictionary, or ``None``.
+        height: Number of radial depth pixels.
+        width: Number of polar angle pixels.
+
+    Returns:
+        Array of shape ``(height, width, 3)`` and dtype ``float32`` with
+        ``[x, y=0, z]`` coordinates in metres, or ``None`` if *geometry* is empty.
+    """
     if not geometry:
         return None
     depth_start = float(geometry["depth_start_m"])
@@ -338,6 +387,16 @@ def sector_coordinates_3d(
     * ``x = r * cos(phi) * sin(theta)``
     * ``y = r * sin(phi)``
     * ``z = r * cos(phi) * cos(theta)``
+
+    Args:
+        geometry: EchoXFlow 3-D sector geometry dictionary, or ``None``.
+        n_r: Number of radial depth samples.
+        n_lat: Number of lateral angle samples.
+        n_el: Number of elevation angle samples.
+
+    Returns:
+        Array of shape ``(n_r, n_lat, n_el, 3)`` and dtype ``float32`` in
+        metres, or ``None`` if *geometry* is empty.
     """
     if not geometry:
         return None
@@ -1399,6 +1458,46 @@ def convert_recording(
     }
 
 
+_MESH_POINT_PATH = "data/3d_left_ventricle_mesh/point_values"
+
+
+def _scope_task_context(
+    rec: dict[str, Any],
+    recordings_by_id: dict[str, dict[str, Any]],
+    array_sha256: dict[tuple[str, str], str],
+    links_by_target: dict[str, list[dict[str, Any]]],
+    splits: dict[str, int],
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[tuple[str, str], str],
+    dict[str, list[dict[str, Any]]],
+    dict[str, int],
+]:
+    """Slice catalog dicts down to only the entries needed by *rec*.
+
+    Avoids pickling the full 37k-recording catalog across every worker task.
+    """
+    rec_id = rec["recording_id"]
+    exam_id = rec["exam_id"]
+    rec_links = links_by_target.get(rec_id, [])
+
+    scoped_recs_by_id: dict[str, dict[str, Any]] = {}
+    for link in rec_links:
+        sid = link.get("source_recording_id")
+        if sid and sid in recordings_by_id:
+            scoped_recs_by_id[sid] = recordings_by_id[sid]
+
+    relevant_ids = {rec_id, *scoped_recs_by_id}
+    scoped_sha = {
+        (rid, _MESH_POINT_PATH): array_sha256[(rid, _MESH_POINT_PATH)]
+        for rid in relevant_ids
+        if (rid, _MESH_POINT_PATH) in array_sha256
+    }
+    scoped_links = {rec_id: rec_links} if rec_links else {}
+    scoped_splits = {exam_id: splits[exam_id]} if exam_id in splits else {}
+    return scoped_recs_by_id, scoped_sha, scoped_links, scoped_splits
+
+
 def _convert_task(task: tuple) -> None:
     """Worker wrapper for :func:`run_conversion_tasks`."""
     (
@@ -1411,7 +1510,10 @@ def _convert_task(task: tuple) -> None:
         links_by_target,
         splits,
         overwrite,
+        single_thread_blosc,
     ) = task
+    if single_thread_blosc:
+        os.environ["BLOSC_NTHREADS"] = "1"
     convert_recording(
         rec=rec,
         data_root=data_root,
@@ -1668,6 +1770,38 @@ def convert_echoxflow(args):
     Linked-only strain and 3-D mesh records are merged onto their target recording files.
     A catalog (``recordings.csv``), ``splits.csv`` (when found), dataset card (``README.md``),
     and ``LICENSE`` are written to ``<dst>``.
+
+    Usage::
+
+        zea convert echoxflow <src> <dst>
+        zea convert echoxflow <src> <dst> --limit 10
+        zea convert echoxflow <src> <dst> --modalities 3d_brightness_mode --workers 32
+
+    Args:
+        args (argparse.Namespace): Parsed CLI options with attributes:
+
+            - src (str | Path): EchoXFlow data root containing ``croissant.json``.
+            - dst (str | Path): Destination directory for zea HDF5 files.
+            - croissant (str | None): Path to ``croissant.json``
+              (default: ``<src>/croissant.json``).
+            - min_frames (int): Minimum primary B-mode frame count (default ``0``).
+            - min_fps (float): Minimum primary B-mode frame rate in Hz (default ``0.0``).
+            - modalities (list[str] | None): Optional EchoXFlow content-type filter.
+            - exams (list[str] | None): Optional exam ID filter.
+            - limit (int | None): Convert at most N recordings.
+            - workers (int | None): Worker process count for parallel conversion.
+            - no_hyperthreading (bool): Run serially instead of using a process pool.
+            - overwrite (bool): Overwrite existing output HDF5 files.
+            - upload (bool): Upload the converted dataset to HuggingFace Hub.
+            - revision (str | None): Target branch on the Hub (required with ``upload``;
+              uploading to ``main`` is blocked).
+            - hf_repo_id (str): HuggingFace repo ID for ownership checks and optional
+              upload (defaults to ``zeahub/echoxflow``).
+
+    Raises:
+        FileExistsError: If ``dst`` belongs to another dataset.
+        RuntimeError: If legacy HDF5 files exist outside ``<dst>/data``.
+        FileNotFoundError: If ``--upload`` is set without an accompanying ``LICENSE``.
     """
     data_root = Path(args.src)
     croissant_path = Path(args.croissant) if args.croissant else data_root / "croissant.json"
@@ -1720,6 +1854,9 @@ def convert_echoxflow(args):
 
     overwrite = bool(getattr(args, "overwrite", False))
     no_hyperthreading = bool(getattr(args, "no_hyperthreading", False))
+    workers_arg = getattr(args, "workers", None)
+    max_workers = workers_arg if workers_arg is not None else min(32, os.cpu_count() or 1)
+    single_thread_blosc = not no_hyperthreading
 
     tasks = []
     skipped = 0
@@ -1728,22 +1865,31 @@ def convert_echoxflow(args):
         if out_path.exists() and not overwrite:
             skipped += 1
             continue
+        scoped_recs, scoped_sha, scoped_links, scoped_splits = _scope_task_context(
+            rec, recordings_by_id, array_sha256, links_by_target, splits
+        )
         tasks.append(
             (
                 f"{rec['exam_id']}/{rec['recording_id']}",
                 rec,
                 data_root,
                 out_path,
-                recordings_by_id,
-                array_sha256,
-                links_by_target,
-                splits,
+                scoped_recs,
+                scoped_sha,
+                scoped_links,
+                scoped_splits,
                 overwrite,
+                single_thread_blosc,
             )
         )
 
     failures = (
-        run_conversion_tasks(_convert_task, tasks, no_hyperthreading=no_hyperthreading)
+        run_conversion_tasks(
+            _convert_task,
+            tasks,
+            no_hyperthreading=no_hyperthreading,
+            max_workers=max_workers,
+        )
         if tasks
         else {}
     )
@@ -1793,7 +1939,17 @@ def convert_echoxflow(args):
 def upload_echoxflow(
     output_folder: str | Path, revision: str, repo_id: str
 ) -> None:  # pragma: no cover
-    """Upload a converted EchoXFlow dataset to a HuggingFace Hub revision branch."""
+    """Upload a converted EchoXFlow dataset to a HuggingFace Hub revision branch.
+
+    Only for zea maintainers with push access to the repository. Upload to
+    ``main`` is blocked; merge the revision branch into ``main`` manually after
+    verifying the upload.
+
+    Args:
+        output_folder: Directory containing the converted HDF5 files.
+        revision: Target branch name on the Hub (must not be ``"main"``).
+        repo_id: Target HuggingFace repository ID.
+    """
     require_output_dir_ownership(output_folder, repo_id)
     upload_dataset_to_hf(
         folder=output_folder,

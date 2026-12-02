@@ -179,6 +179,7 @@ def test_echoxflow_defaults():
     assert args.modalities is None
     assert args.exams is None
     assert args.limit is None
+    assert args.workers is None
     assert args.no_hyperthreading is False
     assert args.overwrite is False
     assert args.hf_repo_id == ""
@@ -201,6 +202,8 @@ def test_echoxflow_flags():
             "exam_001",
             "--limit",
             "2",
+            "--workers",
+            "8",
             "--no-hyperthreading",
             "--overwrite",
         ]
@@ -210,6 +213,7 @@ def test_echoxflow_flags():
     assert args.modalities == ["2d_brightness_mode", "3d_brightness_mode"]
     assert args.exams == ["exam_001"]
     assert args.limit == 2
+    assert args.workers == 8
     assert args.no_hyperthreading is True
     assert args.overwrite is True
 
@@ -265,3 +269,24 @@ def test_main_dispatches_to_run(monkeypatch):
     (called_args,), _ = mock_convert.call_args
     assert isinstance(called_args, _Camus)
     assert called_args.download is True
+
+
+def test_echoxflow_run_sets_numpy_backend_and_hides_gpu(monkeypatch):
+    """_EchoXFlow.run() enforces CUDA_VISIBLE_DEVICES='' and KERAS_BACKEND='numpy'."""
+    import os
+    import sys
+
+    monkeypatch.delitem(sys.modules, "keras", raising=False)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("KERAS_BACKEND", "jax")
+    monkeypatch.setattr(
+        "importlib.util.find_spec", lambda name: object() if name == "jax" else None
+    )
+
+    args = parse_args(["echoxflow", "src", "dst"])
+    with patch("zea.data.convert.echoxflow.convert_echoxflow") as mock_convert:
+        args.run()
+
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
+    assert os.environ["KERAS_BACKEND"] == "numpy"
+    assert mock_convert.call_count == 1

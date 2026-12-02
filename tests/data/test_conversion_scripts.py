@@ -1767,6 +1767,58 @@ def test_echoxflow_rejects_legacy_layout(tmp_path):
         convert_echoxflow(args)
 
 
+def test_echoxflow_scope_task_context_and_workers(tmp_path):
+    """Task context is scoped per recording and parallel --workers conversion succeeds."""
+    from zea.data.convert.echoxflow import (
+        _MESH_POINT_PATH,
+        _scope_task_context,
+        convert_echoxflow,
+        load_croissant_catalog,
+        load_splits,
+    )
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    expected = create_echoxflow_test_data(src)
+    (tmp_path / "LICENSE").write_text("CC BY-NC-SA 4.0 test license")
+
+    catalog = load_croissant_catalog(src / "croissant.json")
+    splits, _ = load_splits(src, src / "croissant.json")
+    rec_2d = catalog["recordings_by_id"]["rec_2d"]
+    scoped_recs, scoped_sha, scoped_links, scoped_splits = _scope_task_context(
+        rec_2d,
+        catalog["recordings_by_id"],
+        catalog["array_sha256"],
+        catalog["links_by_target"],
+        splits,
+    )
+    assert set(scoped_recs.keys()) == {"rec_strain_0", "rec_strain_1"}
+    assert scoped_sha == {}
+    assert set(scoped_links.keys()) == {"rec_2d"}
+    assert scoped_splits == {"exam_A": 0}
+
+    rec_3d = catalog["recordings_by_id"]["rec_3d"]
+    scoped_recs_3d, scoped_sha_3d, _, _ = _scope_task_context(
+        rec_3d,
+        catalog["recordings_by_id"],
+        catalog["array_sha256"],
+        catalog["links_by_target"],
+        splits,
+    )
+    assert set(scoped_recs_3d.keys()) == {"rec_3d_link_dup", "rec_3d_link_dist"}
+    assert set(scoped_sha_3d.keys()) == {
+        ("rec_3d", _MESH_POINT_PATH),
+        ("rec_3d_link_dup", _MESH_POINT_PATH),
+        ("rec_3d_link_dist", _MESH_POINT_PATH),
+    }
+
+    args = tyro.cli(  # ty: ignore[no-matching-overload]
+        Dataset, args=["echoxflow", str(src), str(dst), "--workers", "2"]
+    )
+    convert_echoxflow(args)
+    verify_converted_echoxflow_test_data(dst, expected)
+
+
 @pytest.mark.parametrize("image_type", _SUPPORTED_IMG_TYPES)
 def test_convert_image_dataset(tmp_path_factory, image_type):
     """Test the convert_image_dataset function from zea.data.convert.images"""

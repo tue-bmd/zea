@@ -255,6 +255,26 @@ def test_convert_main_dispatches_without_preallocating(monkeypatch):
     assert called_args.download is True
 
 
+def test_convert_echoxflow_dispatches_without_a_device(monkeypatch):
+    """'convert echoxflow' runs purely on CPU and must not call init_device."""
+    monkeypatch.setattr("sys.argv", ["zea", "convert", "echoxflow", "raw/", "out/"])
+
+    with (
+        patch("zea.internal.device.init_device") as mock_init_device,
+        patch("zea.data.convert.echoxflow.convert_echoxflow") as mock_convert,
+    ):
+        from zea.__main__ import main
+
+        main()
+
+    mock_init_device.assert_not_called()
+    assert mock_convert.call_count == 1
+    (called_args,), _ = mock_convert.call_args
+    from zea.cli_args import _EchoXFlow
+
+    assert isinstance(called_args, _EchoXFlow)
+
+
 # ── datapaths subcommand ──────────────────────────────────────────────────────
 
 
