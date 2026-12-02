@@ -622,18 +622,18 @@ def _edge_widening(mask, apex, spacing, rho_max, axis, min_points, n_bins=16):
     return float(np.mean(exponents)) if exponents else float("nan")
 
 
-def _classify_sector(polar_widening, elevation_widening, tolerance=0.5):
+def _classify_sector(lateral_widening, elevation_widening, tolerance=0.5):
     """Name the sector shape from the edge widening exponents of :func:`_edge_widening`.
 
-    A pyramid has exponents ``(0, 0)`` and a fan of azimuth sectors tilted in elevation
+    A pyramid has exponents ``(0, 0)`` and a fan of 2-D sectors tilted in elevation
     ``(1, 0)``. Anything else, or an exponent that could not be measured, is ``"unknown"``.
     """
-    if not (np.isfinite(polar_widening) and np.isfinite(elevation_widening)):
+    if not (np.isfinite(lateral_widening) and np.isfinite(elevation_widening)):
         return "unknown"
     if abs(elevation_widening) < tolerance:
-        if abs(polar_widening) < tolerance:
+        if abs(lateral_widening) < tolerance:
             return "pyramid"
-        if abs(polar_widening - 1) < tolerance:
+        if abs(lateral_widening - 1) < tolerance:
             return "fan"
     return "unknown"
 
@@ -656,8 +656,8 @@ def detect_frustum_parameters(
     :func:`zea.display.scan_convert_3d`.
 
     The volume is indexed ``(z, x, y)``, as for 3-D maps in the zea format: depth along the first
-    axis, with the apex at the top (towards index 0, possibly above the volume), azimuth along
-    the second axis and elevation along the third.
+    axis, with the apex at the top (towards index 0, possibly above the volume), the lateral
+    direction along the second axis and elevation along the third.
 
     The detection works on silhouettes, which keeps it as simple as the 2-D case:
 
@@ -677,21 +677,22 @@ def detect_frustum_parameters(
     The fitted faces pass through the centres of the outermost data voxels, as in the 2-D case,
     so samples on the boundary of the polar grid land on data rather than on background.
 
-    Not every scanner acquires a true frustum. Some acquire a fan of 2-D azimuth sectors, each
-    tilted to a different elevation, with the azimuth angle measured within each tilted plane.
-    Seen in the frustum convention, such a sector is narrowest in azimuth at zero elevation and
-    widens towards the elevation edges (``tan(polar) = tan(polar_in_plane) / cos(elevation)``),
-    so its constant-depth cross-sections are pincushion-shaped instead of rectangular. The
-    silhouette edges are then the corner rays of the sector, so the result is a frustum that
-    encloses the whole sector, and parts of the polar grid near the middle of its azimuth sides
-    fall outside the sector.
+    Not every scanner acquires a true frustum. Some acquire a fan of 2-D sectors, each tilted
+    to a different elevation, with the steering angle measured within each tilted plane. This
+    in-plane angle ``atan(x / sqrt(y**2 + z**2))`` is not the lateral angle ``atan(x / z)``:
+    ``tan(lateral_angle) = tan(in_plane_angle) / cos(elevation_angle)``. Seen in the frustum
+    convention, such a sector is therefore narrowest laterally at zero elevation and widens
+    towards the elevation edges, so its constant-depth cross-sections are pincushion-shaped
+    instead of rectangular. The silhouette edges are then the corner rays of the sector, so the
+    result is a frustum that encloses the whole sector, and parts of the polar grid near the
+    middle of its lateral sides fall outside the sector.
 
     To tell the two apart, the outermost data voxels along each lateral axis are fitted as
     ``|tan(edge)| = a / cos(across) ** k``, where ``across`` is the angle along the other lateral
     axis, using the outermost voxel in each range of ``across`` so that dark regions at the
     sector edge do not pull the edge inward. A pyramid has ``k = 0`` for both axes. A fan of
-    azimuth sectors tilted in elevation has ``k = 1`` for the azimuth edges and ``k = 0`` for
-    the elevation edges.
+    2-D sectors tilted in elevation has ``k = 1`` for the lateral edges and ``k = 0`` for the
+    elevation edges.
 
     Args:
         mask (np.ndarray): Boolean array of shape ``(n_z, n_x, n_y)`` that is ``True`` for
@@ -722,12 +723,12 @@ def detect_frustum_parameters(
           ``x`` and ``y`` silhouettes separately. Large values mean that the edges do not meet
           in one point, so the volume is not well described by a frustum.
         - ``sector_type``: Shape of the sector. ``"pyramid"`` if it is the frustum itself, so
-          the polar grid lies inside the sector. ``"fan"`` if it is a fan of azimuth sectors
+          the polar grid lies inside the sector. ``"fan"`` if it is a fan of 2-D sectors
           tilted in elevation, which the frustum encloses, so the polar grid has empty regions
           at its lateral-angle edges. ``"unknown"`` if it is neither, or the widening could not be
           measured.
-        - ``edge_widening``: The exponents ``(k_polar, k_elevation)`` from which ``sector_type`` is
-          derived: about ``(0, 0)`` for a pyramid and ``(1, 0)`` for a fan.
+        - ``edge_widening``: The exponents ``(k_lateral, k_elevation)`` from which
+          ``sector_type`` is derived: about ``(0, 0)`` for a pyramid and ``(1, 0)`` for a fan.
 
     Raises:
         ValueError: If ``mask`` is not 3-D, contains no data, or no frustum can be fitted, for
@@ -880,9 +881,9 @@ def visualize_scan_cone(image, cone_params, output_dir="output"):
             right_angle += 2 * np.pi
 
         # Create arc points
-        theta = np.linspace(left_angle, right_angle, 100)
-        arc_x = circle_center_x + circle_radius * np.sin(theta)
-        arc_y = circle_center_y + circle_radius * np.cos(theta)
+        arc_angles = np.linspace(left_angle, right_angle, 100)
+        arc_x = circle_center_x + circle_radius * np.sin(arc_angles)
+        arc_y = circle_center_y + circle_radius * np.cos(arc_angles)
 
         # Only draw the part that's visible in the image
         visible_mask = (

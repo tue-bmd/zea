@@ -16,7 +16,7 @@ which can be scan converted back with :func:`zea.display.scan_convert_3d`. CETUS
 include the acquisition geometry, so the scan frustum (apex, angle ranges and depth) is estimated
 from every volume with :func:`zea.tools.fit_scan_cone.detect_frustum_parameters`.
 The volumes come from three scanners. The sectors of 30 volumes (15 patients) are not a
-frustum (a pyramid) but a fan of 2-D azimuth sectors tilted in elevation. For these the
+frustum (a pyramid) but a fan of 2-D sectors tilted in elevation. For these the
 polar grid is a frustum that encloses the whole sector, so parts of it lie outside the
 sector, and ``custom/polar_geometry/sector_type`` is ``"fan"`` instead of ``"pyramid"``.
 Sector corners that were cropped off the original Cartesian volumes are background in the
@@ -272,7 +272,7 @@ def _polar_volume(volume_db, frustum, polar_shape, spacing, name):
             data=frustum["sector_type"],
             description=(
                 "Shape of the imaging sector: 'pyramid' if it is the frustum of image_polar, "
-                "'fan' if it is a fan of 2-D azimuth sectors tilted in elevation, which the "
+                "'fan' if it is a fan of 2-D sectors tilted in elevation, which the "
                 "frustum encloses, so image_polar has empty regions at its lateral-angle edges, or "
                 "'unknown'."
             ),
@@ -749,8 +749,9 @@ Each HDF5 file follows the
 - `data/image/coordinates` - voxel positions `[x, y, z]` in metres with the estimated apex
   at the origin, shape `(z, x, y, 3)`
 - `data/image_polar/values` - the B-mode volume resampled onto a polar grid, in dB, shape
-  `(1, radius, polar, elevation)`, `(1, 256, 128, 128)` by default (`--polar-shape`). This and the
-  `polar_geometry` elements below are left out when converting with `--no-polar`.
+  `(1, radius, lateral angle, elevation angle)`, `(1, 256, 128, 128)` by default
+  (`--polar-shape`). This and the `polar_geometry` elements below are left out when
+  converting with `--no-polar`.
 - `data/image_polar/coordinates` - `[x, y, z]` position in metres of every polar sample, in
   the same frame as `data/image/coordinates`, shape `(radius, lateral angle, elevation angle, 3)`
 - `custom/polar_geometry/rlims`, `lateral_angle_limits`, `elevation_angle_limits` - extent of
@@ -779,8 +780,8 @@ the original beam geometry. The sector comes in two shapes, stored as
 `custom/polar_geometry/sector_type`:
 
 - `pyramid` (60 volumes, 30 patients): the sector is a frustum, which the polar grid fits.
-- `fan` (30 volumes, 15 patients): the sector is a fan of 2-D azimuth sectors tilted in
-  elevation, which is narrowest in azimuth at zero elevation. The polar grid is a frustum
+- `fan` (30 volumes, 15 patients): the sector is a fan of 2-D sectors tilted in
+  elevation, which is narrowest laterally at zero elevation. The polar grid is a frustum
   that encloses the whole sector, so about 5-10% of it lies outside the sector, in curved
   regions at its lateral-angle edges.
 
