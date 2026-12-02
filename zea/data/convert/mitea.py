@@ -18,8 +18,8 @@ and ``demographics.csv``.
 
 Each converted file holds the Cartesian volume (``image``) and the same volume resampled
 onto a polar ``(radius, lateral angle, elevation angle)`` grid (``image_polar``), which can be
-scan converted back with :func:`zea.display.scan_convert_3d`. MITEA does not include the acquisition geometry,
-so the scan frustum is estimated from every volume with
+scan converted back with :func:`zea.display.scan_convert_3d`. MITEA does not include the
+acquisition geometry, so the scan frustum is estimated from every volume with
 :func:`zea.tools.fit_scan_cone.detect_frustum_parameters`, as for CETUS
 (:mod:`zea.data.convert.cetus`). All MITEA sectors are pyramids. Pass ``--no-polar`` to store
 only the Cartesian volumes.
