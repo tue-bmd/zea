@@ -23,7 +23,7 @@ Current
 New Features
 ^^^^^^^^^^^^
 - :func:`zea.tools.fit_scan_cone.detect_frustum_parameters` estimates the scan frustum (apex, azimuth and elevation ranges and depth) of a scan-converted 3-D volume, like :func:`~zea.tools.fit_scan_cone.detect_cone_parameters` does for 2-D images. ``zea convert cetus`` uses it to also store every CETUS volume on a polar ``(rho, theta, phi)`` grid as ``image_polar``, with its ranges under ``custom/polar_geometry``, so it can be scan converted back with :func:`zea.display.scan_convert_3d`. Set the grid size with ``--polar-shape`` (:gh:`727` by :user:`swpenninga`)
-- ``zea convert mitea`` converts the `MITEA <https://www.cardiacatlas.org/mitea/>`_ 3-D echocardiography dataset, with its CMR-derived myocardium and cavity labels, and by default resamples every volume onto a polar ``(rho, theta, phi)`` grid like ``zea convert cetus``. MITEA must be requested from the Cardiac Atlas Project and may not be redistributed, so there is no download or upload option (:gh:`737` by :user:`OisinNolan`)
+- ``zea convert mitea`` converts the `MITEA <https://www.cardiacatlas.org/mitea/>`_ 3-D echocardiography dataset. (:gh:`737` by :user:`OisinNolan`)
 
 Changed
 ^^^^^^^
