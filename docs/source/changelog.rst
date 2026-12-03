@@ -24,7 +24,7 @@ New Features
 ^^^^^^^^^^^^
 - :func:`zea.tools.fit_scan_cone.detect_frustum_parameters` estimates the scan frustum (apex, lateral and elevation angle limits, and depth) of a scan-converted 3-D volume, like :func:`~zea.tools.fit_scan_cone.detect_cone_parameters` does for 2-D images. ``zea convert cetus`` uses it to also store every CETUS volume on a polar ``(radius, lateral angle, elevation angle)`` grid as ``image_polar``, with its ``rlims``, ``lateral_angle_limits`` and ``elevation_angle_limits`` under ``custom/polar_geometry``, so it can be scan converted back with :func:`zea.display.scan_convert_3d`. Set the grid size with ``--polar-shape`` (:gh:`727` by :user:`swpenninga`)
 - ``zea convert mitea`` converts the `MITEA <https://www.cardiacatlas.org/mitea/>`_ 3-D echocardiography dataset. (:gh:`737` by :user:`OisinNolan`)
-- ``zea convert echo3d`` converts the `EchoNet 3D-echo <https://github.com/echonet/3d-echo>`_ dataset: 3-D+t volumes read before scan conversion and resampled onto zea's polar grid as ``image_polar``, with the ECG in ``metadata/ecg`` and the volume times from the frame headers.
+- ``zea convert echo3d`` converts the `EchoNet 3D-echo <https://github.com/echonet/3d-echo>`_ dataset: 3-D+t volumes read before scan conversion and resampled onto zea's polar grid as ``image_polar``, with the ECG in ``metadata/ecg`` and the volume times from the frame headers (:gh:`742` by :user:`Noor254390`)
 
 Changed
 ^^^^^^^
