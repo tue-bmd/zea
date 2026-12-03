@@ -76,7 +76,7 @@ class CustomElement:
     # The name of the dataset. This will be the key in the group.
     name: str
     # The data to store in the dataset.
-    data: np.ndarray
+    data: np.ndarray | np.generic | h5py.Dataset | str | bytes | int | float | bool
     description: str
     unit: str
     # The group name to store the dataset under. This can be a nested group, e.g.

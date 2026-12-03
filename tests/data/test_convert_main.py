@@ -290,3 +290,58 @@ def test_echoxflow_run_sets_numpy_backend_and_hides_gpu(monkeypatch):
     assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
     assert os.environ["KERAS_BACKEND"] == "numpy"
     assert mock_convert.call_count == 1
+
+
+def test_main_init_device_if_needed_calls_init_device_for_other_datasets(monkeypatch):
+    """main(init_device_if_needed=True) initializes a device for non-EchoXFlow datasets."""
+    monkeypatch.setattr("sys.argv", ["zea-convert", "camus", "src", "dst"])
+
+    with (
+        patch("zea.internal.device.init_device") as mock_init_device,
+        patch("zea.data.convert.camus.convert_camus") as mock_convert,
+    ):
+        from zea.data.convert.__main__ import main
+
+        main(init_device_if_needed=True)
+
+    mock_init_device.assert_called_once_with(allow_preallocate=False)
+    assert mock_convert.call_count == 1
+
+
+def test_main_init_device_if_needed_skips_init_device_for_echoxflow(monkeypatch):
+    """main(init_device_if_needed=True) skips init_device for EchoXFlow."""
+    monkeypatch.setattr("sys.argv", ["zea-convert", "echoxflow", "src", "dst"])
+
+    with (
+        patch("zea.internal.device.init_device") as mock_init_device,
+        patch("zea.data.convert.echoxflow.convert_echoxflow") as mock_convert,
+    ):
+        from zea.data.convert.__main__ import main
+
+        main(init_device_if_needed=True)
+
+    mock_init_device.assert_not_called()
+    assert mock_convert.call_count == 1
+
+
+def test_echoxflow_run_skips_backend_override_when_keras_loaded_or_no_jax(monkeypatch):
+    """_EchoXFlow.run() leaves KERAS_BACKEND untouched when keras is imported or jax missing."""
+    import os
+    import sys
+
+    # Case 1: jax spec not found -> KERAS_BACKEND left untouched
+    monkeypatch.delitem(sys.modules, "keras", raising=False)
+    monkeypatch.setenv("KERAS_BACKEND", "torch")
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+
+    args = parse_args(["echoxflow", "src", "dst"])
+    with patch("zea.data.convert.echoxflow.convert_echoxflow"):
+        args.run()
+    assert os.environ["KERAS_BACKEND"] == "torch"
+
+    # Case 2: keras already in sys.modules -> env left untouched
+    monkeypatch.setitem(sys.modules, "keras", object())
+    monkeypatch.setenv("KERAS_BACKEND", "tensorflow")
+    with patch("zea.data.convert.echoxflow.convert_echoxflow"):
+        args.run()
+    assert os.environ["KERAS_BACKEND"] == "tensorflow"
