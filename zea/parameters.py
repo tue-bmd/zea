@@ -126,6 +126,13 @@ from zea.internal.utils import deprecated
 from zea.probes import Probe, fit_curved_probe_radius
 
 
+def _range_with_margin(values, margin=0.15):
+    """``(min, max)`` of ``values``, widened by ``margin`` times the range on each side."""
+    low, high = values.min(), values.max()
+    diff = high - low
+    return low - margin * diff, high + margin * diff
+
+
 class Parameters(BaseParameters):
     """Contains and computes all parameters relevant to an ultrasound acquisition.
 
@@ -244,9 +251,6 @@ class Parameters(BaseParameters):
     lens_sound_speed: float
     """Speed of sound in the lens material [m/s]."""
 
-    phi_range: tuple | np.ndarray
-    """Range of phi angles for 3D imaging [rad], shape (2,)."""
-
     pfield_kwargs: dict
     """Extra keyword arguments for the pressure-field computation.
 
@@ -311,7 +315,7 @@ class Parameters(BaseParameters):
         "flat_receive_apodization": {"dtype": (type(None), np.ndarray), "default": None},
         "focal_region_length": {"dtype": np.float32, "default": 0.0},
         "grid_type": {"dtype": str, "default": "cartesian"},
-        "polar_limits": {"dtype": np.float32, "shape": (2,)},
+        "lateral_angle_limits": {"dtype": np.float32, "shape": (2,)},
         "dynamic_range": {"dtype": np.float32, "shape": (2,)},
         "selected_transmits": {
             "dtype": (type(None), str, int, list, slice, np.ndarray),
@@ -326,13 +330,46 @@ class Parameters(BaseParameters):
         "attenuation_coef": {"dtype": np.float32, "default": 0.0},
         "f_number": {"dtype": float, "default": 1.0},  # native dtype on purpose
         "t_peak": {"dtype": np.float32},
-        "theta_range": {"dtype": np.float32, "shape": (2,)},
-        "phi_range": {"dtype": np.float32, "shape": (2,)},
-        "rho_range": {"dtype": np.float32, "shape": (2,)},
+        "elevation_angle_limits": {"dtype": np.float32, "shape": (2,)},
+        "rlims": {"dtype": np.float32, "shape": (2,)},
         "fill_value": {"dtype": float},
         "resolution": {"dtype": (np.float32, type(None)), "default": None},
         "distance_to_apex": {"dtype": (np.float32, type(None)), "default": None},
     }
+
+    # Former names of parameters, mapped onto the current name with a deprecation warning.
+    _RENAMED_PARAMS: ClassVar[dict[str, str]] = {
+        "rho_range": "rlims",
+        "theta_range": "lateral_angle_limits",
+        "polar_limits": "lateral_angle_limits",
+        "phi_range": "elevation_angle_limits",
+        # azimuth_limits fed ylims as an elevation angle, which is what elevation_angle_limits is
+        "azimuth_limits": "elevation_angle_limits",
+    }
+
+    @classmethod
+    def _renamed(cls, name):
+        """The current name of ``name``, warning when it is a deprecated one."""
+        if name not in cls._RENAMED_PARAMS:
+            return name
+        new = cls._RENAMED_PARAMS[name]
+        log.deprecated(f"Parameter `{name}` is deprecated, use `{new}` instead.")
+        return new
+
+    @classmethod
+    def _rename_all(cls, params: dict) -> dict:
+        """Map deprecated names in ``params`` onto their current names.
+
+        Raises:
+            TypeError: If a parameter is given under both its current and deprecated name.
+        """
+        renamed = {}
+        for key, value in params.items():
+            new = cls._renamed(key)
+            if new in renamed:
+                raise TypeError(f"Got both {new!r} and its deprecated alias {key!r}.")
+            renamed[new] = value
+        return renamed
 
     # Add some defaults that are not stored in a file
     VALID_PARAMS["sound_speed"]["default"] = 1540.0
@@ -355,6 +392,30 @@ class Parameters(BaseParameters):
             aperture_depth = z_coords.max() - z_coords.min()
             return np.array([aperture_width, aperture_height, aperture_depth])
         return None
+
+    def __init__(self, **kwargs):
+        super().__init__(**self._rename_all(kwargs))
+
+    def __getattr__(self, item):
+        if item in Parameters._RENAMED_PARAMS:
+            return getattr(self, Parameters._renamed(item))
+        return super().__getattr__(item)
+
+    def update(self, params=None, *, force=False, **kwargs):
+        """Update parameters from a mapping and/or keyword arguments.
+
+        See :meth:`zea.internal.parameters.BaseParameters.update`.
+        """
+        merged = {**(dict(params) if params else {}), **kwargs}
+        super().update(self._rename_all(merged), force=force)
+
+    @classmethod
+    def standardize_params(cls, **kwargs) -> dict:
+        """Return a dict with only valid parameters set, mapping deprecated names first.
+
+        See :meth:`zea.internal.parameters.BaseParameters.standardize_params`.
+        """
+        return super().standardize_params(**cls._rename_all(kwargs))
 
     @cache_with_dependencies("probe_geometry")
     def distance_to_apex(self):
@@ -386,7 +447,7 @@ class Parameters(BaseParameters):
         "grid_size_y",
         "grid_type",
         "is_3d",
-        "polar_limits",
+        "lateral_angle_limits",
         "distance_to_apex",
         "transmit_origins",
         "focus_distances",
@@ -424,7 +485,7 @@ class Parameters(BaseParameters):
                     "or drop ylims/grid_size_y to build a 2D polar grid."
                 )
             return polar_pixel_grid(
-                self.polar_limits,
+                self.lateral_angle_limits,
                 self.zlims,
                 self.grid_size_z,
                 self.grid_size_x,
@@ -686,30 +747,31 @@ class Parameters(BaseParameters):
         return (min(xmin, xmin + float(reach[0])), max(xmax, xmax + float(reach[1])))
 
     @cache_with_dependencies(
-        "zlims", "grid_type", "azimuth_limits", "probe_geometry", "distance_to_apex"
+        "zlims", "grid_type", "elevation_angle_limits", "probe_geometry", "distance_to_apex"
     )
     def ylims(self):
         """The y-limits of the beamforming grid [m]. If not explicitly set, it is computed based
-        on the azimuth limits and probe geometry.
+        on the :attr:`elevation_angle_limits` and probe geometry.
         """
         ylims = self._params.get("ylims")
         if ylims is not None:
             return ylims
 
-        # If ylims not set, compute based on azimuth limits and probe geometry
+        # If ylims not set, compute based on elevation limits and probe geometry
         radius = max(self.zlims) + self.distance_to_apex
-        ylims_azimuth = (
+        limits = self.elevation_angle_limits
+        ylims_elevation = (
             (0.0, 0.0)  # avoid numerical imprecision with np.cos(np.pi/2)
-            if self.azimuth_limits is None or self.azimuth_limits[0] == self.azimuth_limits[1]
+            if limits is None or limits[0] == limits[1]
             else (
-                radius * np.cos(-np.pi / 2 + self.azimuth_limits[0]),
-                radius * np.cos(-np.pi / 2 + self.azimuth_limits[1]),
+                radius * np.cos(-np.pi / 2 + limits[0]),
+                radius * np.cos(-np.pi / 2 + limits[1]),
             )
         )
         ylims_plane = (min(self.probe_geometry[:, 1]), max(self.probe_geometry[:, 1]))
         ylims = (
-            min(ylims_azimuth[0], ylims_plane[0]),
-            max(ylims_azimuth[1], ylims_plane[1]),
+            min(ylims_elevation[0], ylims_plane[0]),
+            max(ylims_elevation[1], ylims_plane[1]),
         )
         return ylims
 
@@ -955,29 +1017,52 @@ class Parameters(BaseParameters):
 
     @cache_with_dependencies("selected_transmits")
     def polar_angles(self):
-        """Polar angles for each transmit event in radians of shape (n_tx,).
-        These angles are often used in 2D imaging."""
+        """Spherical polar angle ``theta`` [rad] of each transmit, from +z, of shape (n_tx,).
+
+        In 2D it is signed, positive toward +x. See :ref:`angle-conventions`.
+        """
         value = self._params.get("polar_angles")
         if value is None:
             return None
 
         return value[self.selected_transmits]
 
-    @cache_with_dependencies("polar_angles")
-    def polar_limits(self):
-        """The limits of the polar angles, used for polar grids."""
-        value = self._params.get("polar_limits")
-        if value is None and self.polar_angles is not None:
-            value = self.polar_angles.min(), self.polar_angles.max()
-            diff = value[1] - value[0]
-            # add 15% margin to the limits
-            value = (value[0] - 0.15 * diff, value[1] + 0.15 * diff)
+    def _transmit_lateral_angles(self):
+        """The transmits' lateral angles ``atan2(sin(theta) cos(phi), cos(theta))`` [rad],
+        their direction projected onto the x-z plane, of shape (n_tx,) (see
+        :ref:`angle-conventions`). Equal to :attr:`polar_angles` without
+        ``azimuth_angles``. ``None`` without ``polar_angles``.
+        """
+        polar = self.polar_angles
+        # The presence check uses the raw parameter to avoid triggering the
+        # :attr:`azimuth_angles` "using zeros" fallback warning for 2D data.
+        if polar is None or self._params.get("azimuth_angles") is None:
+            return polar
+        polar = np.asarray(polar, dtype=np.float64)
+        azimuth = np.asarray(self.azimuth_angles, dtype=np.float64)
+        return np.arctan2(np.sin(polar) * np.cos(azimuth), np.cos(polar))
+
+    @cache_with_dependencies("polar_angles", optional=("azimuth_angles",))
+    def lateral_angle_limits(self):
+        """Lateral angle ``atan(x / z)`` [rad] of the first and last column of a polar grid,
+        positive toward +x. Also used for scan conversion.
+
+        Defaults to the range of the transmits' polar angles projected onto the x-z plane,
+        ``atan2(sin(theta) cos(phi), cos(theta))``, plus a 15 % margin on each side.
+        """
+        value = self._params.get("lateral_angle_limits")
+        angles = self._transmit_lateral_angles()
+        if value is None and angles is not None:
+            value = _range_with_margin(angles)
         return value
 
     @cache_with_dependencies("selected_transmits", "n_tx")
     def azimuth_angles(self):
-        """Azimuth angles for each transmit event in radians
-        of shape (n_tx,). These angles are often used in 3D imaging."""
+        """Spherical azimuth angle ``phi`` [rad] of each transmit, around z from +x, of shape
+        (n_tx,). Zero for 2D imaging.
+
+        Not the ultrasound "azimuth" (lateral) direction. See :ref:`angle-conventions`.
+        """
         value = self._params.get("azimuth_angles")
         if value is None:
             log.warning_once(
@@ -988,23 +1073,30 @@ class Parameters(BaseParameters):
 
         return value[self.selected_transmits]
 
-    @cache_with_dependencies("selected_transmits", "n_tx")
-    def azimuth_limits(self):
-        """The limits of the azimuth angles.
+    @cache_with_dependencies(
+        "selected_transmits", "n_tx", optional=("polar_angles", "azimuth_angles")
+    )
+    def elevation_angle_limits(self):
+        """Elevation angle ``atan(y / z)`` [rad] of the first and last sample in elevation.
+        Sets the default :attr:`ylims` and is used for 3D scan conversion.
 
-        Returns ``None`` if azimuth angles were
-        not provided (e.g. standard 2D imaging).
+        Defaults to the range of the transmits' elevation angles
+        ``atan2(sin(theta) sin(phi), cos(theta))`` plus a 15 % margin on each side, or
+        ``None`` without azimuth or polar angles (e.g. 2D imaging).
 
         The presence check uses the raw parameter to avoid triggering the
         :attr:`azimuth_angles` "using zeros" fallback warning for 2D data.
         """
-        value = self._params.get("azimuth_limits")
-        if value is None and self._params.get("azimuth_angles") is not None:
-            azimuth_angles = self.azimuth_angles
-            value = azimuth_angles.min(), azimuth_angles.max()
-            diff = value[1] - value[0]
-            # add 15% margin to the limits
-            value = (value[0] - 0.15 * diff, value[1] + 0.15 * diff)
+        value = self._params.get("elevation_angle_limits")
+        if (
+            value is None
+            and self._params.get("azimuth_angles") is not None
+            and self.polar_angles is not None
+        ):
+            polar = np.asarray(self.polar_angles, dtype=np.float64)
+            azimuth = np.asarray(self.azimuth_angles, dtype=np.float64)
+            elevation = np.arctan2(np.sin(polar) * np.sin(azimuth), np.cos(polar))
+            value = _range_with_margin(elevation)
         return value
 
     @cache_with_dependencies("selected_transmits", "n_el", "n_tx")
@@ -1228,13 +1320,14 @@ class Parameters(BaseParameters):
         return self.pfield.reshape(self.n_tx, -1).swapaxes(0, 1)
 
     @cache_with_dependencies("zlims", "distance_to_apex")
-    def rho_range(self):
-        """A tuple specifying the range of rho values (min_rho, max_rho). Defined in meters.
-        Used for scan conversion. Rho is measured from the apex of the polar grid, so
-        :attr:`zlims` (depths below the transducer) are shifted by
-        :attr:`distance_to_apex`, matching the ``rlims`` of
-        :func:`~zea.beamform.pixelgrid.polar_pixel_grid`."""
-        value = self._params.get("rho_range")
+    def rlims(self):
+        """Radius ``(r_min, r_max)`` [m] of the first and last row of a polar grid.
+
+        The radius is measured from the apex of the polar grid, so :attr:`zlims` (depths below
+        the transducer) are shifted by :attr:`distance_to_apex`, matching the rows of
+        :func:`~zea.beamform.pixelgrid.polar_pixel_grid`. Used for scan conversion,
+        together with :attr:`lateral_angle_limits` for the columns."""
+        value = self._params.get("rlims")
         if value is None:
             return (
                 self.zlims[0] + self.distance_to_apex,
@@ -1242,18 +1335,9 @@ class Parameters(BaseParameters):
             )
         return value
 
-    @cache_with_dependencies("polar_limits")
-    def theta_range(self):
-        """A tuple specifying the range of theta values (min_theta, max_theta).
-        Defined in radians. Used for scan conversion."""
-        value = self._params.get("theta_range")
-        if value is None and self.polar_limits is not None:
-            return self.polar_limits
-        return value
-
     @cache_with_dependencies(
-        "rho_range",
-        "theta_range",
+        "rlims",
+        "lateral_angle_limits",
         "resolution",
         "grid_size_z",
         "grid_size_x",
@@ -1262,12 +1346,12 @@ class Parameters(BaseParameters):
         """The coordinates for scan conversion.
 
         These index the polar image, so they live in the apex frame and need no
-        ``distance_to_apex`` correction; :attr:`rho_range` already carries it.
+        ``distance_to_apex`` correction; :attr:`rlims` already carries it.
         """
         coords, _ = compute_scan_convert_2d_coordinates(
             (self.grid_size_z, self.grid_size_x),
-            self.rho_range,
-            self.theta_range,
+            self.rlims,
+            self.lateral_angle_limits,
             self.resolution,
         )
         return coords
@@ -1374,6 +1458,7 @@ class Parameters(BaseParameters):
         }
 
     def __setattr__(self, name: str, value):
+        name = self._renamed(name)
         if name == "selected_transmits":
             # If setting selected_transmits, call set_transmits to handle logic
             self.set_transmits(value)

@@ -483,9 +483,9 @@ class _SAToVirtualFocus:
     output_path: tyro.conf.Positional[Path]
     """Output HDF5 file or folder."""
     polar_angle_deg: float = 0.0
-    """Polar angle for the virtual focus."""
+    """Polar angle theta for the virtual focus, from +z (signed, positive toward +x)."""
     azimuth_angle_deg: float = 0.0
-    """Azimuth angle for the virtual focus."""
+    """Azimuth angle phi for the virtual focus: the spherical azimuth around z, from +x."""
     focus_distance: float = float("inf")
     """Focus distance for the virtual focus."""
     transmit_origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -784,6 +784,11 @@ class _Cetus:
     """Download the CETUS dataset from the server, will be saved to the --src path."""
     no_hyperthreading: bool = False
     """Disable hyperthreading for multiprocessing."""
+    polar_shape: tuple[int, int, int] = (256, 128, 128)
+    """Shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes stored as
+    image_polar."""
+    no_polar: bool = False
+    """Store only the Cartesian volumes, without the polar volumes (image_polar)."""
     upload: bool = False
     """Upload the converted dataset to HuggingFace Hub (zeahub/cetus-miccai-2014)."""
     revision: str | None = None
@@ -794,6 +799,31 @@ class _Cetus:
         from zea.data.convert.cetus import convert_cetus
 
         convert_cetus(self)
+
+
+@dataclass
+class _Mitea:
+    """Convert MITEA dataset (3-D echocardiography with CMR-derived LV labels)."""
+
+    src: tyro.conf.Positional[Path]
+    """The extracted 'mitea' folder, with images/, labels/ and demographics.csv. MITEA must be
+    requested from the Cardiac Atlas Project; it is not downloaded automatically."""
+    dst: tyro.conf.Positional[Path]
+    """Destination folder path."""
+    subjects: list[str] | None = None
+    """Only convert these subjects, e.g. MITEA_001 MITEA_050. Defaults to all 134."""
+    no_hyperthreading: bool = False
+    """Disable hyperthreading for multiprocessing."""
+    polar_shape: tuple[int, int, int] = (160, 128, 128)
+    """Shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes stored as
+    image_polar."""
+    no_polar: bool = False
+    """Store only the Cartesian volumes, without the polar volumes (image_polar)."""
+
+    def run(self):
+        from zea.data.convert.mitea import convert_mitea
+
+        convert_mitea(self)
 
 
 @dataclass
@@ -932,6 +962,7 @@ ConvertDataset = Union[
     Annotated[_EchonetLVH, tyro.conf.subcommand("echonetlvh")],
     Annotated[_Camus, tyro.conf.subcommand("camus")],
     Annotated[_Cetus, tyro.conf.subcommand("cetus")],
+    Annotated[_Mitea, tyro.conf.subcommand("mitea")],
     Annotated[_Picmus, tyro.conf.subcommand("picmus")],
     Annotated[_Verasonics, tyro.conf.subcommand("verasonics")],
     Annotated[_EchoXFlow, tyro.conf.subcommand("echoxflow")],
