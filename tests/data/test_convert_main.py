@@ -308,8 +308,20 @@ def test_main_init_device_if_needed_calls_init_device_for_other_datasets(monkeyp
     assert mock_convert.call_count == 1
 
 
+def _preserve_device_env(monkeypatch):
+    """Ensure monkeypatch restores CUDA_VISIBLE_DEVICES and KERAS_BACKEND after the test."""
+    import os
+
+    for var in ("CUDA_VISIBLE_DEVICES", "KERAS_BACKEND"):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.delenv(var, raising=False)
+
+
 def test_main_init_device_if_needed_skips_init_device_for_echoxflow(monkeypatch):
     """main(init_device_if_needed=True) skips init_device for EchoXFlow."""
+    _preserve_device_env(monkeypatch)
     monkeypatch.setattr("sys.argv", ["zea-convert", "echoxflow", "src", "dst"])
 
     with (
@@ -328,6 +340,8 @@ def test_echoxflow_run_skips_backend_override_when_keras_loaded_or_no_jax(monkey
     """_EchoXFlow.run() leaves KERAS_BACKEND untouched when keras is imported or jax missing."""
     import os
     import sys
+
+    _preserve_device_env(monkeypatch)
 
     # Case 1: jax spec not found -> KERAS_BACKEND left untouched
     monkeypatch.delitem(sys.modules, "keras", raising=False)

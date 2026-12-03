@@ -13,17 +13,19 @@ This converter reads ``croissant.json`` and the Zarr v2 stores directly using
 ``numcodecs`` (no external ``echoxflow`` package required) and writes one zea
 HDF5 file per self-contained recording at
 ``<dst>/data/<exam_id>/<recording_id>.hdf5``. Linked-only recordings (2-D LV/LA
-strain analyses and linked 3-D mesh/ECG records) are merged onto their target
+strain analyses and linked 3-D mesh records) are merged onto their target
 B-mode recording's HDF5 file.
 
 Layout per HDF5 file:
 
 * **Spatial streams (native beamspace under ``image_polar``)**:
   Single-stream recordings (2-D or 3-D B-mode, optionally with 1-D signals) use
-  the single-track layout (``data/image_polar``). Multi-stream recordings
-  (B-mode + Color/Tissue Doppler, biplane/triplane, or dual-sector) use labeled
-  tracks (e.g. ``bmode``, ``color_doppler``, ``tissue_doppler``, ``bmode_0``,
-  ``bmode_1``, ``bmode_2``).
+  the single-track layout stored at HDF5 path ``tracks/track_0/data/image_polar``
+  (accessed in ``zea.File`` via the shorthand ``f.data.image_polar``).
+  Multi-stream recordings (B-mode + Color/Tissue Doppler, biplane/triplane, or
+  dual-sector) use labeled tracks under ``tracks/track_<i>/data/...`` (e.g.
+  ``bmode``, ``color_doppler``, ``tissue_doppler``, ``bmode_0``, ``bmode_1``,
+  ``bmode_2``).
 * **3-D B-mode**: Losslessly transposed and azimuth-flipped from raw
   ``(n_frames, n_el, n_az, n_r)`` to ``(n_frames, n_r, n_lateral, n_elevation)``
   with ``[x, y, z]`` spherical sector coordinates in metres.
@@ -91,6 +93,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+import h5py
 import numcodecs
 import numpy as np
 
@@ -191,6 +194,7 @@ def read_zarr_array(array_dir: Path) -> np.ndarray:
     chunks = tuple(int(c) for c in meta["chunks"])
     dtype = np.dtype(meta["dtype"])
     order = meta.get("order", "C")
+    sep = meta.get("dimension_separator") or "."
     fill_value = meta.get("fill_value")
 
     if fill_value is None:
@@ -215,14 +219,14 @@ def read_zarr_array(array_dir: Path) -> np.ndarray:
 
     grid = [math.ceil(s / c) for s, c in zip(shape, chunks)]
     for idx in np.ndindex(*grid):
-        chunk_file = array_dir / ".".join(map(str, idx))
+        chunk_file = array_dir / sep.join(map(str, idx))
         if not chunk_file.exists():
             continue
         raw = chunk_file.read_bytes()
-        for flt in reversed(filters):
-            raw = flt.decode(raw)
         if compressor is not None:
             raw = compressor.decode(raw)
+        for flt in reversed(filters):
+            raw = flt.decode(raw)
         chunk_arr = np.frombuffer(raw, dtype=dtype).reshape(chunks, order=order)
         dst_slice = tuple(slice(i * c, min((i + 1) * c, s)) for i, c, s in zip(idx, chunks, shape))
         src_slice = tuple(slice(0, sl.stop - sl.start) for sl in dst_slice)
@@ -232,12 +236,12 @@ def read_zarr_array(array_dir: Path) -> np.ndarray:
 
 
 def _decode_zarr_chunk(raw: bytes, meta: dict[str, Any]) -> bytes:
-    """Apply Zarr v2 filters and compressor in decode order."""
+    """Apply Zarr v2 compressor and filters in spec decode order."""
+    if meta.get("compressor"):
+        raw = numcodecs.get_codec(meta["compressor"]).decode(raw)
     filters = [numcodecs.get_codec(f) for f in (meta.get("filters") or [])]
     for flt in reversed(filters):
         raw = flt.decode(raw)
-    if meta.get("compressor"):
-        raw = numcodecs.get_codec(meta["compressor"]).decode(raw)
     return raw
 
 
@@ -291,6 +295,18 @@ def load_croissant_catalog(croissant_path: Path) -> dict[str, Any]:
     }
 
 
+def _parse_splits_csv(csv_path: Path) -> dict[str, int]:
+    """Parse ``splits.csv`` into ``{exam_id: five_fold_split}``."""
+    splits: dict[str, int] = {}
+    with open(csv_path, newline="") as f:
+        for row in csv.DictReader(f):
+            exam_id = row.get("exam_id")
+            fold = row.get("five_fold_split")
+            if exam_id and fold is not None and fold != "":
+                splits[exam_id] = int(fold)
+    return splits
+
+
 def load_splits(src_root: Path, croissant_path: Path) -> tuple[dict[str, int], Path | None]:
     """Locate and parse ``splits.csv`` into ``{exam_id: five_fold_split}``.
 
@@ -310,14 +326,7 @@ def load_splits(src_root: Path, croissant_path: Path) -> tuple[dict[str, int], P
     ]
     for candidate in candidates:
         if candidate.exists():
-            splits: dict[str, int] = {}
-            with open(candidate, newline="") as f:
-                for row in csv.DictReader(f):
-                    exam_id = row.get("exam_id")
-                    fold = row.get("five_fold_split")
-                    if exam_id and fold is not None and fold != "":
-                        splits[exam_id] = int(fold)
-            return splits, candidate
+            return _parse_splits_csv(candidate), candidate
     return {}, None
 
 
@@ -1190,8 +1199,16 @@ def convert_recording(
             tdi_vel = (
                 (raw_tdi.astype(np.float32) / np.float32(255.0)) * np.float32(2.0) - np.float32(1.0)
             ) * np.float32(scale)
+            tdi_map_key = "tissue_doppler"
+            tdi_unit = "m/s"
         else:
-            tdi_vel = raw_tdi.astype(np.float32)
+            log.warning(
+                f"No Tissue Doppler velocity scale for {rec_id}; "
+                "storing raw uint8 codes under tissue_doppler_code."
+            )
+            tdi_vel = raw_tdi
+            tdi_map_key = "tissue_doppler_code"
+            tdi_unit = "-"
 
         tdi_ts_path = (tdi_entry.get("timestamps") or {}).get("zarr_path")
         tdi_ts = (
@@ -1199,12 +1216,12 @@ def convert_recording(
         )
         tdi_geom = tdi_entry.get("geometry")
         tdi_coords = sector_coordinates_2d(tdi_geom, tdi_vel.shape[1], tdi_vel.shape[2])
-        tdi_map: dict[str, Any] = {"values": tdi_vel, "unit": "m/s"}
+        tdi_map: dict[str, Any] = {"values": tdi_vel, "unit": tdi_unit}
         if tdi_coords is not None:
             tdi_map["coordinates"] = tdi_coords
         tdi_map.update(_relative_map_timing(tdi_ts, t_origin))
 
-        tracks.append({"label": "tissue_doppler", "data": {"tissue_doppler": tdi_map}})
+        tracks.append({"label": "tissue_doppler", "data": {tdi_map_key: tdi_map}})
         polar_geom_entries.append(("tissue_doppler", tdi_geom, False))
 
         if scale is not None:
@@ -1254,11 +1271,16 @@ def convert_recording(
         and (store_dir / ecg_sig_path).exists()
         and (store_dir / ecg_ts_path).exists()
     ):
-        ecg_samples = read_zarr_array(store_dir / ecg_sig_path).astype(np.float32).reshape(-1)
-        ecg_ts = read_zarr_array(store_dir / ecg_ts_path).astype(np.float64)
-        ecg_dict = _build_signal_dict(ecg_samples, ecg_ts, t_origin, relative_shift=vol_rel_shift)
-        if ecg_dict is not None:
-            metadata["ecg"] = ecg_dict
+        try:
+            ecg_samples = read_zarr_array(store_dir / ecg_sig_path).astype(np.float32).reshape(-1)
+            ecg_ts = read_zarr_array(store_dir / ecg_ts_path).astype(np.float64)
+            ecg_dict = _build_signal_dict(
+                ecg_samples, ecg_ts, t_origin, relative_shift=vol_rel_shift
+            )
+            if ecg_dict is not None:
+                metadata["ecg"] = ecg_dict
+        except Exception as exc:
+            log.warning(f"Skipping unreadable optional ECG for {rec_id}: {exc}")
 
     # 1-D signals from manifest["tracks"] (PW Doppler, CW Doppler, M-mode)
     has_1d = False
@@ -1526,80 +1548,110 @@ def _convert_task(task: tuple) -> None:
     )
 
 
-def _catalog_row_from_record(
+def _safe_output_path(data_dir: Path, exam_id: str, recording_id: str) -> Path:
+    """Validate catalog IDs and return a target HDF5 path confined inside *data_dir*."""
+    for field_name, value in (("exam_id", exam_id), ("recording_id", recording_id)):
+        if not value or value in (".", "..") or "/" in value or "\\" in value:
+            raise ValueError(f"Unsafe {field_name} in catalog: {value!r}")
+    out_path = data_dir / exam_id / f"{recording_id}.hdf5"
+    if not out_path.resolve().is_relative_to(data_dir.resolve()):
+        raise ValueError(f"Resolved output path escapes {data_dir}: {out_path}")
+    return out_path
+
+
+def _is_compatible_output(h5_path: Path) -> bool:
+    """Return True if *h5_path* already uses the current ``image_polar`` layout."""
+    try:
+        with h5py.File(h5_path, "r") as h5:
+            return "tracks/track_0/data/image_polar" in h5
+    except OSError:
+        return False
+
+
+def _catalog_row_from_hdf5(
     rec: dict[str, Any],
+    h5_path: Path,
     splits: dict[str, int],
-    links_by_target: dict[str, list[dict[str, Any]]],
-    recordings_by_id: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    """Build a ``recordings.csv`` summary row from catalog metadata."""
+    """Build a ``recordings.csv`` summary row from the actual HDF5 contents on disk."""
     exam_id = rec["exam_id"]
     rec_id = rec["recording_id"]
-    aps = set(rec.get("array_paths") or [])
     cts = list(rec.get("content_types") or [])
-    links = links_by_target.get(rec_id, [])
-
-    if "data/3d_brightness_mode" in aps:
-        track_labels = ["bmode"]
-    elif "data/2d_brightness_mode_0" in aps:
-        track_labels = [f"bmode_{i}" for i in range(3) if f"data/2d_brightness_mode_{i}" in aps]
-    elif "data/sector_1_b_mode_1" in aps:
-        track_labels = [
-            p.removeprefix("data/")
-            for p in ("data/sector_1_b_mode_1", "data/sector_2_b_mode_2")
-            if p in aps
-        ]
-    else:
-        track_labels = ["bmode"]
-
-    if "data/2d_color_doppler_velocity" in aps or "data/2d_color_doppler_power" in aps:
-        track_labels.append("color_doppler")
-    if "data/tissue_doppler" in aps:
-        track_labels.append("tissue_doppler")
-
     n_frames, fps = _primary_bmode_stats(rec)
-    has_1d = bool(
-        aps
-        & {
-            "data/1d_pulsed_wave_doppler",
-            "data/1d_continuous_wave_doppler",
-            "data/1d_motion_mode",
-            "data/line_cf_gate",
-        }
-    )
-    n_strain = (1 if "data/rv_contour" in aps else 0) + sum(
-        1
-        for link in links
-        if link.get("panel_role_id") != "3d_brightness_mode"
-        and not (
-            link.get("source_recording_id") == rec_id
-            and link.get("panel_role_id") == "rv"
-            and "data/rv_contour" in aps
-        )
-    )
-    has_own_mesh = "data/3d_left_ventricle_mesh/point_values" in aps
-    has_linked_mesh = any(
-        link.get("panel_role_id") == "3d_brightness_mode"
-        and "data/3d_left_ventricle_mesh/point_values"
-        in (recordings_by_id.get(link["source_recording_id"], {}).get("array_paths") or [])
-        for link in links
-    )
+
+    track_labels: list[str] = []
+    is_3d = False
+    has_doppler_map = False
+    has_ecg = False
+    has_1d = False
+    n_lv_meshes = 0
+    n_strain = 0
+    five_fold_split: int | str = splits.get(exam_id, "")
+
+    with h5py.File(h5_path, "r") as h5:
+        if "tracks" in h5:
+            tracks_grp = h5["tracks"]
+            idx = 0
+            while f"track_{idx}" in tracks_grp:
+                tg = tracks_grp[f"track_{idx}"]
+                if "label" in tg:
+                    raw_label = tg["label"][()]
+                    label = (
+                        raw_label.decode("utf-8")
+                        if isinstance(raw_label, (bytes, np.bytes_))
+                        else str(raw_label)
+                    )
+                else:
+                    label = "bmode"
+                track_labels.append(label)
+                if "data" in tg:
+                    d_grp = tg["data"]
+                    if "image_polar" in d_grp and d_grp["image_polar"]["values"].ndim == 4:
+                        is_3d = True
+                    if any(
+                        k in d_grp
+                        for k in ("color_doppler", "tissue_doppler", "tissue_doppler_code")
+                    ):
+                        has_doppler_map = True
+                idx += 1
+
+        if "metadata" in h5:
+            meta_keys = set(h5["metadata"].keys())
+            has_ecg = "ecg" in meta_keys
+            has_1d = bool(
+                meta_keys
+                & {
+                    "pulsed_wave_doppler",
+                    "continuous_wave_doppler",
+                    "motion_mode",
+                    "line_cf_gate",
+                }
+            )
+
+        if "custom" in h5:
+            custom_grp = h5["custom"]
+            if "lv_mesh" in custom_grp:
+                n_lv_meshes = len(custom_grp["lv_mesh"])
+            if "strain" in custom_grp:
+                n_strain = len(custom_grp["strain"])
+            if "five_fold_split" in custom_grp:
+                five_fold_split = int(custom_grp["five_fold_split"][()])
 
     return {
         "exam_id": exam_id,
         "recording_id": rec_id,
         "file_path": f"data/{exam_id}/{rec_id}.hdf5",
-        "five_fold_split": splits.get(exam_id, ""),
+        "five_fold_split": five_fold_split,
         "modes": ";".join(rec.get("modes") or []),
         "content_types": ";".join(cts),
         "track_labels": ";".join(track_labels),
-        "is_3d": "data/3d_brightness_mode" in aps,
+        "is_3d": is_3d,
         "n_primary_frames": n_frames,
         "primary_fps": f"{fps:.3f}" if fps > 0 else "",
-        "has_ecg": "data/ecg" in aps,
-        "has_doppler_map": "data/2d_color_doppler_velocity" in aps or "data/tissue_doppler" in aps,
+        "has_ecg": has_ecg,
+        "has_doppler_map": has_doppler_map,
         "has_1d": has_1d,
-        "n_lv_meshes": int(has_own_mesh or has_linked_mesh),
+        "n_lv_meshes": n_lv_meshes,
         "n_strain_analyses": n_strain,
     }
 
@@ -1643,12 +1695,30 @@ def make_dataset_card(
     num_recordings: int,
     num_exams: int,
     size_gb: float,
+    *,
+    modalities: list[str] | set[str] | None = None,
+    exams: list[str] | set[str] | None = None,
+    limit: int | None = None,
 ) -> str:
-    """Build a HuggingFace dataset card (``README.md``) for the full converted dataset."""
+    """Build a HuggingFace dataset card (``README.md``) for the converted dataset."""
+    filters: list[str] = []
+    if min_fps > 0.0:
+        filters.append(f"frame rate > {min_fps:g} Hz")
+    if min_frames > 0:
+        filters.append(f">= {min_frames} frames")
+    if modalities:
+        filters.append(f"modalities in {{{', '.join(sorted(modalities))}}}")
+    if exams:
+        filters.append(f"{len(set(exams))} exam(s)")
+    if limit is not None:
+        filters.append(f"limit {limit}")
     selection = (
-        "All self-contained recordings (linked-only strain & 3-D mesh records merged onto targets)"
-        if min_frames == 0 and min_fps == 0.0
-        else f"frame rate > {min_fps:g} Hz and >= {min_frames} frames"
+        "; ".join(filters)
+        if filters
+        else (
+            "All self-contained recordings "
+            "(linked-only strain & 3-D mesh records merged onto targets)"
+        )
     )
     return f"""\
 ---
@@ -1858,11 +1928,32 @@ def convert_echoxflow(args):
     max_workers = workers_arg if workers_arg is not None else min(32, os.cpu_count() or 1)
     single_thread_blosc = not no_hyperthreading
 
+    dst_splits = dest_root / "splits.csv"
+    existing_hdf5s = sorted(data_dir.rglob("*.hdf5")) if data_dir.exists() else []
+    selected_keys = {(rec["exam_id"], rec["recording_id"]) for rec in selected}
+    if splits_path is not None and dst_splits.exists():
+        existing_splits = _parse_splits_csv(dst_splits)
+        if existing_splits != splits:
+            has_unupdated_files = not overwrite or any(
+                (p.parent.name, p.stem) not in selected_keys for p in existing_hdf5s
+            )
+            if has_unupdated_files:
+                raise RuntimeError(
+                    f"Destination {dst_splits} differs from source {splits_path}; "
+                    "pass --overwrite on the unfiltered dataset or use a fresh output directory."
+                )
+
     tasks = []
     skipped = 0
     for rec in selected:
-        out_path = data_dir / rec["exam_id"] / f"{rec['recording_id']}.hdf5"
+        out_path = _safe_output_path(data_dir, rec["exam_id"], rec["recording_id"])
         if out_path.exists() and not overwrite:
+            if not _is_compatible_output(out_path):
+                raise RuntimeError(
+                    f"Existing output {out_path} does not match the current image_polar layout "
+                    "(likely from an older converter). Pass --overwrite or use a fresh output "
+                    "directory."
+                )
             skipped += 1
             continue
         scoped_recs, scoped_sha, scoped_links, scoped_splits = _scope_task_context(
@@ -1903,15 +1994,14 @@ def convert_echoxflow(args):
         return
 
     dest_root.mkdir(parents=True, exist_ok=True)
-    if splits_path is not None and not (dest_root / "splits.csv").exists():
-        shutil.copy2(splits_path, dest_root / "splits.csv")
+    if splits_path is not None and (not dst_splits.exists() or overwrite):
+        shutil.copy2(splits_path, dst_splits)
 
     hdf5_files = sorted(data_dir.rglob("*.hdf5"))
-    existing_keys = {(f.parent.name, f.stem) for f in hdf5_files}
     catalog_rows = [
-        _catalog_row_from_record(rec, splits, links_by_target, recordings_by_id)
-        for rec in recordings
-        if (rec["exam_id"], rec["recording_id"]) in existing_keys
+        _catalog_row_from_hdf5(rec, f, splits)
+        for f in hdf5_files
+        if (rec := recordings_by_id.get(f.stem)) is not None and rec["exam_id"] == f.parent.name
     ]
     _write_recordings_catalog(dest_root, catalog_rows)
 
@@ -1922,6 +2012,9 @@ def convert_echoxflow(args):
         num_recordings=len(hdf5_files),
         num_exams=len({f.parent.name for f in hdf5_files}),
         size_gb=sum(f.stat().st_size for f in hdf5_files) / 1e9,
+        modalities=modalities_filter or None,
+        exams=exams_filter or None,
+        limit=limit,
     )
     write_dataset_card(dest_root, card)
     has_license = _copy_license(data_root, dest_root) or (dest_root / "LICENSE").exists()

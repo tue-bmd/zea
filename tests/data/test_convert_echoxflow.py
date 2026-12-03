@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import h5py
 import numcodecs
 import numpy as np
 import pytest
@@ -28,6 +29,7 @@ def _write_zarr_array(
     compressor: dict | None = None,
     filters: list[dict] | None = None,
     order: str = "C",
+    dimension_separator: str = ".",
     fill_value=None,
     skip_chunks: set[str] = frozenset(),
 ) -> None:
@@ -43,6 +45,7 @@ def _write_zarr_array(
         "compressor": compressor,
         "filters": filters,
         "order": order,
+        "dimension_separator": dimension_separator,
         "fill_value": fill_value,
     }
     (array_dir / ".zarray").write_text(json.dumps(meta))
@@ -51,11 +54,12 @@ def _write_zarr_array(
     flt_codecs = [numcodecs.get_codec(f) for f in (filters or [])]
 
     def _encode(buf: bytes) -> bytes:
+        # Zarr v2 encodes filters first, then compressor.
         out = buf
-        if comp_codec is not None:
-            out = comp_codec.encode(out)
         for flt in flt_codecs:
             out = flt.encode(out)
+        if comp_codec is not None:
+            out = comp_codec.encode(out)
         return out
 
     if arr.ndim == 0:
@@ -68,7 +72,7 @@ def _write_zarr_array(
 
     grid = [int(np.ceil(s / c)) for s, c in zip(arr.shape, chunks)]
     for idx in np.ndindex(*grid):
-        name = ".".join(map(str, idx))
+        name = dimension_separator.join(map(str, idx))
         if name in skip_chunks:
             continue
         sl = tuple(slice(i * c, min((i + 1) * c, s)) for i, c, s in zip(idx, chunks, arr.shape))
@@ -77,7 +81,9 @@ def _write_zarr_array(
             padded = np.zeros(chunks, dtype=arr.dtype)
             padded[tuple(slice(0, x) for x in sub.shape)] = sub
             sub = padded
-        (array_dir / name).write_bytes(_encode(sub.tobytes(order=order)))
+        chunk_path = array_dir / name
+        chunk_path.parent.mkdir(parents=True, exist_ok=True)
+        chunk_path.write_bytes(_encode(sub.tobytes(order=order)))
 
 
 def _write_store(
@@ -184,6 +190,19 @@ def test_zarr_v2_reader_edge_cases(tmp_path):
     expected = multi.copy()
     expected[2:, 3:] = -9
     np.testing.assert_array_equal(out_multi, expected)
+
+    # Nested dimension_separator='/' with Shuffle filter + zlib compressor together
+    nested_arr = np.arange(12, dtype=np.int32).reshape(3, 4)
+    nested_dir = tmp_path / "nested_sep"
+    _write_zarr_array(
+        nested_dir,
+        nested_arr,
+        chunks=(2, 2),
+        compressor={"id": "zlib", "level": 1},
+        filters=[{"id": "shuffle", "elementsize": 4}],
+        dimension_separator="/",
+    )
+    np.testing.assert_array_equal(echoxflow.read_zarr_array(nested_dir), nested_arr)
 
     # String array with fill_value=None and missing chunk defaults to ""
     str_arr = np.array(["aa", "bb"], dtype="<U4")
@@ -740,8 +759,9 @@ def test_convert_recording_tdi_variants_power_only_and_3d_cast(tmp_path):
         np.testing.assert_allclose(f.tracks[2].data.tissue_doppler.values[:], -0.2, rtol=1e-5)
         assert "ecg" not in f["metadata"]
 
-    # Case 2: TDI without any scale key -> unscaled float32 cast
-    zarr_2, _ = _write_store(
+    # Case 2: TDI without scale -> raw uint8 codes under tissue_doppler_code with unit '-'
+    # Plus corrupt optional ECG directory (missing .zarray) should log warning & retain B-mode
+    zarr_2, store_2 = _write_store(
         data_root,
         "examB",
         "rec_v2",
@@ -756,6 +776,9 @@ def test_convert_recording_tdi_variants_power_only_and_3d_cast(tmp_path):
             ]
         },
     )
+    (store_2 / "data" / "ecg").mkdir(parents=True)
+    (store_2 / "timestamps" / "ecg").mkdir(parents=True)
+
     out_2 = tmp_path / "out" / "rec_v2.hdf5"
     echoxflow.convert_recording(
         rec={"exam_id": "examB", "recording_id": "rec_v2", "zarr_path": zarr_2},
@@ -767,10 +790,14 @@ def test_convert_recording_tdi_variants_power_only_and_3d_cast(tmp_path):
         splits={},
     )
     with File(out_2, "r") as f:
-        tdi = f.tracks[1].data.tissue_doppler.values[:]
-        assert tdi.dtype == np.float32
-        np.testing.assert_allclose(tdi, 17.0)
+        f.validate()
+        assert "tissue_doppler" not in f["tracks/track_1/data"]
+        tdi_code = f.tracks[1].data.tissue_doppler_code
+        assert tdi_code.values.dtype == np.uint8
+        assert tdi_code.unit[()] == "-"
+        np.testing.assert_array_equal(tdi_code.values[:], 17)
         assert "tissue_doppler" not in f["custom"]
+        assert "ecg" not in f["metadata"]
 
 
 # ---------------------------------------------------------------------------
@@ -778,19 +805,12 @@ def test_convert_recording_tdi_variants_power_only_and_3d_cast(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_scope_catalog_row_and_dataset_card():
-    """Cover _scope_task_context, _catalog_row_from_record variants, and dataset card."""
+def test_scope_catalog_row_and_dataset_card(tmp_path):
+    """Cover _scope_task_context, _catalog_row_from_hdf5, _safe_output_path, and dataset card."""
     recs_by_id = {
         "r_dual": {
             "exam_id": "ex1",
             "recording_id": "r_dual",
-            "array_paths": [
-                "data/sector_1_b_mode_1",
-                "data/sector_2_b_mode_2",
-                "data/2d_color_doppler_velocity",
-                "data/tissue_doppler",
-                "data/rv_contour",
-            ],
             "modes": ["2d"],
             "content_types": ["2d_brightness_mode"],
             "frame_counts_by_content_type": {"2d_brightness_mode": 4},
@@ -804,7 +824,7 @@ def test_scope_catalog_row_and_dataset_card():
     }
     links = {
         "r_dual": [
-            {"source_recording_id": "r_dual", "panel_role_id": "rv"},  # self-link deduped
+            {"source_recording_id": "r_dual", "panel_role_id": "rv"},
             {"source_recording_id": "not_in_catalog", "panel_role_id": "4ch"},
             {"source_recording_id": "r_mesh", "panel_role_id": "3d_brightness_mode"},
         ]
@@ -821,15 +841,69 @@ def test_scope_catalog_row_and_dataset_card():
     assert "r_dual" in scoped_links
     assert scoped_splits == {}
 
-    row = echoxflow._catalog_row_from_record(recs_by_id["r_dual"], {"ex1": 1}, links, recs_by_id)
-    assert row["track_labels"] == "sector_1_b_mode_1;sector_2_b_mode_2;color_doppler;tissue_doppler"
-    assert row["n_strain_analyses"] == 2  # own rv (deduped) + not_in_catalog link
-    assert row["n_lv_meshes"] == 1
+    # Build a synthetic HDF5 with 2 meshes, 2 strain groups, 3D image_polar, ECG, 1D, and split=1
+    h5_path = tmp_path / "r_dual.hdf5"
+    with h5py.File(h5_path, "w") as h5:
+        t0 = h5.create_group("tracks/track_0")
+        t0["label"] = "bmode"
+        t0.create_group("data/image_polar")["values"] = np.zeros((2, 2, 2, 2), dtype=np.uint8)
+        t1 = h5.create_group("tracks/track_1")
+        t1["label"] = b"color_doppler_power"
+        t1.create_group("data/color_doppler_power")["values"] = np.zeros(
+            (2, 2, 2), dtype=np.float32
+        )
+        h5.create_group("tracks/track_2/data/tissue_doppler_code")["values"] = np.zeros(
+            (2, 2, 2), dtype=np.uint8
+        )
+        meta = h5.create_group("metadata")
+        meta.create_group("ecg")
+        meta.create_group("line_cf_gate")
+        cust = h5.create_group("custom")
+        cust.create_group("lv_mesh/mesh_0")
+        cust.create_group("lv_mesh/mesh_1")
+        cust.create_group("strain/analysis_0")
+        cust.create_group("strain/analysis_1")
+        cust["five_fold_split"] = 1
+
+    row = echoxflow._catalog_row_from_hdf5(recs_by_id["r_dual"], h5_path, {"ex1": 0})
+    assert row["track_labels"] == "bmode;color_doppler_power;bmode"
+    assert row["is_3d"] is True
+    assert row["has_ecg"] is True
+    assert row["has_1d"] is True
+    assert row["has_doppler_map"] is True
+    assert row["n_lv_meshes"] == 2
+    assert row["n_strain_analyses"] == 2
+    assert row["five_fold_split"] == 1
+
+    # Path traversal checks
+    data_dir = tmp_path / "data"
+    assert echoxflow._safe_output_path(data_dir, "ex1", "rec1") == data_dir / "ex1" / "rec1.hdf5"
+    for bad_exam, bad_rec in (
+        ("", "rec1"),
+        ("ex1", ".."),
+        (".", "rec1"),
+        ("../ex1", "rec1"),
+        ("ex1", "sub/rec1"),
+        ("ex1", "sub\\rec1"),
+    ):
+        with pytest.raises(ValueError, match="Unsafe"):
+            echoxflow._safe_output_path(data_dir, bad_exam, bad_rec)
 
     card = echoxflow.make_dataset_card(
-        "zeahub/echoxflow", min_frames=10, min_fps=30.0, num_recordings=5, num_exams=2, size_gb=0.1
+        "zeahub/echoxflow",
+        min_frames=10,
+        min_fps=30.0,
+        num_recordings=5,
+        num_exams=2,
+        size_gb=0.1,
+        modalities={"3d_brightness_mode"},
+        exams={"ex1"},
+        limit=1,
     )
-    assert "frame rate > 30 Hz and >= 10 frames" in card
+    assert "frame rate > 30 Hz" in card
+    assert ">= 10 frames" in card
+    assert "limit 1" in card
+    assert "All self-contained recordings" not in card
 
 
 def test_convert_echoxflow_resume_filters_empty_and_upload(tmp_path, monkeypatch):
@@ -996,6 +1070,80 @@ def test_convert_echoxflow_resume_filters_empty_and_upload(tmp_path, monkeypatch
             )
         )
     assert uploaded == ["v2"]
+
+    # Incompatible existing HDF5 (e.g. legacy 'data/image' without 'image_polar') blocks resume
+    legacy_dst = tmp_path / "legacy_dst"
+    legacy_h5 = legacy_dst / "data" / "ex1" / "rec1.hdf5"
+    legacy_h5.parent.mkdir(parents=True)
+    (legacy_dst / "README.md").write_text("---\nzea_repo_id: zeahub/echoxflow\n---\n")
+    with h5py.File(legacy_h5, "w") as h5:
+        h5.create_group("tracks/track_0/data/image")
+    with pytest.raises(RuntimeError, match="does not match the current image_polar layout"):
+        echoxflow.convert_echoxflow(
+            SimpleNamespace(
+                src=str(data_root),
+                dst=str(legacy_dst),
+                croissant=None,
+                min_frames=0,
+                min_fps=0.0,
+                modalities=None,
+                exams=["ex1"],
+                limit=None,
+                workers=1,
+                no_hyperthreading=True,
+                overwrite=False,
+                upload=False,
+                revision=None,
+                hf_repo_id="zeahub/echoxflow",
+            )
+        )
+
+    # Mismatched splits.csv in dst raises when overwrite=False, and updates on full overwrite
+    with open(data_root / "splits.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["exam_id", "five_fold_split"])
+        w.writerow(["ex1", "3"])
+        w.writerow(["ex2", "4"])
+    with pytest.raises(RuntimeError, match="splits.csv differs"):
+        echoxflow.convert_echoxflow(
+            SimpleNamespace(
+                src=str(data_root),
+                dst=str(dst),
+                croissant=None,
+                min_frames=0,
+                min_fps=0.0,
+                modalities=None,
+                exams=None,
+                limit=None,
+                workers=1,
+                no_hyperthreading=True,
+                overwrite=False,
+                upload=False,
+                revision=None,
+                hf_repo_id="zeahub/echoxflow",
+            )
+        )
+    echoxflow.convert_echoxflow(
+        SimpleNamespace(
+            src=str(data_root),
+            dst=str(dst),
+            croissant=None,
+            min_frames=0,
+            min_fps=0.0,
+            modalities=None,
+            exams=None,
+            limit=None,
+            workers=1,
+            no_hyperthreading=True,
+            overwrite=True,
+            upload=False,
+            revision=None,
+            hf_repo_id="zeahub/echoxflow",
+        )
+    )
+    assert echoxflow._parse_splits_csv(dst / "splits.csv") == {"ex1": 3, "ex2": 4}
+    with h5py.File(dst / "data" / "ex1" / "rec1.hdf5", "r") as h5:
+        assert int(h5["custom/five_fold_split"][()]) == 3
 
 
 def test_run_conversion_tasks_rejects_nonpositive_workers():

@@ -257,6 +257,13 @@ def test_convert_main_dispatches_without_preallocating(monkeypatch):
 
 def test_convert_echoxflow_dispatches_without_a_device(monkeypatch):
     """'convert echoxflow' runs purely on CPU and must not call init_device."""
+    import os
+
+    for var in ("CUDA_VISIBLE_DEVICES", "KERAS_BACKEND"):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr("sys.argv", ["zea", "convert", "echoxflow", "raw/", "out/"])
 
     with (
