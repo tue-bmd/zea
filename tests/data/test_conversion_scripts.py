@@ -3,11 +3,13 @@
 import csv
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import types
 import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -66,6 +68,7 @@ def run_subprocess(cmd, **kwargs):
         "camus",
         "cetus",
         "mitea",
+        "echo3d",
         "picmus",
         "verasonics",
         "us4us",
@@ -154,6 +157,8 @@ def create_test_data_for_dataset(dataset, src):
         extra_args = create_cetus_test_data(src)
     elif dataset == "mitea":
         extra_args = create_mitea_test_data(src)
+    elif dataset == "echo3d":
+        extra_args = create_echo3d_test_data(src)
     elif dataset == "picmus":
         create_picmus_test_data(src)
     elif dataset == "verasonics":
@@ -187,6 +192,8 @@ def verify_converted_test_dataset(dataset, src, dst):
         verify_converted_cetus_test_data(dst)
     elif dataset == "mitea":
         verify_converted_mitea_test_data(dst)
+    elif dataset == "echo3d":
+        verify_converted_echo3d_test_data(dst)
     elif dataset == "picmus":
         verify_converted_picmus_test_data(dst)
     elif dataset == "verasonics":
@@ -526,12 +533,12 @@ def write_cetus_test_volume(path, rng):
 
 
 def read_polar_geometry(f):
-    """``custom/polar_geometry`` of a converted CETUS file: the ranges and apex as float64
-    arrays, and ``sector_type`` as a string."""
+    """``custom/polar_geometry`` of a converted file: numeric elements as float64 arrays, text
+    elements (such as ``sector_type``) as strings."""
     geometry = {}
     for element in f.custom["polar_geometry"]:
-        if element.name == "sector_type":
-            data = element.data
+        data = element.data
+        if isinstance(data, (bytes, str)) or np.asarray(data).dtype.kind in "OSU":
             geometry[element.name] = data.decode() if isinstance(data, bytes) else str(data)
         else:
             geometry[element.name] = np.asarray(element.data, dtype=np.float64)
@@ -615,6 +622,133 @@ def create_mitea_test_data(src):
         "MITEA_001",
         "--polar-shape",
         *map(str, MITEA_TEST_POLAR_SHAPE),
+    ]
+
+
+# Synthetic EchoNet 3D-echo DICOMs: the private-tag layout that
+# zea.data.convert.echo3d reads, with a small polar grid.
+ECHO3D_TEST_SOURCE_SHAPE = (40, 14, 10)  # (n_rho, n_phi, n_theta)
+# [rho (mm), phi (rad), theta (rad)] of the first and last samples
+ECHO3D_TEST_BOUNDS = ((1.0, 80.0), (-0.5, 0.5), (-0.35, 0.35))
+ECHO3D_TEST_POLAR_SHAPE = (24, 12, 10)
+
+
+def write_echo3d_test_volume(
+    path, n_frames=3, ecg=True, r_waves=(1,), compression="ZLib", corrupt_header=False
+):
+    """Write an EchoNet 3D-echo-like DICOM to ``path``, with the private tags that
+    zea.data.convert.echo3d reads.
+
+    The volumes are linear in the (rho, phi, theta, t) indices, so that linear interpolation
+    reproduces them exactly: ``4 * i_rho + 2 * i_phi + i_theta + 10 * t`` (uint8). Volume ``t``
+    is recorded at 5 s + 40 ms * t on the scanner clock; the ECG starts 20 ms before the first
+    volume.
+
+    Args:
+        path: Output path.
+        n_frames: Number of volumes.
+        ecg: Add a 1 kHz ECG block that starts before the first volume.
+        r_waves: ECG sample indices flagged as R-wave triggers.
+        compression: Value of the compression tag (only "ZLib" can be read).
+        corrupt_header: Make the frame header table disagree with the frames.
+    """
+    pydicom = pytest.importorskip("pydicom")
+    from pydicom.dataset import Dataset, FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+
+    t0_us, frame_step_us, ecg_lead_us = 5_000_000, 40_000, 20_000
+
+    def data_block(packets):
+        """Packet count, the packet offsets, then the packets."""
+        offsets = 8 + 4 * len(packets) + np.cumsum([0] + [len(p) for p in packets[:-1]])
+        return struct.pack(f"<II{len(packets)}I", 0, len(packets), *offsets) + b"".join(packets)
+
+    n_rho, n_phi, n_theta = ECHO3D_TEST_SOURCE_SHAPE
+    stride = (n_theta + 1, n_phi + 2, n_rho + 4)  # padded (theta, phi, rho), as in real files
+    i_rho, i_phi, i_theta = np.meshgrid(
+        np.arange(n_rho), np.arange(n_phi), np.arange(n_theta), indexing="ij"
+    )
+    headers, frames = [], []
+    for t in range(n_frames):
+        volume = (4 * i_rho + 2 * i_phi + i_theta + 10 * t).astype(np.uint8)
+        time_us = t0_us + t * frame_step_us
+        header = struct.pack("<I", time_us) + bytes(28)
+        padded = np.zeros(stride, np.uint8)
+        padded[:n_theta, :n_phi, :n_rho] = volume.transpose(2, 1, 0)
+        frames.append(header + zlib.compress(padded.tobytes()))
+        headers.append(header)
+    header_table = b"".join(headers)
+    if corrupt_header:
+        header_table = bytes(32) + header_table[32:]
+
+    def item(**elements):
+        ds = Dataset()
+        for element, (vr, value) in elements.items():
+            ds.add_new((0x200D, int(element[1:], 16)), vr, value)
+        return ds
+
+    volume_block = item(
+        x3CFA=("LO", compression),
+        x3CF3=("OB", data_block(frames)),
+        x3CFB=("OB", header_table),
+    )
+    blocks = [
+        item(x300D=("LO", "UDM_USD_DATATYPE_OTHER")),
+        item(x300D=("LO", "UDM_USD_DATATYPE_3D"), x3CF1=("SQ", Sequence([volume_block]))),
+    ]
+    if ecg:
+        duration_us = (n_frames - 1) * frame_step_us + 2 * ecg_lead_us
+        packets = []
+        for i in range(duration_us // 1000):
+            header = bytearray(32)
+            header[:4] = struct.pack("<I", t0_us - ecg_lead_us + 1000 * i)
+            header[14] = 192 if i in r_waves else 0
+            packets.append(bytes(header) + struct.pack("<h", 100 * i - 3000) * 16 + bytes(64))
+        physio_block = item(x3CF3=("OB", data_block(packets)))
+        blocks.append(
+            item(
+                x300D=("LO", "UDM_USD_DATATYPE_DIN_PHYSIO"),
+                x3CF1=("SQ", Sequence([physio_block])),
+            )
+        )
+
+    ds = Dataset()
+    ds.Manufacturer = "Philips Medical Systems"
+    ds.ManufacturerModelName = "EPIQ CVx"
+    ds.TransducerData = ["X5_1", "56522", ""]
+    ds.HeartRate = "61"
+    ds.add_new((0x200D, 0x3CF5), "SQ", Sequence(blocks))
+    key = 0x5A5A  # the shape tags are XOR-obfuscated with their last entry
+    for tag, (n_r, n_p, n_t) in ((0x3315, (n_rho, n_phi, n_theta)), (0x3316, stride[::-1])):
+        ds.add_new((0x200D, tag), "UL", [n_r ^ key, n_p ^ key, n_t ^ key, key])
+    flat_bounds = np.array(ECHO3D_TEST_BOUNDS, dtype=np.float64).ravel()
+    for tag, value in zip((0x3102, 0x3103, 0x3104, 0x3105, 0x3203, 0x3204), flat_bounds):
+        ds.add_new((0x200D, tag), "FD", float(value))
+
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.file_meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.3.1"
+    ds.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    pydicom.dcmwrite(path, ds, enforce_file_format=True)
+
+
+def create_echo3d_test_data(src):
+    """EchoNet 3D-echo-like test data as in dataset.zip: a dataset/ folder with recordings of
+    persons A and B, plus a macOS resource fork in __MACOSX that must be skipped."""
+    write_echo3d_test_volume(src / "dataset" / "A_0.dcm")
+    write_echo3d_test_volume(src / "dataset" / "A_1.dcm", n_frames=2, ecg=False)
+    write_echo3d_test_volume(src / "dataset" / "B_0.dcm")
+    (src / "__MACOSX" / "dataset").mkdir(parents=True)
+    (src / "__MACOSX" / "dataset" / "._A_0.dcm").write_bytes(b"not a dicom")
+    # Only convert person A, to cover --persons
+    return [
+        "--no-hyperthreading",
+        "--persons",
+        "A",
+        "--polar-shape",
+        *map(str, ECHO3D_TEST_POLAR_SHAPE),
     ]
 
 
@@ -1025,6 +1159,70 @@ def verify_converted_mitea_test_data(dst):
 
         assert f.metadata.subject.id == "MITEA_001"
         assert "healthy" in f.metadata.text_report
+
+
+def echo3d_expected_db(coordinates, frame, scanner_orientation=True):
+    """dB values that the converter must store at ``coordinates`` for the volumes of
+    :func:`write_echo3d_test_volume`, and where the samples lie inside the sector, derived here
+    from the scanner's geometry rather than from the converter."""
+    x, y, z = np.moveaxis(coordinates.astype(np.float64), -1, 0)
+    if scanner_orientation:
+        x, y = -x, -y
+    rho = np.sqrt(x**2 + y**2 + z**2)
+    phi = np.arctan2(x, z)
+    # At the apex (rho = 0) the angles are undefined: the converter uses the central beam.
+    theta = np.arcsin(np.divide(y, rho, out=np.zeros_like(rho), where=rho > 0))
+    indices = []
+    valid = np.ones(rho.shape, bool)
+    for q, (lo, hi), n in zip(
+        (rho * 1e3, phi, theta), ECHO3D_TEST_BOUNDS, ECHO3D_TEST_SOURCE_SHAPE
+    ):
+        i = (q - lo) / (hi - lo) * (n - 1)
+        valid &= (i >= -0.5) & (i <= n - 0.5)
+        indices.append(np.clip(i, 0, n - 1))
+    value = 4 * indices[0] + 2 * indices[1] + indices[2] + 10 * frame
+    return np.where(valid, value * 60 / 255 - 60, -60.0), valid
+
+
+def verify_converted_echo3d_test_data(dst):
+    """Verify the EchoNet 3D-echo conversion: one folder per selected person, values that
+    follow the scanner's geometry, volume times, ECG and the dataset card."""
+    files = sorted(f.relative_to(dst).as_posix() for f in dst.rglob("*.hdf5"))
+    assert files == ["A/A_0.hdf5", "A/A_1.hdf5"]
+    assert "zea_repo_id: local/echo3d" in (dst / "README.md").read_text()
+
+    with File(dst / "A" / "A_0.hdf5", "r") as f:
+        f.validate()
+        values = f.data.image_polar.values[:]
+        assert values.shape == (3, *ECHO3D_TEST_POLAR_SHAPE)
+        coordinates = f.data.image_polar.coordinates[:]
+        for t in range(3):
+            expected, valid = echo3d_expected_db(coordinates, t)
+            np.testing.assert_allclose(values[t], expected, atol=1e-3)
+        np.testing.assert_array_equal(f["custom/polar_geometry/valid_mask"][:], valid)
+        assert 0.5 < valid.mean() < 1
+
+        # Volumes 40 ms apart; the ECG starts 20 ms before the first (write_echo3d_test_volume).
+        np.testing.assert_allclose(f.data.image_polar.timestamps[:], [0.0, 0.04, 0.08], atol=1e-6)
+        assert f.metadata.ecg.sampling_frequency[()] == 1000
+        np.testing.assert_allclose(f.metadata.ecg.start_time_offset[()], -0.02, atol=1e-6)
+        assert f.metadata.ecg.samples[:2].tolist() == [-3000, -2900]
+        np.testing.assert_allclose(f["custom/physio/ecg_r_wave_times"][:], [-0.019], atol=1e-6)
+
+        geometry = read_polar_geometry(f)
+        np.testing.assert_allclose(geometry["rlims"], [1e-3, 80e-3], rtol=1e-6)
+        np.testing.assert_allclose(geometry["lateral_angle_limits"], [-0.5, 0.5], atol=1e-6)
+        elevation = np.arctan(np.tan(0.35) / np.cos(0.5))  # widest at the lateral edges
+        np.testing.assert_allclose(
+            geometry["elevation_angle_limits"], [-elevation, elevation], atol=1e-5
+        )
+        assert f.metadata.subject.id == "A"
+        assert str(f.probe.name) == "X5_1"
+
+    with File(dst / "A" / "A_1.hdf5", "r") as f:
+        assert f.data.image_polar.values.shape[0] == 2
+        assert "metadata/ecg" not in f
+        assert "custom/physio" not in f
 
 
 def verify_converted_picmus_test_data(dst):
@@ -2135,6 +2333,94 @@ def test_mitea_output_folder_ownership_and_overwrite(tmp_path):
     with pytest.raises(ValueError):
         process_mitea(src / "images" / "MITEA_001_scan1_ED.nii.gz", output, overwrite=True)
     assert output.read_bytes() == before
+
+
+def test_echo3d_native_orientation_and_common_grid(tmp_path):
+    """--native-orientation keeps the DICOM's axes, and the common grid crops the sector."""
+    from zea.data.convert.echo3d import process_echo3d
+
+    source = tmp_path / "A_0.dcm"
+    write_echo3d_test_volume(source)
+    native = tmp_path / "native.hdf5"
+    process_echo3d(source, native, (20, 10, 8), scanner_orientation=False)
+    with File(native, "r") as f:
+        expected, _ = echo3d_expected_db(
+            f.data.image_polar.coordinates[:], 0, scanner_orientation=False
+        )
+        np.testing.assert_allclose(f.data.image_polar.values[0], expected, atol=1e-3)
+        assert f["custom/polar_geometry/orientation"][()].decode() == "native"
+
+    common = tmp_path / "common.hdf5"
+    grid = {"depth_mm": 60.0, "lateral_deg": 20.0, "elevation_deg": 40.0}
+    process_echo3d(source, common, (20, 10, 8), grid="common", common_grid=grid)
+    with File(common, "r") as f:
+        geometry = read_polar_geometry(f)
+        np.testing.assert_allclose(geometry["rlims"], [0.0, 0.06], atol=1e-7)
+        np.testing.assert_allclose(geometry["lateral_angle_limits"], np.radians([-20, 20]))
+        expected, valid = echo3d_expected_db(f.data.image_polar.coordinates[:], 0)
+        np.testing.assert_allclose(f.data.image_polar.values[0], expected, atol=1e-3)
+        # 40 deg of elevation exceeds the sector, so the grid's elevation edges are empty.
+        assert not valid[1:, :, 0].any() and valid[1:, :, 4].all()
+
+    with pytest.raises(ValueError, match="grid must be"):
+        process_echo3d(source, tmp_path / "x.hdf5", (20, 10, 8), grid="cartesian")
+
+
+def test_echo3d_conversion_reports_failed_files(tmp_path, attach_caplog):
+    """Unreadable files fail by name after the others are written, and the folder is still
+    marked as EchoNet 3D-echo, so a rerun into it is allowed. A missing source or a bad polar
+    shape fails before any work."""
+    from zea.data.convert.echo3d import convert_echo3d
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_echo3d_test_volume(src / "A_0.dcm")
+    write_echo3d_test_volume(src / "B_0.dcm", corrupt_header=True)
+    write_echo3d_test_volume(src / "C_0.dcm", compression="JPEG")
+    (src / "notes.dcm").write_bytes(b"not an EchoNet 3D-echo file name")
+
+    args = types.SimpleNamespace(src=src, dst=dst, polar_shape=(12, 8, 6), no_hyperthreading=True)
+    with pytest.raises(RuntimeError, match=r"2 of 3 EchoNet 3D-echo files failed.*B_0.*C_0"):
+        convert_echo3d(args)
+    assert (dst / "A" / "A_0.hdf5").exists()
+    assert "zea_repo_id: local/echo3d" in (dst / "README.md").read_text()
+    messages = " ".join(r.getMessage() for r in attach_caplog.records)
+    assert "frame header mismatch" in messages and "only ZLib" in messages
+
+    with pytest.raises(FileNotFoundError, match="--download"):
+        convert_echo3d(types.SimpleNamespace(src=tmp_path / "empty", dst=tmp_path / "out"))
+    with pytest.raises(ValueError, match="polar_shape"):
+        convert_echo3d(types.SimpleNamespace(src=src, dst=tmp_path / "out", polar_shape=(1, 8, 6)))
+
+
+def test_echo3d_rejects_incompatible_existing_output(tmp_path, attach_caplog):
+    """A rerun with the same settings skips the existing file; an existing output written with
+    other settings is rejected instead of silently skipped."""
+    from zea.data.convert.echo3d import convert_echo3d
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_echo3d_test_volume(src / "A_0.dcm")
+    args = types.SimpleNamespace(src=src, dst=dst, polar_shape=(12, 8, 6), no_hyperthreading=True)
+    convert_echo3d(args)
+    convert_echo3d(args)
+    for changed in ({"polar_shape": (16, 8, 6)}, {"native_orientation": True}):
+        with pytest.raises(RuntimeError, match="1 of 1"):
+            convert_echo3d(types.SimpleNamespace(**{**vars(args), **changed}))
+    assert "is incompatible" in " ".join(r.getMessage() for r in attach_caplog.records)
+
+
+def test_echo3d_find_dicoms(tmp_path):
+    """DICOMs are sorted by person and index (A_2 before A_10), and two files with the same
+    name in different folders are an error."""
+    from zea.data.convert.echo3d import find_dicoms
+
+    for rel in ("dataset/A_10.dcm", "dataset/A_2.dcm", "dataset/B_0.dcm"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b"")
+    assert [p.name for p in find_dicoms(tmp_path)] == ["A_2.dcm", "A_10.dcm", "B_0.dcm"]
+    (tmp_path / "copy").mkdir()
+    (tmp_path / "copy" / "B_0.dcm").write_bytes(b"")
+    with pytest.raises(ValueError, match="B_0.dcm is in both"):
+        find_dicoms(tmp_path)
 
 
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
