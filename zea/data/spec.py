@@ -3319,11 +3319,13 @@ class FileSpec(Spec):
 
 
 def _write_deferred(deferred: list) -> None:
-    """Fill the datasets :meth:`Spec.create_dataset` created empty, in the order created.
+    """Fill the datasets :meth:`Spec.create_dataset` created empty, smallest first.
 
-    A lazy value is copied slab by slab, so the peak memory stays one slab.
+    Small arrays such as the scan parameters then lie, with their chunk indexes, right after the
+    headers, and the large arrays follow. A lazy value is copied slab by slab, so the peak memory
+    stays one slab.
     """
-    for dataset, value, chunks in deferred:
+    for dataset, value, chunks in sorted(deferred, key=lambda item: item[0].nbytes):
         if is_lazy_array(value):
             for selection, slab in iter_slabs(value, chunks=chunks):
                 dataset[selection] = slab

@@ -710,12 +710,29 @@ def test_metadata_is_written_before_the_data(tmp_hdf5_path, tmp_path, lazy):
         assert file["tracks/track_0/data/raw_data"].id.get_num_chunks() >= 1000
 
     # Open and walk every header and attribute, as a reader does, without touching the
-    # chunk index (that lives with the data, by design).
+    # chunk index of the large array (that lives with its data, by design). A plain walk over
+    # the group keys: h5py's visit and visititems also read every chunk index.
+    def walk(group):
+        dict(group.attrs)
+        for name in group:
+            obj = group[name]
+            if isinstance(obj, h5py.Group):
+                walk(obj)
+            else:
+                obj.shape, dict(obj.attrs)
+
     extent = _ReadExtent(tmp_hdf5_path)
     with h5py.File(extent, "r") as file:
-        file.visititems(lambda name, obj: (getattr(obj, "shape", None), dict(obj.attrs)))
+        walk(file)
+        headers_end = extent.max_end
+        # The small arrays are written first, so the scan parameters sit near the start too.
+        scan = file["tracks/track_0/scan"]
+        for name in scan:
+            scan[name][()]
     extent.close()
+    page = PAGED_LAYOUT["fs_page_size"]
     assert os.path.getsize(tmp_hdf5_path) > 10 * 2**20  # the data is far larger
-    assert extent.max_end <= 2 * PAGED_LAYOUT["fs_page_size"]
+    assert headers_end <= 2 * page
+    assert extent.max_end <= 4 * page
     with File(tmp_hdf5_path) as file:  # and the data is all there
         assert np.array_equal(file["data/raw_data"][:], values)
