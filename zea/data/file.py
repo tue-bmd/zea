@@ -1028,6 +1028,7 @@ class File(h5py.File):
                 zea files store each frame as many small chunks, so a larger block
                 coalesces more chunk reads into a single HTTP request — faster for
                 whole-frame reads, at the cost of more over-fetch for sparse reads.
+                Defaults to ``ZEA_HF_BLOCK_SIZE``, or 128 KiB.
                 Only used when ``name`` starts with ``hf://`` and ``stream=True``.
             cache_type (str, optional): ``"none"`` to read exactly the requested bytes when
                 streaming, instead of whole blocks that are kept for later reads (any other

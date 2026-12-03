@@ -1398,6 +1398,18 @@ def test_cache_ttl_falls_back_on_an_unparseable_value(monkeypatch):
     assert ipu._hf_cache_ttl() == 0
 
 
+def test_stream_block_size_from_the_environment(monkeypatch):
+    monkeypatch.delenv("ZEA_HF_BLOCK_SIZE", raising=False)
+    assert ipu._hf_stream_block_size() == ipu._DEFAULT_HF_STREAM_BLOCK_SIZE
+
+    monkeypatch.setenv("ZEA_HF_BLOCK_SIZE", str(1 << 20))
+    assert ipu._hf_stream_block_size() == 1 << 20
+
+    for bad in ("1MiB", "0", "-1"):
+        monkeypatch.setenv("ZEA_HF_BLOCK_SIZE", bad)
+        assert ipu._hf_stream_block_size() == ipu._DEFAULT_HF_STREAM_BLOCK_SIZE
+
+
 def test_stream_opens_share_one_resolution(monkeypatch, no_byte_reads):
     """Opening a streamed file twice asks the Hub once, and never downloads it."""
     from zea.data import hf_remote

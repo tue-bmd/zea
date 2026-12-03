@@ -449,15 +449,36 @@ def _hf_resolve_path(hf_path: str, cache_dir=None, repo_type="dataset", **kwargs
         return _get_snapshot_dir_from_downloaded_file(downloaded_files[0])
 
 
-# Block size of the file object h5py reads a streamed file through. It serves h5py's metadata
-# reads, array chunks smaller than a block (chunk_reader.HTTPFetcher.fetch_small), and reads that
-# bypass chunk_reader (``file[key][...]``); chunk_reader fetches larger chunks itself, so the
-# block size does not affect their speed. Opening a zea file reads ~15 KB of metadata from its
-# first 64 KiB pages (measured on camus, echoxflow, picmus, DehazingEcho2025 and
+# Default block size of the file object h5py reads a streamed file through. It serves h5py's
+# metadata reads, array chunks smaller than a block (chunk_reader.HTTPFetcher.fetch_small), and
+# reads that bypass chunk_reader (``file[key][...]``); chunk_reader fetches larger chunks itself,
+# so the block size does not affect their speed. Opening a zea file reads ~15 KB of metadata from
+# its first 64 KiB pages (measured on camus, echoxflow, picmus, DehazingEcho2025 and
 # zea-carotid-2023), so two pages cover it in one request, and a larger block mostly downloads
 # bytes an open never reads. Keep it aligned with chunk_cache.CachedFile's block size.
-# Overridable via File(block_size=...).
-_HF_STREAM_BLOCK_SIZE = 128 * 1024  # 128 KiB, two pages of the paged layout
+_DEFAULT_HF_STREAM_BLOCK_SIZE = 128 * 1024  # 128 KiB, two pages of the paged layout
+
+
+def _hf_stream_block_size() -> int:
+    """Block size in bytes of streamed reads, from ``ZEA_HF_BLOCK_SIZE``."""
+    value = os.environ.get("ZEA_HF_BLOCK_SIZE")
+    if value is None:
+        return _DEFAULT_HF_STREAM_BLOCK_SIZE
+    try:
+        parsed = int(value)
+    except ValueError:
+        parsed = 0
+    if parsed < 1:
+        log.warning(
+            f"Ignoring ZEA_HF_BLOCK_SIZE={value!r}: expected a positive number of bytes. "
+            f"Falling back to {_DEFAULT_HF_STREAM_BLOCK_SIZE}."
+        )
+        return _DEFAULT_HF_STREAM_BLOCK_SIZE
+    return parsed
+
+
+# Overridable per file via File(block_size=...).
+_HF_STREAM_BLOCK_SIZE = _hf_stream_block_size()
 
 
 # Host serving the file bytes. Range requests for chunk reads go straight here rather than
@@ -521,7 +542,7 @@ def _hf_stream_open(
         block_size (int, optional): Block size in bytes of streamed reads.
             Larger blocks coalesce more chunk reads per HTTP request (faster for
             whole-frame reads, more over-fetch for sparse reads). Defaults to
-            :data:`_HF_STREAM_BLOCK_SIZE`.
+            ``ZEA_HF_BLOCK_SIZE``, or 128 KiB.
         cache_type (str, optional): ``"none"`` reads exactly the requested bytes. Any other
             fsspec cache type (default ``"blockcache"``) reads and keeps whole blocks, shared
             by all handles of the file, so the many small chunks of a frame share a few

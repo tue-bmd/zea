@@ -91,6 +91,14 @@ Here are the environment variables that ``zea`` uses at runtime. Below the table
        it when many dataloader threads stream at once; lower it on a slow or shared connection.
      - ``64``
      - Any positive integer.
+   * - ``ZEA_HF_BLOCK_SIZE``
+     - Block size in bytes for streamed (``hf://``) reads that go through h5py: opening a file
+       (its metadata), reads under 1 MiB, and ``file[key][...]``. Larger reads, such as RF
+       data through ``file.dataset(key)``, fetch their chunks directly and are not affected.
+       A larger block can make small-chunk data a little faster on a fast connection, at the
+       cost of slower file opens on a slow one. Per-file: ``File(block_size=...)``.
+     - ``131072`` (128 KiB)
+     - Any positive integer (bytes).
    * - ``BLOSC_NTHREADS``
      - Threads Blosc uses within a single HDF5 chunk, which is most of the write throughput
        (~4x). Turn it **down** when writes are already parallel (several dataloader workers each
