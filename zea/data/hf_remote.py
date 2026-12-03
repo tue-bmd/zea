@@ -29,6 +29,7 @@ import hashlib
 import re
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -309,6 +310,44 @@ class _SharedBlocks:
 
 _shared_blocks = _SharedBlocks(SHARED_BLOCK_BYTES)
 
+# Blocks a read needed but did not wait for, per thread, while deferring is on (see
+# :func:`deferred_block_reads`). ``None`` when off: reads then fetch as usual.
+_deferred = threading.local()
+
+
+class BlockNotFetched(OSError):
+    """A block was not in memory, and fetching was deferred (see :func:`deferred_block_reads`)."""
+
+
+@contextmanager
+def deferred_block_reads():
+    """Make block misses fail fast instead of fetching, and collect them.
+
+    h5py holds a global lock while it reads through a file object, so a network read made
+    from inside h5py stalls every other thread that uses h5py. Inside this context a read
+    that misses raises :class:`BlockNotFetched` and records the block; the caller fetches
+    the recorded blocks with :func:`fetch_deferred` outside h5py, where threads overlap, and
+    retries. Yields the set of ``(file, block_start)`` misses.
+    """
+    previous = getattr(_deferred, "misses", None)
+    misses: set = set()
+    _deferred.misses = misses
+    try:
+        yield misses
+    finally:
+        _deferred.misses = previous
+
+
+def fetch_deferred(misses) -> None:
+    """Fetch the blocks recorded by :func:`deferred_block_reads` into the shared blocks."""
+    previous = getattr(_deferred, "misses", None)
+    _deferred.misses = None
+    try:
+        for remote, start in misses:
+            remote._block(start)
+    finally:
+        _deferred.misses = previous
+
 
 class RemoteFile:
     """Read-only file object over a :class:`SignedURL`, passed to h5py.
@@ -340,6 +379,10 @@ class RemoteFile:
         key = (self._blocks_key, start, end)
         if (hit := _shared_blocks.get(key)) is not None:
             return hit
+        misses = getattr(_deferred, "misses", None)
+        if misses is not None:
+            misses.add((self, start))
+            raise BlockNotFetched(f"Block at {start} of {self.location.hf_path} not fetched yet.")
         data = self._fetcher.read_range(start, end - start)
         _shared_blocks.put(key, data)
         return data

@@ -268,7 +268,8 @@ def small_cdn(tmp_path, hub, monkeypatch):
 
 def test_small_reads_share_blocks(small_cdn):
     """Frame reads below MIN_BYTES are served from the file's blocks, not one request each."""
-    with File(HF_PATH, progress=False) as remote, File(small_cdn.path) as local:
+    # A block large enough for the whole test file, whatever the default block size.
+    with File(HF_PATH, progress=False, block_size=2**20) as remote, File(small_cdn.path) as local:
         assert remote[RAW][0].nbytes < chunk_reader.MIN_BYTES
         before = small_cdn.server.count
         for i in range(remote[RAW].shape[0]):
@@ -403,3 +404,77 @@ def test_small_reads_use_blocks_only_if_the_stream_keeps_them(small_cdn):
         assert remote._chunk_fetcher.blocks is None
     with File(HF_PATH, progress=False, cache=False) as remote:
         assert remote._chunk_fetcher.blocks is remote._stream_fileobj
+
+
+def _remote_shape(path):
+    with File(path, progress=False) as remote:
+        return remote[RAW].shape
+
+
+def test_deferred_reads_fail_fast_and_record_misses(small_cdn):
+    """Inside deferred_block_reads a miss raises instead of fetching, and is recorded;
+    after fetch_deferred the same read succeeds without another request."""
+    hf_remote._shared_blocks.clear()
+    with hf_remote.deferred_block_reads() as misses:
+        with pytest.raises(OSError):
+            _remote_shape(HF_PATH)
+    assert misses
+    hf_remote.fetch_deferred(misses)
+    before = small_cdn.server.count
+    with hf_remote.deferred_block_reads() as again:
+        _remote_shape(HF_PATH)
+    assert not again
+    assert small_cdn.server.count == before
+
+
+@pytest.mark.parametrize("block_size, rounds", [(None, 1), (1024, 2)])
+def test_sweep_fetches_blocks_outside_h5py(small_cdn, block_size, rounds, monkeypatch):
+    """The fetch-and-retry wrapper fetches the missed blocks and returns what a direct call
+    returns, also when a file needs more rounds than allowed (then the last attempt reads
+    normally): one round with the default blocks, the limit of two with tiny ones."""
+    import functools
+
+    from zea.data import datasets
+
+    # From the local copy: reading over hf:// would put the blocks in the chunk cache, and
+    # the wrapper would then never miss.
+    with File(small_cdn.path) as local:
+        expected = local[RAW].shape
+    hf_remote._shared_blocks.clear()
+
+    def shape(path):
+        with File(path, progress=False, block_size=block_size) as remote:
+            return remote[RAW].shape
+
+    fetched = []
+    fetch_deferred = hf_remote.fetch_deferred
+    monkeypatch.setattr(
+        hf_remote, "fetch_deferred", lambda misses: (fetched.append(1), fetch_deferred(misses))
+    )
+    monkeypatch.setattr(datasets, "_MAX_FETCH_ROUNDS", 2)
+    run = functools.partial(datasets._with_blocks_fetched_outside_h5py, shape)
+    assert run(HF_PATH) == expected
+    assert len(fetched) == rounds
+
+
+def test_sweep_reports_a_failed_fetch_like_a_direct_call(small_cdn, monkeypatch):
+    """If fetching a missed block fails for good, the wrapper reads normally, so validation
+    reports the failure for that file and the shape sweep raises, as without the wrapper."""
+    import functools
+
+    from zea.data import datasets
+
+    def fail(self, offset, size):
+        raise chunk_reader.RemoteReadError("network down")
+
+    hf_remote._shared_blocks.clear()
+    monkeypatch.setattr(chunk_reader.HTTPFetcher, "read_range", fail)
+
+    validate = functools.partial(
+        datasets._with_blocks_fetched_outside_h5py, datasets._validate_h5_file
+    )
+    assert "network down" in validate(HF_PATH)
+
+    shape = functools.partial(datasets._with_blocks_fetched_outside_h5py, _remote_shape)
+    with pytest.raises(OSError):
+        shape(HF_PATH)
