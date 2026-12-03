@@ -667,7 +667,7 @@ class TestValidation:
 
 
 class TestSweepWorkers:
-    """The parallel per-file sweeps use a bounded, configurable number of threads."""
+    """The parallel per-file sweeps use a bounded, configurable number of workers."""
 
     def test_default_is_bounded(self, monkeypatch):
         from zea.data import datasets
@@ -700,23 +700,47 @@ class TestSweepWorkers:
 
 
 class TestParallelSweep:
-    """Remote files are swept in a thread pool; local files serially."""
+    """Remote files are swept in a thread pool; local files in forked processes on Linux, and
+    serially elsewhere unless ``ZEA_FIND_H5_SHAPES_PARALLEL=processes``."""
 
-    def test_local_files_are_swept_serially(self, dummy_dataset_path, monkeypatch):
-        """h5py serializes local opens, so the pool is skipped and results keep file order."""
+    @pytest.mark.parametrize(
+        "fork, setting, start_method",
+        [
+            (False, "1", "serial"),
+            (True, "1", "fork"),
+            (False, "processes", None),  # the platform's default start method
+            (False, "0", "serial"),
+        ],
+    )
+    def test_local_files(self, dummy_dataset_path, monkeypatch, fork, setting, start_method):
+        """Local files never use the thread pool, and results keep file order."""
+        import sys
+
         from zea.data import datasets
 
+        if fork and not sys.platform.startswith("linux"):
+            pytest.skip("local sweeps fork on Linux only")
         folder = Path(dummy_dataset_path)
         TestValidation._broken_file(folder / "broken.hdf5")
         files = sorted(str(p) for p in folder.glob("*.hdf5")) * 4
         monkeypatch.setattr(datasets, "_PARALLEL_MIN_FILES", 2)
-        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_PARALLEL", "1")
-        with patch.object(
-            datasets, "ThreadPoolExecutor", wraps=datasets.ThreadPoolExecutor
-        ) as pool:
+        monkeypatch.setattr(datasets, "_FORK_LOCAL_SWEEPS", fork)
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_PARALLEL", setting)
+        # Spawned workers each import zea, so keep the pool small.
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_WORKERS", "2")
+        with (
+            patch.object(datasets, "ThreadPoolExecutor", wraps=datasets.ThreadPoolExecutor) as pool,
+            patch.object(
+                datasets.multiprocessing, "get_context", wraps=datasets.multiprocessing.get_context
+            ) as get_context,
+        ):
             results = datasets._map_over_files(datasets._validate_h5_file, files, "sweep")
 
         pool.assert_not_called()
+        if start_method == "serial":
+            get_context.assert_not_called()
+        else:
+            get_context.assert_called_once_with(start_method)
         assert [error is None for error in results] == [
             not f.endswith("broken.hdf5") for f in files
         ]

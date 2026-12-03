@@ -449,12 +449,14 @@ def _hf_resolve_path(hf_path: str, cache_dir=None, repo_type="dataset", **kwargs
         return _get_snapshot_dir_from_downloaded_file(downloaded_files[0])
 
 
-# This file object only serves h5py's metadata reads; chunk_reader fetches the array chunks
-# itself. Opening a zea file reads ~15 KB of metadata from its first 64 KiB pages (measured on
-# camus, echoxflow, picmus, DehazingEcho2025 and zea-carotid-2023), so two pages cover it in one
-# request. Larger blocks only download bytes h5py never reads, which on a slow connection is
-# most of the time an open takes. Keep it aligned with chunk_cache.CachedFile's block size.
-# Overridable via File().
+# Block size of the file object h5py reads a streamed file through. It serves h5py's metadata
+# reads, array chunks smaller than a block (chunk_reader.HTTPFetcher.fetch_small), and reads that
+# bypass chunk_reader (``file[key][...]``); chunk_reader fetches larger chunks itself, so the
+# block size does not affect their speed. Opening a zea file reads ~15 KB of metadata from its
+# first 64 KiB pages (measured on camus, echoxflow, picmus, DehazingEcho2025 and
+# zea-carotid-2023), so two pages cover it in one request, and a larger block mostly downloads
+# bytes an open never reads. Keep it aligned with chunk_cache.CachedFile's block size.
+# Overridable via File(block_size=...).
 _HF_STREAM_BLOCK_SIZE = 128 * 1024  # 128 KiB, two pages of the paged layout
 
 
