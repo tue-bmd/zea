@@ -116,6 +116,15 @@ def test_release_refuses_without_fragments(changes):
     assert changelog.CHANGELOG.read_text() == CHANGELOG
 
 
+def test_without_a_fragments_directory(changes):
+    """A missing fragments directory means no fragments, not a crash."""
+    (changes / "README.md").unlink()
+    changes.rmdir()
+    assert changelog.fragments() == ([], [])
+    with pytest.raises(SystemExit, match="no changelog fragments"):
+        changelog.release("0.1.9", "2026-11-05")
+
+
 def test_release_refuses_invalid_fragments(changes):
     add(changes, "681.fixed.rst", ENTRY)
     add(changes, "682.fixed.rst", "- No attribution")
