@@ -38,7 +38,7 @@ def sitk_load(filepath: str | Path, squeeze: bool = False):
     except ImportError as exc:
         raise ImportError(
             "SimpleITK is not installed. "
-            "Please install it with `pip install SimpleITK` to use this function."
+            "Please install it with `pip install zea[convert]` to use this function."
         ) from exc
 
     image = sitk.ReadImage(str(filepath))
