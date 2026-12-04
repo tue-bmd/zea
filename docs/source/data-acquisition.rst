@@ -605,6 +605,13 @@ i.e. ``save(..., '-v7.3')``), then convert:
 
 See :mod:`zea.data.convert.verasonics` for details.
 
+*Channel order.* If the probe has a ``Trans.ConnectorES`` map and the data has as
+many channels as probe elements, the converter cannot tell whether the channels
+were already reordered to the probe elements. Tell it with ``--connector-applied True``
+if they were, or ``--connector-applied False`` to reorder them with
+``Trans.ConnectorES``. You can also set ``connector_applied: true`` / ``false`` for
+the file in ``convert.yaml``.
+
 *Multiple RF buffers.*  A Verasonics acquisition may fill several RF buffers
 (``RcvData{1}``, ``RcvData{2}``, …) — for example a wide-beam B-mode buffer and
 a Doppler / shear-wave buffer. Each buffer becomes a track in the same zea file.
