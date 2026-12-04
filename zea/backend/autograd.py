@@ -59,10 +59,8 @@ class AutoGrad:
         if self.backend == "torch":
             if torch is None:
                 raise ImportError("PyTorch is not installed.")
-            variable = variable.detach().requires_grad_(True)
-            out = self.function(variable, **kwargs)
-            gradients = torch.autograd.grad(out, variable)[0]
-            return gradients
+            func = functools.partial(self.function, **kwargs)
+            return torch.func.grad(func)(variable)
         elif self.backend == "tensorflow":
             if tf is None:
                 raise ImportError("TensorFlow is not installed.")
@@ -109,12 +107,11 @@ class AutoGrad:
         if self.backend == "torch":
             if torch is None:
                 raise ImportError("PyTorch is not installed.")
-            variable = variable.detach().requires_grad_(True)
+            # torch.func composes with vmap, unlike requires_grad_()
+            func = functools.partial(self.function, **kwargs)
+            gradients, out = torch.func.grad_and_value(func, has_aux=has_aux)(variable)
             if has_aux:
-                out, aux = self.function(variable, **kwargs)
-            else:
-                out = self.function(variable, **kwargs)
-            gradients = torch.autograd.grad(out, variable)[0]
+                out, aux = out
         elif self.backend == "tensorflow":
             if tf is None:
                 raise ImportError("TensorFlow is not installed.")

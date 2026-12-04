@@ -10,26 +10,32 @@ from . import DEFAULT_TEST_SEED
 from .backend_utils import runs_on
 
 
+def _np(*tensors):
+    """Move outputs to host numpy, so they compare with numpy on any device."""
+    out = tuple(ops.convert_to_numpy(t) for t in tensors)
+    return out[0] if len(out) == 1 else out
+
+
 def test_indices_to_k_hot():
     """Test indices_to_k_hot."""
     # Single set of indices (no leading dims)
     indices = np.array([0, 2, 4])
-    k_hot = masks.indices_to_k_hot(indices, n_possible_actions=6)
+    k_hot = _np(masks.indices_to_k_hot(indices, n_possible_actions=6))
     assert ops.shape(k_hot) == (6,)
     assert ops.all(k_hot == np.array([1, 0, 1, 0, 1, 0]))
 
     # Duplicate indices should still result in a valid k-hot vector
     indices = np.array([1, 1, 3])
-    k_hot = masks.indices_to_k_hot(indices, n_possible_actions=4)
+    k_hot = _np(masks.indices_to_k_hot(indices, n_possible_actions=4))
     assert ops.all(k_hot == np.array([0, 1, 0, 1]))
 
     # dtype is respected
-    k_hot = masks.indices_to_k_hot(np.array([0]), n_possible_actions=3, dtype="float32")
+    k_hot = _np(masks.indices_to_k_hot(np.array([0]), n_possible_actions=3, dtype="float32"))
     assert ops.dtype(k_hot) == "float32"
 
     # Leading dimensions are preserved: shape (..., n_actions) -> (..., n_possible_actions)
     indices = np.array([[0, 1], [2, 3]])  # shape (2, 2)
-    k_hot = masks.indices_to_k_hot(indices, n_possible_actions=4)
+    k_hot = _np(masks.indices_to_k_hot(indices, n_possible_actions=4))
     assert ops.shape(k_hot) == (2, 4)
     assert ops.all(k_hot == np.array([[1, 1, 0, 0], [0, 0, 1, 1]]))
 
@@ -38,20 +44,20 @@ def test_k_hot_to_indices():
     """Test k_hot_to_indices."""
     # Single k-hot row (no leading dims)
     k_hot = np.array([1, 0, 1, 0, 1, 0])
-    indices = masks.k_hot_to_indices(k_hot, n_actions=3)
+    indices = _np(masks.k_hot_to_indices(k_hot, n_actions=3))
     assert ops.shape(indices) == (3,)
     assert ops.all(indices == np.array([0, 2, 4]))
 
     # Fewer selected than n_actions -> remaining filled with fill_value
     k_hot = np.array([0, 1, 0, 0])
-    indices = masks.k_hot_to_indices(k_hot, n_actions=3, fill_value=-1)
+    indices = _np(masks.k_hot_to_indices(k_hot, n_actions=3, fill_value=-1))
     assert ops.shape(indices) == (3,)
     assert ops.convert_to_numpy(indices)[0] == 1
     assert ops.all(ops.convert_to_numpy(indices)[1:] == -1)
 
     # Leading dimensions are preserved: (..., n_possible_actions) -> (..., n_actions)
     k_hot = np.array([[1, 0, 1, 0], [0, 1, 0, 1]])  # shape (2, 4)
-    indices = masks.k_hot_to_indices(k_hot, n_actions=2)
+    indices = _np(masks.k_hot_to_indices(k_hot, n_actions=2))
     assert ops.shape(indices) == (2, 2)
     assert ops.all(indices == np.array([[0, 2], [1, 3]]))
 
@@ -59,7 +65,7 @@ def test_k_hot_to_indices():
     k_hot = np.array(
         [[[1, 0, 1, 0], [0, 1, 0, 1]], [[1, 1, 0, 0], [0, 0, 1, 1]]]
     )  # shape (2, 2, 4)
-    indices = masks.k_hot_to_indices(k_hot, n_actions=2)
+    indices = _np(masks.k_hot_to_indices(k_hot, n_actions=2))
     assert ops.shape(indices) == (2, 2, 2)
     assert ops.all(indices == np.array([[[0, 2], [1, 3]], [[0, 1], [2, 3]]]))
 
@@ -67,8 +73,8 @@ def test_k_hot_to_indices():
 def test_indices_k_hot_round_trip():
     """indices_to_k_hot and k_hot_to_indices should be inverses for sorted indices."""
     indices = np.array([[0, 3, 5], [1, 2, 4]])
-    k_hot = masks.indices_to_k_hot(indices, n_possible_actions=6)
-    recovered = masks.k_hot_to_indices(k_hot, n_actions=3)
+    k_hot = _np(masks.indices_to_k_hot(indices, n_possible_actions=6))
+    recovered = _np(masks.k_hot_to_indices(k_hot, n_actions=3))
     assert ops.all(recovered == indices)
 
 
@@ -76,7 +82,7 @@ def test_lines_to_im_size():
     """Test lines_to_im_size."""
     # Single line vector with no leading dims
     lines = np.array([1, 0, 1, 0])
-    mask = masks.lines_to_im_size(lines, img_size=(3, 8))
+    mask = _np(masks.lines_to_im_size(lines, img_size=(3, 8)))
     assert ops.shape(mask) == (3, 8)
     # Each action is repeated width // n_possible_actions = 2 times along the width
     expected_row = np.array([1, 1, 0, 0, 1, 1, 0, 0])
@@ -85,14 +91,14 @@ def test_lines_to_im_size():
 
     # Leading dimensions are preserved: (..., n_possible_actions) -> (..., height, width)
     lines = np.array([[1, 0], [0, 1]])  # shape (2, 2)
-    mask = masks.lines_to_im_size(lines, img_size=(2, 4))
+    mask = _np(masks.lines_to_im_size(lines, img_size=(2, 4)))
     assert ops.shape(mask) == (2, 2, 4)
     assert ops.all(mask[0] == np.array([[1, 1, 0, 0], [1, 1, 0, 0]]))
     assert ops.all(mask[1] == np.array([[0, 0, 1, 1], [0, 0, 1, 1]]))
 
     # Two leading dimensions: (..., n_possible_actions) works for any number of leading dims
     lines = np.array([[[1, 0], [0, 1]], [[1, 1], [0, 0]]])  # shape (2, 2, 2)
-    mask = masks.lines_to_im_size(lines, img_size=(2, 4))
+    mask = _np(masks.lines_to_im_size(lines, img_size=(2, 4)))
     assert ops.shape(mask) == (2, 2, 2, 4)
     assert ops.all(mask[0, 0] == np.array([[1, 1, 0, 0], [1, 1, 0, 0]]))
     assert ops.all(mask[0, 1] == np.array([[0, 0, 1, 1], [0, 0, 1, 1]]))
@@ -110,15 +116,15 @@ def test_lines_to_im_size_assertion():
 def test_equispaced_lines():
     """Test equispaced_lines."""
     expected_lines = np.array([1, 0, 1, 0, 1, 0, 1, 0, 1, 0])
-    lines = masks.initial_equispaced_lines(n_actions=5, n_possible_actions=10)
+    lines = _np(masks.initial_equispaced_lines(n_actions=5, n_possible_actions=10))
     assert ops.all(lines == expected_lines)
 
     expected_lines = np.array([0, 1, 0, 1, 0, 1, 0, 1, 0, 1])
-    lines = masks.next_equispaced_lines(lines)
+    lines = _np(masks.next_equispaced_lines(lines))
     assert ops.all(lines == expected_lines)
 
     expected_lines = np.array([1, 0, 1, 0, 1, 0, 1, 0, 1, 0])
-    lines = masks.next_equispaced_lines(lines)
+    lines = _np(masks.next_equispaced_lines(lines))
     assert ops.all(lines == expected_lines)
 
 
@@ -136,8 +142,10 @@ def test_equispaced_lines_assertion():
 def test_unequal_spacing():
     """Test equispaced_lines with unequal spacing."""
     # Should not raise error when n_possible_actions is not divisible by n_actions
-    lines = masks.initial_equispaced_lines(
-        n_actions=3, n_possible_actions=10, assert_equal_spacing=False
+    lines = _np(
+        masks.initial_equispaced_lines(
+            n_actions=3, n_possible_actions=10, assert_equal_spacing=False
+        )
     )
     expected_lines = np.array([1, 0, 0, 1, 0, 0, 0, 1, 0, 0])  # notice the spacing is 2, 3, 2
     assert ops.shape(lines) == (10,)
@@ -145,8 +153,10 @@ def test_unequal_spacing():
     assert ops.all(lines == expected_lines)
 
     # Should not raise error when n_possible_actions is divisible by n_actions
-    lines = masks.initial_equispaced_lines(
-        n_actions=2, n_possible_actions=10, assert_equal_spacing=False
+    lines = _np(
+        masks.initial_equispaced_lines(
+            n_actions=2, n_possible_actions=10, assert_equal_spacing=False
+        )
     )
     expected_lines = np.array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0])
     assert ops.shape(lines) == (10,)
@@ -279,9 +289,9 @@ def test_covariance_sampling_lines():
     # CASE 1: Single action
     n_actions = 1
     agent = selection.CovarianceSamplingLines(n_actions, w, h, w, n_masks=200)
-    selected_lines, mask = agent.sample(particles)
+    selected_lines, mask = _np(*agent.sample(particles))
     assert selected_lines.ndim == 2
-    selected_lines = ops.squeeze(selected_lines, axis=0)  # remove batch dim
+    selected_lines = np.squeeze(selected_lines, axis=0)  # remove batch dim
     assert mask.shape == (1, h, w)
     assert np.count_nonzero(selected_lines) == n_actions
 
@@ -291,9 +301,9 @@ def test_covariance_sampling_lines():
     # CASE 2: Two actions
     n_actions = 2
     agent = selection.CovarianceSamplingLines(n_actions, w, h, w, n_masks=200)
-    selected_lines, mask = agent.sample(particles)
+    selected_lines, mask = _np(*agent.sample(particles))
     assert selected_lines.ndim == 2
-    selected_lines = ops.squeeze(selected_lines, axis=0)  # remove batch dim
+    selected_lines = np.squeeze(selected_lines, axis=0)  # remove batch dim
     assert mask.shape == (1, h, w)
     assert np.count_nonzero(selected_lines) == n_actions
 
@@ -309,7 +319,7 @@ def test_single_action():
     particles = rng.standard_normal((1, 2, h, w)).astype(np.float32)
 
     agent = selection.GreedyEntropy(1, w, h, w)
-    selected_lines, mask = agent.sample(particles)
+    selected_lines, mask = _np(*agent.sample(particles))
     assert mask.shape == (1, h, w)
     assert selected_lines.shape == (1, w)
     first_row = mask[0, 0]
@@ -317,7 +327,7 @@ def test_single_action():
     assert np.count_nonzero(selected_lines[0]) == 1
 
     agent = selection.CovarianceSamplingLines(1, w, h, w, n_masks=200)
-    _, mask = agent.sample(particles)
+    _, mask = _np(*agent.sample(particles))
     assert mask.shape == (1, h, w)
     first_row = mask[0, 0]
     assert np.count_nonzero(first_row) == 1
@@ -330,7 +340,7 @@ def test_maximum_actions():
     particles = rng.random((1, 2, h, w)).astype(np.float32)
 
     agent = selection.GreedyEntropy(w, w, h, w)
-    selected_lines, mask = agent.sample(particles)
+    selected_lines, mask = _np(*agent.sample(particles))
     assert mask.shape == (1, h, w)
     assert selected_lines.shape == (1, w)
     first_row = mask[0, 0]
@@ -338,7 +348,7 @@ def test_maximum_actions():
     assert np.count_nonzero(selected_lines[0]) == w
 
     agent = selection.CovarianceSamplingLines(w, w, h, w, n_masks=200)
-    _, mask = agent.sample(particles)
+    _, mask = _np(*agent.sample(particles))
     assert mask.shape == (1, h, w)
     first_row = mask[0, 0]
     assert np.count_nonzero(first_row) == w
@@ -358,7 +368,7 @@ def test_equispaced_lines_class():
     # Test with 2 actions
     n_actions = 2
     agent = selection.EquispacedLines(n_actions, w, w, h)
-    _, mask = agent.sample(batch_size=b)
+    _, mask = _np(*agent.sample(batch_size=b))
 
     # Check mask shape (should include batch dimension)
     assert mask.shape == (b, h, w)
@@ -369,8 +379,8 @@ def test_equispaced_lines_class():
         assert np.count_nonzero(first_row) == n_actions
 
     # Test successive calls return different but valid patterns
-    lines1, mask1 = agent.sample(batch_size=b)
-    _, mask2 = agent.sample(lines1)
+    lines1, mask1 = _np(*agent.sample(batch_size=b))
+    _, mask2 = _np(*agent.sample(lines1))
 
     # Masks should be different (alternating pattern) for each batch
     assert not np.array_equal(mask1, mask2)
@@ -386,7 +396,7 @@ def test_equispaced_lines_class():
 
     # Test with maximum number of actions
     agent = selection.EquispacedLines(w, w, h, w)
-    _, mask = agent.sample(batch_size=b)
+    _, mask = _np(*agent.sample(batch_size=b))
     for batch_idx in range(b):
         assert np.count_nonzero(mask[batch_idx, 0]) == w
 
@@ -403,7 +413,7 @@ def test_uniform_random_lines():
     # Test with single action
     n_actions = 1
     agent = selection.UniformRandomLines(n_actions, w, h, w)
-    selected_lines, mask = agent.sample(batch_size=batch_size)
+    selected_lines, mask = _np(*agent.sample(batch_size=batch_size))
     assert mask.shape == (batch_size, h, w)
     assert selected_lines.shape == (batch_size, w)
 
@@ -416,7 +426,7 @@ def test_uniform_random_lines():
     # Test with multiple actions
     n_actions = 2
     agent = selection.UniformRandomLines(n_actions, w, h, w)
-    selected_lines, mask = agent.sample(batch_size=batch_size)
+    selected_lines, mask = _np(*agent.sample(batch_size=batch_size))
     assert mask.shape == (batch_size, h, w)
     assert selected_lines.shape == (batch_size, w)
 
@@ -428,7 +438,7 @@ def test_uniform_random_lines():
 
     # Test with maximum actions
     agent = selection.UniformRandomLines(w, w, h, w)
-    selected_lines, mask = agent.sample(batch_size=batch_size)
+    selected_lines, mask = _np(*agent.sample(batch_size=batch_size))
     assert mask.shape == (batch_size, h, w)
     assert selected_lines.shape == (batch_size, w)
 
@@ -465,7 +475,7 @@ def test_task_based_lines():
 
     n_actions = 1
     agent = selection.TaskBasedLines(n_actions, w, h, w, downstream_task_fn)
-    selected_lines, mask, pixelwise_contribution = agent.sample(particles)
+    selected_lines, mask, pixelwise_contribution = _np(*agent.sample(particles))
 
     # Test output shapes
     assert mask.shape == (1, h, w)
@@ -480,7 +490,7 @@ def test_task_based_lines():
     # Test multiple actions
     n_actions = 2
     agent = selection.TaskBasedLines(n_actions, w, h, w, downstream_task_fn)
-    selected_lines, mask, pixelwise_contribution = agent.sample(particles)
+    selected_lines, mask, pixelwise_contribution = _np(*agent.sample(particles))
 
     assert mask.shape == (1, h, w)
     assert selected_lines.shape == (1, w)
@@ -500,7 +510,9 @@ def test_task_based_lines():
 
     n_actions = 1
     agent = selection.TaskBasedLines(n_actions, w, h, w, downstream_task_fn)
-    selected_lines_batch, mask_batch, pixelwise_contribution_batch = agent.sample(particles_batch)
+    selected_lines_batch, mask_batch, pixelwise_contribution_batch = _np(
+        *agent.sample(particles_batch)
+    )
 
     # Test batch output shapes
     assert mask_batch.shape == (batch_size, h, w)
@@ -520,7 +532,7 @@ def test_task_based_lines():
         return ops.mean(x)
 
     agent_mean = selection.TaskBasedLines(n_actions, w, h, w, mean_task_fn)
-    selected_lines_mean, mask_mean, pixelwise_contribution_mean = agent_mean.sample(particles)
+    selected_lines_mean, mask_mean, pixelwise_contribution_mean = _np(*agent_mean.sample(particles))
 
     # Should have same shapes
     assert mask_mean.shape == (1, h, w)
