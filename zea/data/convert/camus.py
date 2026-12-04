@@ -331,7 +331,7 @@ def _build_polar_image(
 
     # polar_pixel_grid returns (n_r, n_theta, 3) Cartesian [x, y, z] with x=0 at apex
     polar_coords = polar_pixel_grid(
-        polar_limits=(-theta_max, theta_max),
+        lateral_angle_limits=(-theta_max, theta_max),
         zlims=(0.0, r_max),
         num_radial_pixels=n_r,
         num_polar_pixels=n_theta,

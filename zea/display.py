@@ -8,7 +8,9 @@ import scipy
 from keras import ops
 from PIL import Image
 
+from zea import log
 from zea.func.tensor import translate
+from zea.internal.utils import deprecated, deprecated_alias
 from zea.tools.fit_scan_cone import fit_and_crop_around_scan_cone
 
 # `zea.func.ultrasound.log_compress` maps zeros to 20 * log10(1e-16) = -320 dB. Such pixels
@@ -52,8 +54,8 @@ def to_8bit(image, dynamic_range: Union[None, tuple] = None, pillow: bool = True
 
             >>> image, _ = zea.display.scan_convert(
             ...     data,
-            ...     rho_range=(0, 1),
-            ...     theta_range=(-0.78, 0.78),
+            ...     rlims=(0, 1),
+            ...     lateral_angle_limits=(-0.78, 0.78),
             ...     fill_value=np.nan,
             ... )
             >>> image = zea.display.to_8bit(image, dynamic_range=(-60, 0))
@@ -407,8 +409,8 @@ def _polar_sampling_coordinates(x_vec, z_vec, rho, theta):
     theta_max = ops.maximum(theta_start, theta_end)
 
     z_grid, x_grid = ops.meshgrid(z_vec, x_vec)
-    rho_grid_interp, theta_grid_interp = frustum_convert_xz2rt(
-        x_grid, z_grid, theta_limits=[theta_min, theta_max]
+    rho_grid_interp, theta_grid_interp = xz_to_frustum(
+        x_grid, z_grid, lateral_angle_limits=[theta_min, theta_max]
     )
 
     n_rho, n_theta = ops.shape(rho)[0], ops.shape(theta)[0]
@@ -417,32 +419,90 @@ def _polar_sampling_coordinates(x_vec, z_vec, rho, theta):
     return ops.stack([rho_idx, theta_idx], axis=0)
 
 
+def _deprecated_mirrored_theta_range(lateral_angle_limits, theta_range, caller, reverse):
+    """Map the deprecated ``theta_range`` of the Cartesian <-> polar matrix helpers onto
+    ``lateral_angle_limits``.
+
+    These helpers used to measure angles positive toward -x, the mirror image of zea's
+    ``lateral_angle_limits``, so the angles change sign. ``reverse`` also swaps them, for the
+    helpers that laid out their columns from ``theta_range[1]`` to ``theta_range[0]``.
+    Either way the result gives the same image as ``theta_range`` did.
+    """
+    if theta_range is None:
+        return lateral_angle_limits
+    if lateral_angle_limits is not None:
+        raise TypeError(
+            f"{caller}() got both 'lateral_angle_limits' and its deprecated alias 'theta_range'."
+        )
+    if reverse:
+        mirrored, rule = (-theta_range[1], -theta_range[0]), "(-b, -a)"
+    else:
+        mirrored, rule = (-theta_range[0], -theta_range[1]), "(-a, -b)"
+    log.deprecated(
+        f"{caller}(theta_range=...) is deprecated, use lateral_angle_limits=... instead. "
+        "theta_range measured angles positive toward -x, lateral_angle_limits measures them "
+        f"toward +x as in the rest of zea: theta_range=(a, b) is lateral_angle_limits={rule}."
+    )
+    return mirrored
+
+
 def compute_scan_convert_2d_coordinates(
     image_shape,
-    rho_range: Tuple[float, float],
-    theta_range: Tuple[float, float],
+    rlims: Tuple[float, float] | None = None,
+    lateral_angle_limits: Tuple[float, float] | None = None,
     resolution: Union[float, None] = None,
     dtype: str = "float32",
     distance_to_apex: float = 0.0,
+    *,
+    rho_range=None,
+    theta_range=None,
 ):
     """Precompute coordinates for 2d scan conversion from polar coordinates.
 
-    ``rho`` is measured from the apex of the polar grid. ``distance_to_apex`` says how far
+    The polar image has one row per radius and one column per lateral angle. The radius is
+    measured from the apex of the polar grid, and the lateral angle is ``atan(x / z)``, from
+    the z-axis in the x-z plane, positive towards +x. ``distance_to_apex`` says how far
     the transducer sits in front of that apex, and is used only to report ``z_lim`` as a
     depth below the transducer (matching :attr:`~zea.Parameters.extent`). It must not
     enter the sampling grid: the returned coordinates index the polar image, so they stay
     in the apex frame.
-    """
-    assert len(rho_range) == 2, "rho_range should be a tuple of length 2"
-    assert len(theta_range) == 2, "theta_range should be a tuple of length 2"
-    assert rho_range[0] < rho_range[1], "min_rho should be less than max_rho"
 
-    rho = ops.linspace(rho_range[0], rho_range[1], image_shape[-2], dtype=dtype)
-    theta = ops.linspace(theta_range[0], theta_range[1], image_shape[-1], dtype=dtype)
+    Args:
+        image_shape (tuple): Shape of the polar image, ``(..., n_r, n_lateral_angles)``.
+        rlims (tuple): Radius of the first and last row, measured from the apex.
+        lateral_angle_limits (tuple): Angle of the first and last column [rad].
+        resolution (float, optional): Output pixel size. Derived from the polar image
+            when not given.
+        dtype (str, optional): Dtype of the coordinates. Defaults to ``"float32"``.
+        distance_to_apex (float, optional): Distance from the apex to the transducer
+            surface. Defaults to 0.0.
+        rho_range (tuple, optional): Deprecated, use ``rlims``.
+        theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``.
+
+    Returns:
+        tuple: The sampling coordinates and a dict with ``resolution``, ``x_lim``,
+        ``z_lim``, ``rlims``, ``lateral_angle_limits``, ``dr`` and ``d_lateral_angle`` (the
+        radius and angle steps between rows and columns).
+    """
+    caller = "compute_scan_convert_2d_coordinates"
+    rlims = deprecated_alias(rlims, rho_range, "rho_range", "rlims", caller)
+    lateral_angle_limits = deprecated_alias(
+        lateral_angle_limits, theta_range, "theta_range", "lateral_angle_limits", caller
+    )
+    if rlims is None or lateral_angle_limits is None:
+        raise ValueError(f"{caller}() requires rlims and lateral_angle_limits.")
+    assert len(rlims) == 2, "rlims should be a tuple of length 2"
+    assert len(lateral_angle_limits) == 2, "lateral_angle_limits should be a tuple of length 2"
+    assert rlims[0] < rlims[1], "rlims[0] should be less than rlims[1]"
+
+    rho = ops.linspace(rlims[0], rlims[1], image_shape[-2], dtype=dtype)
+    theta = ops.linspace(
+        lateral_angle_limits[0], lateral_angle_limits[1], image_shape[-1], dtype=dtype
+    )
 
     rho_grid, theta_grid = ops.meshgrid(rho, theta, indexing="ij")
 
-    x_grid, z_grid = frustum_convert_rt2xz(rho_grid, theta_grid)
+    x_grid, z_grid = frustum_to_xz(rho_grid, theta_grid)
 
     x_lim = [ops.min(x_grid), ops.max(x_grid)]
     z_lim = [ops.min(z_grid), ops.max(z_grid)]
@@ -451,7 +511,7 @@ def compute_scan_convert_2d_coordinates(
     d_theta = theta[1] - theta[0]
 
     if resolution is None:
-        # arc length along constant phi at 1/4 depth
+        # arc length along the polar direction at 1/4 depth
         sRT = 0.25 * (rho[0] + rho[-1]) * d_theta
         # average of arc lengths and radial step
         resolution = ops.mean([sRT, d_rho])  # mm per pixel
@@ -464,38 +524,42 @@ def compute_scan_convert_2d_coordinates(
         "resolution": resolution,
         "x_lim": x_lim,
         "z_lim": [z_lim[0] - distance_to_apex, z_lim[1] - distance_to_apex],
-        "rho_range": rho_range,
-        "theta_range": theta_range,
-        "d_rho": d_rho,
-        "d_theta": d_theta,
+        "rlims": rlims,
+        "lateral_angle_limits": lateral_angle_limits,
+        "dr": d_rho,
+        "d_lateral_angle": d_theta,
     }
     return coordinates, parameters
 
 
 def scan_convert_2d(
     image,
-    rho_range: Tuple[float, float] | None = None,
-    theta_range: Tuple[float, float] | None = None,
+    rlims: Tuple[float, float] | None = None,
+    lateral_angle_limits: Tuple[float, float] | None = None,
     resolution: Union[float, None] = None,
     coordinates: Union[None, np.ndarray] = None,
     fill_value: float = 0.0,
     order: int = 1,
     distance_to_apex: float = 0.0,
+    *,
+    rho_range=None,
+    theta_range=None,
     **kwargs,
 ):
     """
     Perform scan conversion on a 2D ultrasound image from polar coordinates
-    (rho, theta) to Cartesian coordinates (x, z).
+    (radius, lateral angle) to Cartesian coordinates (x, z).
 
     Args:
         image (ndarray): The input 2D ultrasound image in polar coordinates.
-            Has dimensions (n_rho, n_theta) with optional batch.
-        rho_range (tuple): A tuple specifying the range of rho values
-            (min_rho, max_rho). Defined in mm.
-        theta_range (tuple): A tuple specifying the range of theta values
-            (min_theta, max_theta). Defined in radians.
+            Has dimensions (n_r, n_lateral_angles) with optional batch.
+        rlims (tuple): Radius ``(r_min, r_max)`` of the first and last row,
+            measured from the apex of the polar grid. In the same unit as the output grid.
+        lateral_angle_limits (tuple): Lateral angle ``atan(x / z)`` of the first and last column
+            [rad], from the z-axis in the x-z plane, positive towards +x.
         resolution (float, optional): The resolution for the Cartesian grid.
-            If None, it is calculated based on the input image. In mm / pixel.
+            If None, it is calculated based on the input image. In units of ``rlims``
+            per pixel.
         coordinates (ndarray, optional): Precomputed coordinates for scan conversion.
             If provided, it will be used instead of computing new coordinates based on
             the input image shape and ranges.
@@ -503,36 +567,42 @@ def scan_convert_2d(
             outside the input image ranges. Defaults to 0.0. When set to NaN,
             no interpolation at the edges will happen.
         order (int, optional): The order of the spline interpolation. Defaults to 1.
-        distance_to_apex (float, optional): Distance from the apex ``rho`` is measured
+        distance_to_apex (float, optional): Distance from the apex ``rlims`` is measured
             from to the transducer surface. Only shifts the reported ``z_lim`` so it
             reads as a depth below the transducer; the image itself is unchanged.
             Defaults to 0.0.
+        rho_range (tuple, optional): Deprecated, use ``rlims``.
+        theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``.
 
     Returns:
         ndarray: The scan-converted 2D ultrasound image in Cartesian coordinates.
             Has dimensions (grid_size_z, grid_size_x). Coordinates outside the input image
             ranges are filled with NaNs.
         parameters (dict): A dictionary containing information about the scan conversion.
-            Contains the resolution, x, and z limits, rho and theta ranges.
+            Contains the resolution, x and z limits, ``rlims`` and ``lateral_angle_limits``.
 
     Note:
         Polar grid is inferred from the input image shape and the supplied
-        rho and theta ranges. Cartesian grid is computed based on polar grid
+        ``rlims`` and ``lateral_angle_limits``. Cartesian grid is computed based on polar grid
         with resolutions specified by resolution parameter.
 
     """
     assert "float" in ops.dtype(image), "Image must be float type"
 
+    rlims = deprecated_alias(rlims, rho_range, "rho_range", "rlims", "scan_convert_2d")
+    lateral_angle_limits = deprecated_alias(
+        lateral_angle_limits, theta_range, "theta_range", "lateral_angle_limits", "scan_convert_2d"
+    )
     parameters = {}
     if coordinates is None:
-        if rho_range is None or theta_range is None:
+        if rlims is None or lateral_angle_limits is None:
             raise ValueError(
-                "rho_range and theta_range are required when coordinates is not provided."
+                "rlims and lateral_angle_limits are required when coordinates is not provided."
             )
         coordinates, parameters = compute_scan_convert_2d_coordinates(
             image.shape,
-            rho_range,
-            theta_range,
+            rlims,
+            lateral_angle_limits,
             resolution,
             dtype=image.dtype,
             distance_to_apex=distance_to_apex,
@@ -548,25 +618,70 @@ def scan_convert_2d(
 
 def compute_scan_convert_3d_coordinates(
     image_shape,
-    rho_range: Tuple[float, float],
-    theta_range: Tuple[float, float],
-    phi_range: Tuple[float, float],
+    rlims: Tuple[float, float] | None = None,
+    lateral_angle_limits: Tuple[float, float] | None = None,
+    elevation_angle_limits: Tuple[float, float] | None = None,
     resolution: Union[float, None] = None,
     dtype: str = "float32",
+    *,
+    rho_range=None,
+    theta_range=None,
+    phi_range=None,
 ):
-    """Precompute coordinates for 3d scan conversion from polar coordinates"""
-    assert len(rho_range) == 2, "rho_range should be a tuple of length 2"
-    assert len(theta_range) == 2, "theta_range should be a tuple of length 2"
-    assert len(phi_range) == 2, "phi_range should be a tuple of length 2"
-    assert rho_range[0] < rho_range[1], "min_rho should be less than max_rho"
+    """Precompute coordinates for 3d scan conversion from frustum coordinates.
 
-    rho = ops.linspace(rho_range[0], rho_range[1], image_shape[-3], dtype=dtype)
-    theta = ops.linspace(theta_range[0], theta_range[1], image_shape[-2], dtype=dtype)
-    phi = ops.linspace(phi_range[0], phi_range[1], image_shape[-1], dtype=dtype)
+    The volume is indexed by radius, lateral and elevation angle (see :func:`frustum_to_xyz`).
+
+    Args:
+        image_shape (tuple): Shape of the volume,
+            ``(..., n_r, n_lateral_angles, n_elevation_angles)``.
+        rlims (tuple): Radius of the first and last sample along the radius axis.
+        lateral_angle_limits (tuple): Lateral angle ``atan(x / z)`` of the first and last sample
+            along the lateral angle axis [rad], ascending.
+        elevation_angle_limits (tuple): Elevation angle ``atan(y / z)`` of the first and last
+            sample along the elevation axis [rad], ascending.
+        resolution (float, optional): Output voxel size. Derived from the volume when
+            not given.
+        dtype (str, optional): Dtype of the coordinates. Defaults to ``"float32"``.
+        rho_range (tuple, optional): Deprecated, use ``rlims``.
+        theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``.
+        phi_range (tuple, optional): Deprecated, use ``elevation_angle_limits``.
+    """
+    caller = "compute_scan_convert_3d_coordinates"
+    rlims = deprecated_alias(rlims, rho_range, "rho_range", "rlims", caller)
+    lateral_angle_limits = deprecated_alias(
+        lateral_angle_limits, theta_range, "theta_range", "lateral_angle_limits", caller
+    )
+    elevation_angle_limits = deprecated_alias(
+        elevation_angle_limits, phi_range, "phi_range", "elevation_angle_limits", caller
+    )
+    if rlims is None or lateral_angle_limits is None or elevation_angle_limits is None:
+        raise ValueError(
+            f"{caller}() requires rlims, lateral_angle_limits and elevation_angle_limits."
+        )
+    assert len(rlims) == 2, "rlims should be a tuple of length 2"
+    assert len(lateral_angle_limits) == 2, "lateral_angle_limits should be a tuple of length 2"
+    assert len(elevation_angle_limits) == 2, "elevation_angle_limits should be a tuple of length 2"
+    assert rlims[0] < rlims[1], "rlims[0] should be less than rlims[1]"
+    # Unlike 2D, the 3D masking and indexing assume ascending angles
+    assert lateral_angle_limits[0] < lateral_angle_limits[1], (
+        "lateral_angle_limits[0] should be less than [1]"
+    )
+    assert elevation_angle_limits[0] < elevation_angle_limits[1], (
+        "elevation_angle_limits[0] should be less than elevation_angle_limits[1]"
+    )
+
+    rho = ops.linspace(rlims[0], rlims[1], image_shape[-3], dtype=dtype)
+    theta = ops.linspace(
+        lateral_angle_limits[0], lateral_angle_limits[1], image_shape[-2], dtype=dtype
+    )
+    phi = ops.linspace(
+        elevation_angle_limits[0], elevation_angle_limits[1], image_shape[-1], dtype=dtype
+    )
 
     rho_grid, theta_grid, phi_grid = ops.meshgrid(rho, theta, phi, indexing="ij")
 
-    x_grid, y_grid, z_grid = frustum_convert_rtp2xyz(rho_grid, theta_grid, phi_grid)
+    x_grid, y_grid, z_grid = frustum_to_xyz(rho_grid, theta_grid, phi_grid)
 
     x_lim = [ops.min(x_grid), ops.max(x_grid)]
     y_lim = [ops.min(y_grid), ops.max(y_grid)]
@@ -590,12 +705,12 @@ def compute_scan_convert_3d_coordinates(
 
     z_grid, x_grid, y_grid = ops.meshgrid(z_vec, x_vec, y_vec)
 
-    rho_grid_interp, theta_grid_interp, phi_grid_interp = frustum_convert_xyz2rtp(
+    rho_grid_interp, theta_grid_interp, phi_grid_interp = xyz_to_frustum(
         x_grid,
         y_grid,
         z_grid,
-        theta_limits=[theta[0], theta[-1]],
-        phi_limits=[phi[0], phi[-1]],
+        lateral_angle_limits=[theta[0], theta[-1]],
+        elevation_angle_limits=[phi[0], phi[-1]],
     )
 
     # return volume
@@ -613,41 +728,47 @@ def compute_scan_convert_3d_coordinates(
         "x_lim": x_lim,
         "y_lim": y_lim,
         "z_lim": z_lim,
-        "rho_range": rho_range,
-        "theta_range": theta_range,
-        "phi_range": phi_range,
-        "d_rho": d_rho,
-        "d_theta": d_theta,
-        "d_phi": d_phi,
+        "rlims": rlims,
+        "lateral_angle_limits": lateral_angle_limits,
+        "elevation_angle_limits": elevation_angle_limits,
+        "dr": d_rho,
+        "d_lateral_angle": d_theta,
+        "d_elevation_angle": d_phi,
     }
     return coordinates, parameters
 
 
 def scan_convert_3d(
     image,
-    rho_range: Tuple[float, float] | None = None,
-    theta_range: Tuple[float, float] | None = None,
-    phi_range: Tuple[float, float] | None = None,
+    rlims: Tuple[float, float] | None = None,
+    lateral_angle_limits: Tuple[float, float] | None = None,
+    elevation_angle_limits: Tuple[float, float] | None = None,
     resolution: Union[float, None] = None,
     coordinates: Union[None, np.ndarray] = None,
     fill_value: float = 0.0,
     order: int = 1,
+    *,
+    rho_range=None,
+    theta_range=None,
+    phi_range=None,
 ):
     """
-    Perform scan conversion on a 3D ultrasound image from polar coordinates
-    (rho, theta, phi) to Cartesian coordinates (z, x, y).
+    Perform scan conversion on a 3D ultrasound image from frustum coordinates
+    (radius, lateral angle, elevation angle) to Cartesian coordinates (z, x, y).
+
+    See :func:`frustum_to_xyz` for the angles.
 
     Args:
-        image (ndarray): The input 3D ultrasound image in polar coordinates.
-            Has dimensions (n_rho, n_theta, n_phi) with optional batch.
-        rho_range (tuple): A tuple specifying the range of rho values
-            (min_rho, max_rho). Defined in mm.
-        theta_range (tuple): A tuple specifying the range of theta values
-            (min_theta, max_theta). Defined in radians.
-        phi_range (tuple): A tuple specifying the range of phi values
-            (min_phi, max_phi). Defined in radians.
+        image (ndarray): The input 3D ultrasound image in frustum coordinates.
+            Has dimensions (n_r, n_lateral_angles, n_elevation_angles) with optional batch.
+        rlims (tuple): Radius ``(r_min, r_max)`` of the first and last sample.
+        lateral_angle_limits (tuple): Lateral angle ``atan(x / z)`` of the first and last sample
+            [rad].
+        elevation_angle_limits (tuple): Elevation angle ``atan(y / z)`` of the first and last
+            sample [rad].
         resolution (float, optional): The resolution for the Cartesian grid.
-            If None, it is calculated based on the input image. In mm / pixel.
+            If None, it is calculated based on the input image. In units of ``rlims``
+            per pixel.
         coodinates (ndarray, optional): Precomputed coordinates for scan conversion.
             If provided, it will be used instead of computing new coordinates based on
             the input image shape and ranges.
@@ -655,33 +776,45 @@ def scan_convert_3d(
             outside the input image ranges. Defaults to 0.0. When set to NaN,
             no interpolation at the edges will happen.
         order (int, optional): The order of the spline interpolation. Defaults to 1.
+        rho_range (tuple, optional): Deprecated, use ``rlims``.
+        theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``.
+        phi_range (tuple, optional): Deprecated, use ``elevation_angle_limits``.
 
     Returns:
         ndarray: The scan-converted 3D ultrasound image in Cartesian coordinates.
             Has dimensions (grid_size_z, grid_size_x, n_y). Coordinates outside the input image
             ranges are filled with NaNs.
         parameters (dict): A dictionary containing information about the scan conversion.
-            Contains the resolution, x, y, and z limits, rho, theta, and phi ranges.
+            Contains the resolution, x, y and z limits, ``rlims``, ``lateral_angle_limits`` and
+            ``elevation_angle_limits``.
 
     Note:
-        Polar grid is inferred from the input image shape and the supplied
-        rho, theta and phi ranges. Cartesian grid is computed based on polar grid
-        with resolutions specified by resolution parameter.
+        Frustum grid is inferred from the input image shape and the supplied limits.
+        Cartesian grid is computed based on the frustum grid with resolutions specified by
+        resolution parameter.
     """
     assert "float" in ops.dtype(image), "Image must be float type"
 
+    caller = "scan_convert_3d"
+    rlims = deprecated_alias(rlims, rho_range, "rho_range", "rlims", caller)
+    lateral_angle_limits = deprecated_alias(
+        lateral_angle_limits, theta_range, "theta_range", "lateral_angle_limits", caller
+    )
+    elevation_angle_limits = deprecated_alias(
+        elevation_angle_limits, phi_range, "phi_range", "elevation_angle_limits", caller
+    )
     parameters = {}
     if coordinates is None:
-        if rho_range is None or theta_range is None or phi_range is None:
+        if rlims is None or lateral_angle_limits is None or elevation_angle_limits is None:
             raise ValueError(
-                "rho_range, theta_range, and phi_range are required "
+                "rlims, lateral_angle_limits and elevation_angle_limits are required "
                 "when coordinates is not provided."
             )
         coordinates, parameters = compute_scan_convert_3d_coordinates(
             image.shape,
-            rho_range,
-            theta_range,
-            phi_range,
+            rlims,
+            lateral_angle_limits,
+            elevation_angle_limits,
             resolution,
             dtype=image.dtype,
         )
@@ -695,22 +828,42 @@ def scan_convert_3d(
 
 def scan_convert(
     image,
-    rho_range: Tuple[float, float] | None = None,
-    theta_range: Tuple[float, float] | None = None,
-    phi_range: Tuple[float, float] | None = None,
+    rlims: Tuple[float, float] | None = None,
+    lateral_angle_limits: Tuple[float, float] | None = None,
+    elevation_angle_limits: Tuple[float, float] | None = None,
     resolution: Union[float, None] = None,
     coordinates: Union[None, np.ndarray] = None,
     fill_value: float = 0.0,
     order: int = 1,
     with_batch_dim: bool = False,
     distance_to_apex: float = 0.0,
+    *,
+    rho_range=None,
+    theta_range=None,
+    phi_range=None,
 ):
-    """Scan convert image based on number of dimensions."""
+    """Scan convert image based on number of dimensions.
+
+    A 2D image goes to :func:`scan_convert_2d` with ``rlims`` and ``lateral_angle_limits``; a 3D
+    volume goes to :func:`scan_convert_3d`, which adds ``elevation_angle_limits``. The polar
+    angle ``atan(x / z)`` means the same in both, so a 3D frustum extends the 2D sector in
+    elevation. ``distance_to_apex`` applies to 2D images only.
+
+    ``rho_range``, ``theta_range`` and ``phi_range`` are deprecated aliases of ``rlims``,
+    ``lateral_angle_limits`` and ``elevation_angle_limits``.
+    """
+    rlims = deprecated_alias(rlims, rho_range, "rho_range", "rlims", "scan_convert")
+    lateral_angle_limits = deprecated_alias(
+        lateral_angle_limits, theta_range, "theta_range", "lateral_angle_limits", "scan_convert"
+    )
+    elevation_angle_limits = deprecated_alias(
+        elevation_angle_limits, phi_range, "phi_range", "elevation_angle_limits", "scan_convert"
+    )
     if len(image.shape) == 2 + int(with_batch_dim):
         return scan_convert_2d(
             image,
-            rho_range,
-            theta_range,
+            rlims,
+            lateral_angle_limits,
             resolution,
             coordinates,
             fill_value,
@@ -720,9 +873,9 @@ def scan_convert(
     elif len(image.shape) == 3 + int(with_batch_dim):
         return scan_convert_3d(
             image,
-            rho_range,
-            theta_range,
-            phi_range,
+            rlims,
+            lateral_angle_limits,
+            elevation_angle_limits,
             resolution,
             coordinates,
             fill_value,
@@ -795,8 +948,10 @@ def cartesian_to_polar_matrix(
     polar_shape=None,
     tip=None,
     r_max=None,
-    theta_range=None,
+    theta_range=None,  # TODO: make lateral_angle_limits positional when theta_range is removed
     interpolation_order=1,
+    *,
+    lateral_angle_limits=None,
 ):
     """
     Convert a Cartesian image matrix to a polar coordinate representation.
@@ -810,11 +965,14 @@ def cartesian_to_polar_matrix(
             transformation (typically the probe tip). Defaults to the center-top of the image.
         r_max (float, optional): Maximum radius to consider in the polar transform.
             Defaults to the height of the input image.
-        theta_range (tuple, optional): ``(theta_min, theta_max)`` angular extent of the polar
-            grid in radians, allowing asymmetric cones. Use this when the left and right
-            cone boundaries do not have equal half-angles. Defaults to (-45, 45) degrees.
+        lateral_angle_limits (tuple, optional): Lateral angle ``atan(x / z)`` [rad] of the first and
+            last column of the polar output, positive toward +x (increasing column index of
+            the Cartesian image), as in :func:`scan_convert_2d`. Unequal magnitudes describe
+            an asymmetric cone. Defaults to (-45, 45) degrees.
         interpolation_order (int): Order of interpolation to use (0 = nearest-neighbor,
             1 = linear, 2+ = spline). Matches the convention of `scipy.ndimage.map_coordinates`.
+        theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``. It measured angles
+            toward -x, so ``theta_range=(a, b)`` is ``lateral_angle_limits=(-b, -a)``.
 
     Returns:
         polar_matrix (Array): The image re-sampled in polar coordinates with shape
@@ -824,10 +982,11 @@ def cartesian_to_polar_matrix(
     """
     assert "float" in ops.dtype(cartesian_matrix), "Input image must be float type"
 
-    if theta_range is None:
-        theta_min, theta_max = -np.deg2rad(45), np.deg2rad(45)
-    else:
-        theta_min, theta_max = theta_range
+    lateral_angle_limits = _deprecated_mirrored_theta_range(
+        lateral_angle_limits, theta_range, "cartesian_to_polar_matrix", reverse=True
+    )
+    if lateral_angle_limits is None:
+        lateral_angle_limits = (-np.deg2rad(45), np.deg2rad(45))
 
     # Assume that polar grid is same shape as cartesian grid unless specified
     cartesian_rows, cartesian_cols = ops.shape(cartesian_matrix)
@@ -848,16 +1007,17 @@ def cartesian_to_polar_matrix(
 
     center_x, center_y = tip
 
-    # Polar sampling grid: rows are radius (0..r_max), columns are angle. The columns run from
-    # theta_max down to theta_min so the lateral axis of the polar image keeps the same
-    # left-right orientation as the Cartesian image.
+    # Polar sampling grid: rows are radius (0..r_max), columns are angle, from
+    # lateral_angle_limits[0] to lateral_angle_limits[1] as in the polar grid of zea.
     r = ops.linspace(0, r_max, polar_rows, dtype="float32")
-    theta = ops.linspace(theta_max, theta_min, polar_cols, dtype="float32")
+    theta = ops.linspace(
+        lateral_angle_limits[0], lateral_angle_limits[1], polar_cols, dtype="float32"
+    )
     r_grid, theta_grid = ops.meshgrid(r, theta, indexing="ij")
 
     # Cartesian pixel each (r, theta) samples from. The probe images "downwards" (+depth = +y),
-    # so depth = center_y + r cos(theta) and lateral = center_x - r sin(theta).
-    xq = center_x - r_grid * ops.sin(theta_grid)
+    # so depth = center_y + r cos(theta) and lateral = center_x + r sin(theta).
+    xq = center_x + r_grid * ops.sin(theta_grid)
     yq = center_y + r_grid * ops.cos(theta_grid)
     coords_for_interp = ops.stack([ops.ravel(yq), ops.ravel(xq)])
 
@@ -878,10 +1038,12 @@ def polar_to_cartesian_matrix(
     cartesian_shape: Tuple[int, int],
     tip: Union[Tuple[float, float], None] = None,
     r_max: Union[float, None] = None,
-    theta_range: Union[Tuple[float, float], None] = None,
+    theta_range=None,  # TODO: make lateral_angle_limits positional when theta_range is removed
     pitch: float = 1.0,
     fill_value: float = 0.0,
     order: int = 1,
+    *,
+    lateral_angle_limits: Union[Tuple[float, float], None] = None,
 ):
     """Resample a polar image onto a fixed Cartesian canvas with the apex at a chosen pixel.
 
@@ -893,21 +1055,22 @@ def polar_to_cartesian_matrix(
     the output grid is built.
 
     Args:
-        polar_matrix (tensor): Input polar image of shape ``(n_rho, n_theta)``, float type.
+        polar_matrix (tensor): Input polar image of shape ``(n_r, n_lateral_angles)``, float type.
         cartesian_shape (tuple): Output ``(rows, cols)`` = ``(n_z, n_x)``.
         tip (tuple, optional): ``(col, row)`` pixel location of the cone apex in the output.
             Defaults to the centre-top ``(cols / 2, 0)``.
         r_max (float, optional): Radius spanned by the polar image, in the same units as
             ``pitch`` (pixels by default). Defaults to ``rows``.
-        theta_range (tuple, optional): angular extent in radians. The *order* is significant:
-            it must match the column order of ``polar_matrix``. :func:`cartesian_to_polar_matrix`
-            lays its columns out from the larger to the smaller angle, so to invert it pass the
-            range reversed, i.e. ``(theta_max, theta_min)`` -- which is exactly what
-            :func:`polar_geometry_from_coords_for_interp` returns. Defaults to (45, -45) degrees.
+        lateral_angle_limits (tuple, optional): Lateral angle ``atan(x / z)`` [rad] of the first and
+            last column of ``polar_matrix``, positive toward +x (increasing column index of
+            the output). Pass the ``lateral_angle_limits`` given to
+            :func:`cartesian_to_polar_matrix` to invert it. Defaults to (-45, 45) degrees.
         pitch (float, optional): Output units per pixel (radial units of ``r_max``).
             Defaults to 1.0, i.e. ``tip`` and ``r_max`` are in pixels.
         fill_value (float, optional): Value for pixels outside the polar domain.
         order (int, optional): Spline interpolation order. Defaults to 1.
+        theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``. It measured angles
+            toward -x, so ``theta_range=(a, b)`` is ``lateral_angle_limits=(-a, -b)``.
 
     Returns:
         cartesian_matrix (Array): The polar image resampled onto the Cartesian canvas, with
@@ -915,16 +1078,19 @@ def polar_to_cartesian_matrix(
     """
     assert "float" in ops.dtype(polar_matrix), "Input image must be float type"
 
+    lateral_angle_limits = _deprecated_mirrored_theta_range(
+        lateral_angle_limits, theta_range, "polar_to_cartesian_matrix", reverse=False
+    )
     dtype = ops.dtype(polar_matrix)
-    n_rho, n_theta = ops.shape(polar_matrix)[-2], ops.shape(polar_matrix)[-1]
+    n_r, n_lateral_angles = ops.shape(polar_matrix)[-2], ops.shape(polar_matrix)[-1]
 
     coordinates = polar_to_cartesian_coordinates(
         cartesian_shape,
-        n_rho,
-        n_theta,
+        n_r,
+        n_lateral_angles,
         tip=tip,
         r_max=r_max,
-        theta_range=theta_range,
+        lateral_angle_limits=lateral_angle_limits,
         pitch=pitch,
         dtype=dtype,
     )
@@ -936,54 +1102,76 @@ def polar_to_cartesian_matrix(
 
 def polar_to_cartesian_coordinates(
     cartesian_shape: Tuple[int, int],
-    n_rho: int,
-    n_theta: int,
+    n_r: int | None = None,
+    n_lateral_angles: int | None = None,
     tip: Union[Tuple[float, float], None] = None,
     r_max: Union[float, None] = None,
-    theta_range: Union[Tuple[float, float], None] = None,
+    theta_range=None,  # TODO: make lateral_angle_limits positional when theta_range is removed
     pitch: float = 1.0,
     dtype: str = "float32",
+    *,
+    lateral_angle_limits: Union[Tuple[float, float], None] = None,
+    n_rho: int | None = None,
+    n_theta: int | None = None,
 ):
-    """(rho, theta) sampling grid that pins a polar cone's apex at pixel ``tip``.
+    """(radius, lateral angle) sampling grid that pins a polar cone's apex at pixel ``tip``.
 
     Shared core of :func:`polar_to_cartesian_matrix`: builds the fractional index grid that
-    resamples an ``(n_rho, n_theta)`` polar image onto a ``cartesian_shape`` canvas, with the
+    resamples an ``(n_r, n_lateral_angles)`` polar image onto a ``cartesian_shape`` canvas, with the
     apex at pixel ``tip`` and ``pitch`` units per pixel. Pass the result as ``coordinates`` to
     :func:`scan_convert_2d` (or the :class:`~zea.ops.ScanConvert` operation) to run the same
     resampling inside a pipeline. Unlike :func:`compute_scan_convert_2d_coordinates`, this uses
     the ``arctan2`` mapping in :func:`_polar_sampling_coordinates`, so it covers a full circle
-    rather than only a narrow (``|theta| < pi/2``) sector.
+    rather than only a narrow (lateral angle within ``pi/2``) sector.
 
     Args:
         cartesian_shape (tuple): Output ``(rows, cols)`` = ``(n_z, n_x)``.
-        n_rho (int): Radial samples of the polar image the indices address.
-        n_theta (int): Angular samples of the polar image the indices address.
+        n_r (int): Radial samples (rows) of the polar image the indices address.
+        n_lateral_angles (int): Angular samples (columns) of the polar image the indices address.
         tip (tuple, optional): ``(col, row)`` pixel location of the cone apex in the output.
             Defaults to the centre-top ``(cols / 2, 0)``.
         r_max (float, optional): Radius spanned by the polar image, in the same units as
             ``pitch`` (pixels by default). Defaults to ``rows``.
-        theta_range (tuple, optional): angular extent in radians; the order must match the
-            column order of the polar image. Defaults to (45, -45) degrees.
+        lateral_angle_limits (tuple, optional): Lateral angle ``atan(x / z)`` [rad] of the first and
+            last column of the polar image, positive toward +x (increasing column index of
+            the output). Defaults to (-45, 45) degrees.
         pitch (float, optional): Output units per pixel (radial units of ``r_max``).
             Defaults to 1.0, i.e. ``tip`` and ``r_max`` are in pixels.
         dtype (str, optional): Compute dtype for the axes. Defaults to ``"float32"``.
+        theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``. It measured angles
+            toward -x, so ``theta_range=(a, b)`` is ``lateral_angle_limits=(-a, -b)``.
+        n_rho (int, optional): Deprecated, use ``n_r``.
+        n_theta (int, optional): Deprecated, use ``n_lateral_angles``.
 
     Returns:
         coords (Array): ``(2, cols, rows)`` stack of ``[rho_idx, theta_idx]`` sampling indices.
     """
+    caller = "polar_to_cartesian_coordinates"
+    n_r = deprecated_alias(n_r, n_rho, "n_rho", "n_r", caller)
+    n_lateral_angles = deprecated_alias(
+        n_lateral_angles, n_theta, "n_theta", "n_lateral_angles", caller
+    )
+    if n_r is None or n_lateral_angles is None:
+        raise TypeError(f"{caller}() requires n_r and n_lateral_angles.")
+
     cart_rows, cart_cols = cartesian_shape
     if tip is None:
         tip = (cart_cols / 2, 0.0)
     if r_max is None:
         r_max = cart_rows
-    if theta_range is None:
-        theta_range = (np.deg2rad(45), -np.deg2rad(45))
+    lateral_angle_limits = _deprecated_mirrored_theta_range(
+        lateral_angle_limits, theta_range, "polar_to_cartesian_coordinates", reverse=False
+    )
+    if lateral_angle_limits is None:
+        lateral_angle_limits = (-np.deg2rad(45), np.deg2rad(45))
 
     tip_x, tip_y = tip
-    rho = ops.linspace(0.0, r_max, n_rho, dtype=dtype)
-    theta = ops.linspace(theta_range[0], theta_range[1], n_theta, dtype=dtype)
+    rho = ops.linspace(0.0, r_max, n_r, dtype=dtype)
+    theta = ops.linspace(
+        lateral_angle_limits[0], lateral_angle_limits[1], n_lateral_angles, dtype=dtype
+    )
 
-    x_vec = (tip_x - ops.cast(ops.arange(cart_cols), dtype)) * pitch
+    x_vec = (ops.cast(ops.arange(cart_cols), dtype) - tip_x) * pitch
     z_vec = (ops.cast(ops.arange(cart_rows), dtype) - tip_y) * pitch
 
     return _polar_sampling_coordinates(x_vec, z_vec, rho, theta)
@@ -992,11 +1180,13 @@ def polar_to_cartesian_coordinates(
 def inverse_scan_convert_2d(
     cartesian_image,
     fill_value=0.0,
-    theta_range=None,
+    theta_range=None,  # TODO: make lateral_angle_limits positional when theta_range is removed
     output_size=None,
     interpolation_order=1,
     find_scan_cone=True,
     image_range: tuple | None = None,
+    *,
+    lateral_angle_limits=None,
 ):
     """
     Convert a Cartesian-format ultrasound image to a polar representation.
@@ -1009,8 +1199,9 @@ def inverse_scan_convert_2d(
         cartesian_image (tensor): 2D image array in Cartesian coordinates of type float.
         fill_value (float): Value used to fill regions outside the original image
             during interpolation.
-        theta_range (tuple, optional): ``(theta_min, theta_max)`` angular extent of the polar
-            grid in radians, allowing asymmetric cones. Defaults to (-45, 45) degrees.
+        lateral_angle_limits (tuple, optional): Lateral angle ``atan(x / z)`` [rad] of the first and
+            last column of the polar image, positive toward +x, as in :func:`scan_convert_2d`.
+            Unequal magnitudes describe an asymmetric cone. Defaults to (-45, 45) degrees.
         output_size (tuple, optional): Shape (rows, cols) of the resulting polar image.
             If None, the shape of the input image is used.
         interpolation_order (int): Order of interpolation used in resampling
@@ -1021,10 +1212,15 @@ def inverse_scan_convert_2d(
             and centered.
         image_range (tuple, optional): Tuple (vmin, vmax) for display scaling
             when detecting the scan cone.
+        theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``. It measured angles
+            toward -x, so ``theta_range=(a, b)`` is ``lateral_angle_limits=(-b, -a)``.
 
     Returns:
         polar_image (Array): 2D image in polar coordinates (sector-shaped scan).
     """
+    lateral_angle_limits = _deprecated_mirrored_theta_range(
+        lateral_angle_limits, theta_range, "inverse_scan_convert_2d", reverse=True
+    )
 
     if find_scan_cone:
         assert image_range is not None, "image_range must be provided when find_scan_cone is True"
@@ -1033,131 +1229,156 @@ def inverse_scan_convert_2d(
     polar_image = cartesian_to_polar_matrix(
         cartesian_image,
         fill_value=fill_value,
-        theta_range=theta_range,
+        lateral_angle_limits=lateral_angle_limits,
         polar_shape=output_size,
         interpolation_order=interpolation_order,
     )
     return polar_image
 
 
-def frustum_convert_rtp2xyz(rho, theta, phi):
-    """Convert coordinates from (rho, theta, phi) space to (X,Y,Z) space using
-    the frustum coordinate conversion.
+def frustum_to_xyz(radius, lateral_angle, elevation_angle):
+    """Convert frustum coordinates (radius, lateral angle, elevation angle) to (x, y, z).
 
-    Angles are defined in radians.
+    The angles are projections onto the x-z and y-z planes, not the spherical angles of
+    the transmits (see :ref:`angle-conventions`).
 
     Args:
-        rho (ndarray): Radial coordinates of the points to convert.
-        theta (ndarray): Theta coordinates of the points to convert.
-        phi (ndarray): Phi coordinates of the points to convert.
+        radius (ndarray): Radial coordinates of the points to convert.
+        lateral_angle (ndarray): Lateral angles ``atan(x / z)`` [rad].
+        elevation_angle (ndarray): Elevation angles ``atan(y / z)`` [rad].
 
     Returns:
         x (ndarray): X coordinates of the converted points.
         y (ndarray): Y coordinates of the converted points.
         z (ndarray): Z coordinates of the converted points.
     """
-    if ops.size(rho) != ops.size(theta) or ops.size(rho) != ops.size(phi):
-        raise ValueError("Number of elements in rho, theta, and phi should be the same")
+    if ops.size(radius) != ops.size(lateral_angle) or ops.size(radius) != ops.size(elevation_angle):
+        raise ValueError(
+            "Number of elements in radius, lateral_angle and elevation_angle should be the same"
+        )
 
-    z = rho / ops.sqrt(1 + ops.tan(theta) ** 2 + ops.tan(phi) ** 2)
-    x = z * ops.tan(theta)
-    y = z * ops.tan(phi)
+    z = radius / ops.sqrt(1 + ops.tan(lateral_angle) ** 2 + ops.tan(elevation_angle) ** 2)
+    x = z * ops.tan(lateral_angle)
+    y = z * ops.tan(elevation_angle)
 
     return x, y, z
 
 
-def frustum_convert_rt2xz(rho, theta):
-    """Convert coordinates from (rho, theta) space to (X,Z) space using
-    the frustum coordinate conversion.
-
-    Angles are defined in radians.
+def frustum_to_xz(radius, lateral_angle):
+    """Convert polar coordinates (radius, lateral angle) to (x, z): the 2D case of
+    :func:`frustum_to_xyz`, at elevation angle 0.
 
     Args:
-        rho (ndarray): Radial coordinates of the points to convert.
-        theta (ndarray): Theta coordinates of the points to convert.
+        radius (ndarray): Radial coordinates of the points to convert.
+        lateral_angle (ndarray): Lateral angles ``atan(x / z)`` [rad], positive toward +x.
 
     Returns:
         x (ndarray): X coordinates of the converted points.
         z (ndarray): Z coordinates of the converted points.
     """
-    if ops.size(rho) != ops.size(theta):
-        raise ValueError("Number of elements in rho and theta should be the same")
+    if ops.size(radius) != ops.size(lateral_angle):
+        raise ValueError("Number of elements in radius and lateral_angle should be the same")
 
-    z = rho / ops.sqrt(1 + ops.tan(theta) ** 2)
-    x = z * ops.tan(theta)
+    z = radius / ops.sqrt(1 + ops.tan(lateral_angle) ** 2)
+    x = z * ops.tan(lateral_angle)
 
     return x, z
 
 
-def frustum_convert_xz2rt(x, z, theta_limits):
-    """Convert coordinates from (X,Z) space to (rho, theta) space using
-    the frustum coordinate conversion.
-
-    Angles are defined in radians.
+def xz_to_frustum(x, z, lateral_angle_limits):
+    """Convert (x, z) to polar coordinates (radius, lateral angle), the inverse of
+    :func:`frustum_to_xz`.
 
     Args:
         x (ndarray): X coordinates of the points to convert.
         z (ndarray): Z coordinates of the points to convert.
-        theta_limits (list): Theta limits of the original volume. Any
+        lateral_angle_limits (list): Lateral angle limits of the original image. Any
             point that resides outside of these limits is potentially
             undefined, and therefore, the radial value for these points is
             made to be -1.
 
     Returns:
-        rho (ndarray): Radial coordinates of the converted points.
-        theta (ndarray): Theta coordinates of the converted points.
+        radius (ndarray): Radial coordinates of the converted points.
+        lateral_angle (ndarray): Lateral angles ``atan(x / z)`` [rad].
     """
     if ops.size(x) != ops.size(z):
         raise ValueError("Number of elements in x and z should be the same")
 
-    rho = ops.sqrt(x**2 + z**2)
-    theta = ops.arctan2(x, z)
+    radius = ops.sqrt(x**2 + z**2)
+    lateral_angle = ops.arctan2(x, z)
 
-    rho = ops.where(
-        (rho < 0) | (theta < theta_limits[0]) | (theta > theta_limits[1]),
+    radius = ops.where(
+        (radius < 0)
+        | (lateral_angle < lateral_angle_limits[0])
+        | (lateral_angle > lateral_angle_limits[1]),
         -1,
-        rho,
+        radius,
     )
 
-    return rho, theta
+    return radius, lateral_angle
 
 
-def frustum_convert_xyz2rtp(x, y, z, theta_limits, phi_limits):
-    """Convert coordinates from (X,Y,Z) space to (rho, theta, phi) space using
-    the frustum coordinate conversion.
-
-    Angles are defined in radians.
+def xyz_to_frustum(x, y, z, lateral_angle_limits, elevation_angle_limits):
+    """Convert (x, y, z) to frustum coordinates (radius, lateral angle, elevation angle),
+    the inverse of :func:`frustum_to_xyz`.
 
     Args:
         x (ndarray): X coordinates of the points to convert.
         y (ndarray): Y coordinates of the points to convert.
         z (ndarray): Z coordinates of the points to convert.
-        tlimits, plimits:
-            Theta and phi limits, respectively, of the original volume. Any
+        lateral_angle_limits, elevation_angle_limits:
+            Lateral and elevation angle limits, respectively, of the original volume. Any
             point that resides outside of these limits is potentially
             undefined, and therefore, the radial value for these points is
             made to be -1.
 
     Returns:
-        rho (ndarray): Radial coordinates of the converted points.
-        theta (ndarray): Theta coordinates of the converted points.
-        phi (ndarray): Phi coordinates of the converted points.
+        radius (ndarray): Radial coordinates of the converted points.
+        lateral_angle (ndarray): Lateral angles ``atan(x / z)`` [rad].
+        elevation_angle (ndarray): Elevation angles ``atan(y / z)`` [rad].
     """
     if ops.size(x) != ops.size(y) or ops.size(x) != ops.size(z):
         raise ValueError("Number of elements in x, y, and z should be the same")
 
-    rho = ops.sqrt(x**2 + y**2 + z**2)
-    theta = ops.arctan2(x, z)
-    phi = ops.arctan2(y, z)
+    radius = ops.sqrt(x**2 + y**2 + z**2)
+    lateral_angle = ops.arctan2(x, z)
+    elevation_angle = ops.arctan2(y, z)
 
-    rho = ops.where(
-        (rho < 0)
-        | (theta < theta_limits[0])
-        | (theta > theta_limits[1])
-        | (phi < phi_limits[0])
-        | (phi > phi_limits[1]),
+    radius = ops.where(
+        (radius < 0)
+        | (lateral_angle < lateral_angle_limits[0])
+        | (lateral_angle > lateral_angle_limits[1])
+        | (elevation_angle < elevation_angle_limits[0])
+        | (elevation_angle > elevation_angle_limits[1]),
         -1,
-        rho,
+        radius,
     )
 
-    return rho, theta, phi
+    return radius, lateral_angle, elevation_angle
+
+
+@deprecated(replacement="frustum_to_xyz")
+def frustum_convert_rtp2xyz(rho, theta, phi):
+    """Deprecated, use :func:`frustum_to_xyz` (``theta`` is its ``lateral_angle`` and
+    ``phi`` its ``elevation_angle``)."""
+    return frustum_to_xyz(rho, theta, phi)
+
+
+@deprecated(replacement="frustum_to_xz")
+def frustum_convert_rt2xz(rho, theta):
+    """Deprecated, use :func:`frustum_to_xz` (``theta`` is its ``lateral_angle``)."""
+    return frustum_to_xz(rho, theta)
+
+
+@deprecated(replacement="xz_to_frustum")
+def frustum_convert_xz2rt(x, z, theta_limits):
+    """Deprecated, use :func:`xz_to_frustum` (``theta_limits`` is its
+    ``lateral_angle_limits``)."""
+    return xz_to_frustum(x, z, theta_limits)
+
+
+@deprecated(replacement="xyz_to_frustum")
+def frustum_convert_xyz2rtp(x, y, z, theta_limits, phi_limits):
+    """Deprecated, use :func:`xyz_to_frustum` (``theta_limits`` is its
+    ``lateral_angle_limits`` and ``phi_limits`` its ``elevation_angle_limits``)."""
+    return xyz_to_frustum(x, y, z, theta_limits, phi_limits)
