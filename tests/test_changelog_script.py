@@ -1,8 +1,8 @@
 """Tests for .github/scripts/changelog.py, which the release workflows use.
 
 Those workflows only run at release time, so these guard the parts a release
-depends on: cutting "Current" into a version, rendering release notes, and the
-check that a pull request adds an entry.
+depends on: writing the changelog fragments into a version, rendering release
+notes, and the check that a pull request adds a fragment.
 """
 
 import importlib.util
@@ -27,29 +27,12 @@ Intro text.
    - How-to comment with a bullet, which is not an entry.
 """
 
-ENTRY = "- :class:`zea.ops.Normalize` clips its output (:gh:`681` by :user:`someone`)"
-
-# A minimal inventory: Normalize is documented, anything else is not.
-INVENTORY = {
-    "zea.ops.Normalize": [("py:class", "_autosummary/zea.ops.html#zea.ops.Normalize", "-")]
-}
-
-
-def make_changelog(current_fixed=""):
-    return f"""{PREAMBLE}
+CHANGELOG = f"""{PREAMBLE}
 
 Current
 -------
 
-New Features
-^^^^^^^^^^^^
-
-Changed
-^^^^^^^
-
-Fixed
-^^^^^
-{current_fixed}
+.. changelog-current::
 
 
 v0.1.8 (2026-10-01)
@@ -60,67 +43,113 @@ Fixed
 - An older fix (:gh:`637` by :user:`someone`)
 """
 
+ENTRY = "- :class:`zea.ops.Normalize` clips its output (:gh:`681` by :user:`someone`)"
+
+# A minimal inventory: Normalize is documented, anything else is not.
+INVENTORY = {
+    "zea.ops.Normalize": [("py:class", "_autosummary/zea.ops.html#zea.ops.Normalize", "-")]
+}
+
 
 @pytest.fixture
-def changelog_file(tmp_path, monkeypatch):
-    """Point the script at a changelog in a temporary directory, and keep it offline."""
+def changes(tmp_path, monkeypatch):
+    """Point the script at a changelog and fragments in a temporary directory, offline.
+
+    Returns the fragments directory, which has a README like the real one.
+    """
     path = tmp_path / "changelog.rst"
+    path.write_text(CHANGELOG)
+    changes = tmp_path / "changes"
+    changes.mkdir()
+    (changes / "README.md").write_text("# Changelog fragments\n")
     monkeypatch.setattr(changelog, "CHANGELOG", path)
+    monkeypatch.setattr(changelog, "CHANGES", changes)
     monkeypatch.setattr(changelog, "load_inventory", lambda: INVENTORY)
-    return path
+    return changes
 
 
-def test_release_moves_current_under_new_version(changelog_file):
-    changelog_file.write_text(make_changelog(ENTRY))
+def add(changes, name, text):
+    (changes / name).write_text(text + "\n")
+
+
+def test_release_writes_fragments_under_new_version(changes):
+    add(changes, "681.fixed.rst", ENTRY)
+    add(changes, "700.feature.rst", "- A feature (:gh:`700` by :user:`a`)")
+    add(
+        changes,
+        "690.feature.rst",
+        "- First (:gh:`690` by :user:`b`)\n- Second (:gh:`690` by :user:`b`)",
+    )
     changelog.release("0.1.9", "2026-11-05")
 
-    _, sections = changelog.split_sections(changelog_file.read_text())
-    titles = [title for title, _ in sections]
-    assert titles == ["Current", "v0.1.9 (2026-11-05)", "v0.1.8 (2026-10-01)"]
+    _, sections = changelog.split_sections(changelog.CHANGELOG.read_text())
+    assert [title for title, _ in sections] == [
+        "Current",
+        "v0.1.9 (2026-11-05)",
+        "v0.1.8 (2026-10-01)",
+    ]
+    # Current keeps rendering the fragments of the next release.
+    assert sections[0][1] == ".. changelog-current::"
+    # Subsections in their usual order, entries by PR number, absent ones left out.
+    assert sections[1][1] == (
+        "New Features\n^^^^^^^^^^^^\n"
+        "- First (:gh:`690` by :user:`b`)\n- Second (:gh:`690` by :user:`b`)\n"
+        "- A feature (:gh:`700` by :user:`a`)\n\n"
+        f"Fixed\n^^^^^\n{ENTRY}"
+    )
+    # The fragments are gone; the README stays.
+    assert [path.name for path in changes.iterdir()] == ["README.md"]
 
-    current, released = sections[0][1], sections[1][1]
-    assert not changelog.entries(current)
-    assert "Changed" in current  # a fresh Current has all subsections
-    assert ENTRY in released
-    assert "New Features" not in released  # empty subsections are dropped
 
-
-def test_release_leaves_rest_of_file_unchanged(changelog_file):
-    before = make_changelog(ENTRY)
-    changelog_file.write_text(before)
+def test_release_leaves_rest_of_file_unchanged(changes):
+    add(changes, "681.fixed.rst", ENTRY)
     changelog.release("0.1.9", "2026-11-05")
-    after = changelog_file.read_text()
+    after = changelog.CHANGELOG.read_text()
 
     assert after.startswith(PREAMBLE)
-    assert after.endswith(before[before.index("v0.1.8") :])
+    assert after.endswith(CHANGELOG[CHANGELOG.index("v0.1.8") :])
 
 
-@pytest.mark.parametrize(
-    "current_fixed",
-    [
-        pytest.param("", id="empty"),
-        pytest.param("..\n   - A commented-out draft entry", id="only-comments"),
-        pytest.param("  .. draft\n     - An indented commented-out entry", id="indented-comment"),
-        pytest.param(".. code-block:: rst\n\n   - An example entry", id="code-block"),
-    ],
-)
-def test_release_refuses_without_entries(changelog_file, current_fixed):
-    changelog_file.write_text(make_changelog(current_fixed))
-    with pytest.raises(SystemExit, match="no entries"):
+def test_release_refuses_without_fragments(changes):
+    with pytest.raises(SystemExit, match="no changelog fragments"):
+        changelog.release("0.1.9", "2026-11-05")
+    assert changelog.CHANGELOG.read_text() == CHANGELOG
+
+
+def test_without_a_fragments_directory(changes):
+    """A missing fragments directory means no fragments, not a crash."""
+    (changes / "README.md").unlink()
+    changes.rmdir()
+    assert changelog.fragments() == ([], [])
+    with pytest.raises(SystemExit, match="no changelog fragments"):
         changelog.release("0.1.9", "2026-11-05")
 
 
-def test_release_refuses_existing_version(changelog_file):
-    changelog_file.write_text(make_changelog(ENTRY))
+def test_release_refuses_invalid_fragments(changes):
+    add(changes, "681.fixed.rst", ENTRY)
+    add(changes, "682.fixed.rst", "- No attribution")
+    with pytest.raises(SystemExit, match="682.fixed.rst"):
+        changelog.release("0.1.9", "2026-11-05")
+    assert changelog.CHANGELOG.read_text() == CHANGELOG
+    assert (changes / "681.fixed.rst").exists()
+
+
+def test_release_refuses_existing_version(changes):
+    add(changes, "681.fixed.rst", ENTRY)
     with pytest.raises(SystemExit, match="already has a section"):
         changelog.release("0.1.8", "2026-11-05")
 
 
-def test_pre_release_leaves_changelog_unchanged(changelog_file):
-    text = make_changelog(ENTRY)
-    changelog_file.write_text(text)
+def test_pre_release_leaves_changelog_and_fragments_unchanged(changes):
+    add(changes, "681.fixed.rst", ENTRY)
     changelog.release("0.2.0rc1", "2026-11-05")
-    assert changelog_file.read_text() == text
+    assert changelog.CHANGELOG.read_text() == CHANGELOG
+    assert (changes / "681.fixed.rst").exists()
+
+
+def test_render_current_strips_comments(changes):
+    add(changes, "681.fixed.rst", f"..\n   A note to reviewers.\n\n{ENTRY}")
+    assert changelog.render_current() == f"Fixed\n^^^^^\n{ENTRY}"
 
 
 def test_rst_to_markdown():
@@ -139,87 +168,98 @@ def test_rst_to_markdown():
     )
 
 
-def test_notes_of_released_and_pre_release_versions(changelog_file, capsys):
-    changelog_file.write_text(make_changelog(ENTRY))
-
+def test_notes_of_released_and_pre_release_versions(changes, capsys):
     changelog.notes("0.1.8", None)
     assert capsys.readouterr().out == (
         "### Fixed\n- An older fix ([#637](https://github.com/tue-bmd/zea/pull/637) by @someone)\n"
     )
 
-    # A pre-release has no section yet, so its notes come from Current.
+    # A pre-release has no section, so its notes come from the fragments.
+    with pytest.raises(SystemExit, match="no changelog entries"):
+        changelog.notes("0.2.0rc1", "latest")
+    add(changes, "681.fixed.rst", ENTRY)
     changelog.notes("0.2.0rc1", "latest")
-    assert "/en/latest/" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.startswith(
+        "### Fixed\n- [`zea.ops.Normalize`](https://zea.readthedocs.io/en/latest/"
+    )
 
     with pytest.raises(SystemExit, match="no section"):
         changelog.notes("0.1.9", None)
 
 
-def test_check_requires_a_new_entry_under_current(changelog_file, tmp_path):
-    base = tmp_path / "base.rst"
-    base.write_text(make_changelog())
+def test_check_requires_a_fragment_of_the_pr(changes):
+    with pytest.raises(SystemExit, match="no fragment changes/681"):
+        changelog.check(681)
 
-    # No change, or only a change outside Current, does not pass.
-    changelog_file.write_text(make_changelog().replace("An older fix", "An edited older fix"))
-    with pytest.raises(SystemExit, match="no new entry"):
-        changelog.check(base)
+    # Another PR's fragment does not count.
+    add(changes, "700.fixed.rst", "- Another fix (:gh:`700` by :user:`b`)")
+    with pytest.raises(SystemExit, match="no fragment"):
+        changelog.check(681)
 
-    changelog_file.write_text(make_changelog(ENTRY))
-    changelog.check(base)
-
-    # A base branch without a changelog counts as an empty one.
-    changelog.check(tmp_path / "missing.rst")
-
-    # Rewording an entry already under Current is not a new entry; adding one is.
-    base.write_text(make_changelog(ENTRY))
-    changelog_file.write_text(make_changelog(ENTRY.replace("clips", "now clips")))
-    with pytest.raises(SystemExit, match="no new entry"):
-        changelog.check(base)
-    changelog_file.write_text(make_changelog(f"{ENTRY}\n- Another fix (:gh:`700` by :user:`b`)"))
-    changelog.check(base)
+    add(changes, "681.fixed.rst", ENTRY)
+    changelog.check(681)
 
 
 @pytest.mark.parametrize(
     "attribution",
     [
         "(by :user:`someone`)",
-        "(#689 by @someone)",
-        "(:gh:`689`)",
-        "(:gh:`689` by someone)",
+        "(#681 by @someone)",
+        "(:gh:`681`)",
+        "(:gh:`681` by someone)",
         "",
     ],
 )
-def test_check_requires_pr_and_author(changelog_file, tmp_path, attribution):
-    base = tmp_path / "base.rst"
-    base.write_text(make_changelog())
-    changelog_file.write_text(make_changelog(f"- A fix {attribution}".rstrip()))
-    with pytest.raises(SystemExit, match="end each new entry with"):
-        changelog.check(base)
+def test_check_requires_pr_and_author(changes, attribution):
+    add(changes, "681.fixed.rst", f"- A fix {attribution}".rstrip())
+    with pytest.raises(SystemExit, match="end the entry with"):
+        changelog.check(681)
 
 
 @pytest.mark.parametrize(
     "attribution",
     [
-        "(:gh:`689` by :user:`someone`)",
-        "(:gh:`689` by :user:`a` and :user:`b`)",
-        "(:gh:`1` and :gh:`2` by :user:`a`, :gh:`3` by :user:`b`)",
+        "(:gh:`681` by :user:`someone`)",
+        "(:gh:`681` by :user:`a` and :user:`b`)",
+        "(:gh:`1` and :gh:`681` by :user:`a`, :gh:`3` by :user:`b`)",
     ],
 )
-def test_check_accepts_pr_and_author(changelog_file, tmp_path, attribution):
-    base = tmp_path / "base.rst"
-    base.write_text(make_changelog())
-    changelog_file.write_text(make_changelog(f"- A fix {attribution}"))
-    changelog.check(base)
+def test_check_accepts_pr_and_author(changes, attribution):
+    add(changes, "681.fixed.rst", f"- A fix {attribution}")
+    changelog.check(681)
 
 
-def test_check_accepts_a_wrapped_entry(changelog_file, tmp_path):
+def test_check_requires_the_fragment_to_cite_its_pr(changes):
+    """Catches a fragment copied from another PR, or a typo in its name."""
+    add(changes, "681.fixed.rst", "- A fix (:gh:`618` by :user:`someone`)")
+    with pytest.raises(SystemExit, match="does not cite its own pull request"):
+        changelog.check(681)
+
+
+def test_check_accepts_a_wrapped_entry(changes):
     """RST lets a bullet wrap onto indented lines; the attribution may be on the last one."""
-    base = tmp_path / "base.rst"
-    base.write_text(make_changelog())
-    changelog_file.write_text(
-        make_changelog("- A long fix that wraps\n  onto the next line (:gh:`1` by :user:`a`)")
+    add(
+        changes,
+        "681.fixed.rst",
+        "- A long fix that wraps\n  onto the next line (:gh:`681` by :user:`a`)",
     )
-    changelog.check(base)
+    changelog.check(681)
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        pytest.param("", "has no entries", id="empty"),
+        pytest.param("..\n   - A commented-out entry", "has no entries", id="only-comments"),
+        pytest.param(f"Fixed\n^^^^^\n{ENTRY}", "has a heading", id="heading"),
+        pytest.param(f"A paragraph.\n\n{ENTRY}", "not a bullet", id="paragraph"),
+    ],
+)
+def test_check_rejects_malformed_fragments(changes, text, problem):
+    add(changes, "681.fixed.rst", text)
+    with pytest.raises(SystemExit, match=problem):
+        changelog.check(681)
 
 
 def test_entries_join_wrapped_lines():
@@ -227,18 +267,29 @@ def test_entries_join_wrapped_lines():
     assert changelog.entries(body) == ["- One that wraps onto a second line", "- Another"]
 
 
-def test_lint_requires_every_entry_to_be_attributed(changelog_file):
-    """Unlike `check`, `lint` also catches an edit that breaks an existing entry."""
-    changelog_file.write_text(make_changelog(ENTRY))
+def test_lint(changes):
+    """Unlike `check`, `lint` covers every fragment and the released entries too."""
+    changelog.lint()
+    add(changes, "681.fixed.rst", ENTRY)
     changelog.lint()
 
-    changelog_file.write_text(make_changelog(ENTRY).replace("(:gh:`637`", "(:gh:637"))
+    add(changes, "682.fix.rst", ENTRY)
+    with pytest.raises(SystemExit, match=r"682.fix.rst: not a fragment"):
+        changelog.lint()
+    (changes / "682.fix.rst").unlink()
+
+    add(changes, "683.changed.rst", "- No attribution")
+    with pytest.raises(SystemExit, match="683.changed.rst: end the entry with"):
+        changelog.lint()
+    (changes / "683.changed.rst").unlink()
+
+    changelog.CHANGELOG.write_text(CHANGELOG.replace("(:gh:`637`", "(:gh:637"))
     with pytest.raises(SystemExit, match="An older fix"):
         changelog.lint()
 
 
-def test_every_entry_in_the_changelog_is_attributed():
-    """The real changelog follows the format the check enforces on new entries."""
+def test_the_real_changelog_and_fragments_pass_lint():
+    """The real changelog and fragments follow the format the check enforces."""
     changelog.lint()
 
 
@@ -264,19 +315,17 @@ def test_load_inventory(tmp_path):
     assert changelog.load_inventory((tmp_path / "missing.inv").as_uri()) == {}
 
 
-def test_command_line(changelog_file, tmp_path, monkeypatch, capsys):
+def test_command_line(changes, monkeypatch, capsys):
     def run(*args):
         monkeypatch.setattr(sys, "argv", ["changelog.py", *args])
         changelog.main()
 
-    changelog_file.write_text(make_changelog(ENTRY))
-    base = tmp_path / "base.rst"
-    base.write_text(make_changelog())
+    add(changes, "681.fixed.rst", ENTRY)
 
-    run("check", str(base))
+    run("check", "681")
     run("lint")
     run("release", "v0.1.9", "--date", "2026-11-05")
-    assert "v0.1.9 (2026-11-05)" in changelog_file.read_text()
+    assert "v0.1.9 (2026-11-05)" in changelog.CHANGELOG.read_text()
 
     capsys.readouterr()
     run("notes", "0.1.9", "--docs-version", "latest")

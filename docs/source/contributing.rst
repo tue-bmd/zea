@@ -322,25 +322,29 @@ See the `README.md <https://github.com/tue-bmd/zea/blob/main/docs/README.md>`_ f
 6. Log your changes
 ~~~~~~~~~~~~~~~~~~~
 
-Add a line about your change to the :doc:`changelog` in `docs/source/changelog.rst
-<https://github.com/tue-bmd/zea/blob/main/docs/source/changelog.rst>`_. Put it under the
-**Current** section, in the subsection that fits: **New Features**, **Changed** or **Fixed**.
-The release notes are generated from these entries, so write them for users: what changed and
-how it affects them, in one or two sentences.
+Describe your change for the :doc:`changelog` in a new file in `docs/source/changes
+<https://github.com/tue-bmd/zea/tree/main/docs/source/changes>`_, named after your pull
+request and the kind of change: ``<PR number>.feature.rst`` (**New Features**),
+``<PR number>.changed.rst`` (**Changed**) or ``<PR number>.fixed.rst`` (**Fixed**). Do not
+edit ``changelog.rst`` itself: every pull request gets its own file, so they never conflict.
+The docs list these files under **Current**, and the release notes are generated from them,
+so write them for users: what changed and how it affects them, in one or two sentences.
 
+- Write each entry as one bullet. A pull request with more than one change can put several
+  bullets in a file, or add files of more than one kind.
 - Reference the API with roles, such as ``:class:`zea.ops.Normalize``` or ``:func:`zea.func.vmap```,
   so the entry links to its documentation.
 - End with the pull request number and your GitHub handle: ``(:gh:`681` by :user:`your-handle`)``.
-  You can add the number once the pull request is open.
+  Open the pull request first to get its number.
 - Start breaking changes with "(Breaking)". Deprecations go under **Changed**, starting with "Deprecate".
+
+For example, ``docs/source/changes/681.fixed.rst``:
 
 .. code-block:: rst
 
-   Fixed
-   ^^^^^
    - :class:`zea.ops.Normalize` clips its output instead of its input, so results stay within ``output_range`` (:gh:`681` by :user:`tristan-deep`)
 
-A check on each pull request looks for a changelog entry that ends with the pull request number and your handle. Changes that users will not notice,
+A check on each pull request looks for a file named after the pull request, with entries that end with its number and your handle. Changes that users will not notice,
 such as CI, tooling or refactors, need none: a maintainer labels the pull request
 ``skip changelog`` (``dev`` and ``documentation`` work as well).
 
