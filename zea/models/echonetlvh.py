@@ -80,15 +80,15 @@ class EchoNetLVH(BaseModel):
         """
         assert len(ops.shape(inputs)) == 4
 
-        # The network takes 3 channels; Keras >= 3.16 no longer broadcasts a single one
-        if ops.shape(inputs)[-1] == 1:
-            inputs = ops.repeat(inputs, 3, axis=-1)
-
         # Store original dimensions for output resizing
         original_size = ops.shape(inputs)[1:3]
 
         # Resize to network input size
         inputs_resized = ops.image.resize(inputs, size=(224, 224))
+
+        # The network takes 3 channels; Keras >= 3.16 no longer broadcasts a single one
+        if ops.shape(inputs_resized)[-1] == 1:
+            inputs_resized = ops.repeat(inputs_resized, 3, axis=-1)
 
         # Get network predictions
         logits = self.network(inputs_resized)
