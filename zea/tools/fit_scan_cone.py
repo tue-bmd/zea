@@ -10,8 +10,8 @@ This module provides functionality to:
 4. Crop and center the image around the cone
 5. Visualize the detected cone and its parameters
 6. Detect the scan frustum of a 3-D volume (:func:`detect_frustum_parameters`), so it can be
-   resampled onto a polar ``(rho, theta, phi)`` grid, and tell whether the sector is a pyramid
-   or a fan of tilted 2-D sectors
+   resampled onto a polar ``(radius, lateral angle, elevation angle)`` grid, and tell whether
+   the sector is a pyramid or a fan of tilted 2-D sectors
 """
 
 import argparse
@@ -622,18 +622,18 @@ def _edge_widening(mask, apex, spacing, rho_max, axis, min_points, n_bins=16):
     return float(np.mean(exponents)) if exponents else float("nan")
 
 
-def _classify_sector(theta_widening, phi_widening, tolerance=0.5):
+def _classify_sector(lateral_widening, elevation_widening, tolerance=0.5):
     """Name the sector shape from the edge widening exponents of :func:`_edge_widening`.
 
-    A pyramid has exponents ``(0, 0)`` and a fan of azimuth sectors tilted in elevation
+    A pyramid has exponents ``(0, 0)`` and a fan of 2-D sectors tilted in elevation
     ``(1, 0)``. Anything else, or an exponent that could not be measured, is ``"unknown"``.
     """
-    if not (np.isfinite(theta_widening) and np.isfinite(phi_widening)):
+    if not (np.isfinite(lateral_widening) and np.isfinite(elevation_widening)):
         return "unknown"
-    if abs(phi_widening) < tolerance:
-        if abs(theta_widening) < tolerance:
+    if abs(elevation_widening) < tolerance:
+        if abs(lateral_widening) < tolerance:
             return "pyramid"
-        if abs(theta_widening - 1) < tolerance:
+        if abs(lateral_widening - 1) < tolerance:
             return "fan"
     return "unknown"
 
@@ -648,15 +648,16 @@ def detect_frustum_parameters(
     """Detect the scan frustum of a scan-converted 3-D ultrasound volume.
 
     This is the 3-D counterpart of :func:`detect_cone_parameters`. Seen from its apex, the
-    imaging sector of a volumetric scan spans a range of azimuth angles ``theta`` and elevation
-    angles ``phi`` and is closed at depth by a spherical cap. This function estimates the apex
-    and these ranges in the frustum convention of :func:`zea.display.frustum_convert_rtp2xyz`
-    (``tan(theta) = x / z``, ``tan(phi) = y / z``), so the volume can be resampled onto a polar
-    ``(rho, theta, phi)`` grid and scan converted back with :func:`zea.display.scan_convert_3d`.
+    imaging sector of a volumetric scan spans a range of lateral angles ``atan(x / z)`` and
+    elevation angles ``atan(y / z)`` and is closed at depth by a spherical cap. This function
+    estimates the apex and these ranges in the frustum convention of
+    :func:`zea.display.frustum_to_xyz`, so the volume can be resampled onto a polar
+    ``(radius, lateral angle, elevation angle)`` grid and scan converted back with
+    :func:`zea.display.scan_convert_3d`.
 
     The volume is indexed ``(z, x, y)``, as for 3-D maps in the zea format: depth along the first
-    axis, with the apex at the top (towards index 0, possibly above the volume), azimuth along
-    the second axis and elevation along the third.
+    axis, with the apex at the top (towards index 0, possibly above the volume), the lateral
+    direction along the second axis and elevation along the third.
 
     The detection works on silhouettes, which keeps it as simple as the 2-D case:
 
@@ -676,21 +677,22 @@ def detect_frustum_parameters(
     The fitted faces pass through the centres of the outermost data voxels, as in the 2-D case,
     so samples on the boundary of the polar grid land on data rather than on background.
 
-    Not every scanner acquires a true frustum. Some acquire a fan of 2-D azimuth sectors, each
-    tilted to a different elevation, with the azimuth angle measured within each tilted plane.
-    Seen in the frustum convention, such a sector is narrowest in azimuth at zero elevation and
-    widens towards the elevation edges (``tan(theta) = tan(theta_in_plane) / cos(phi)``), so its
-    constant-depth cross-sections are pincushion-shaped instead of rectangular. The silhouette
-    edges are then the corner rays of the sector, so the result is a frustum that encloses the
-    whole sector, and parts of the polar grid near the middle of its azimuth sides fall outside
-    the sector.
+    Not every scanner acquires a true frustum. Some acquire a fan of 2-D sectors, each tilted
+    to a different elevation, with the steering angle measured within each tilted plane. This
+    in-plane angle ``atan(x / sqrt(y**2 + z**2))`` is not the lateral angle ``atan(x / z)``:
+    ``tan(lateral_angle) = tan(in_plane_angle) / cos(elevation_angle)``. Seen in the frustum
+    convention, such a sector is therefore narrowest laterally at zero elevation and widens
+    towards the elevation edges, so its constant-depth cross-sections are pincushion-shaped
+    instead of rectangular. The silhouette edges are then the corner rays of the sector, so the
+    result is a frustum that encloses the whole sector, and parts of the polar grid near the
+    middle of its lateral sides fall outside the sector.
 
     To tell the two apart, the outermost data voxels along each lateral axis are fitted as
     ``|tan(edge)| = a / cos(across) ** k``, where ``across`` is the angle along the other lateral
     axis, using the outermost voxel in each range of ``across`` so that dark regions at the
     sector edge do not pull the edge inward. A pyramid has ``k = 0`` for both axes. A fan of
-    azimuth sectors tilted in elevation has ``k = 1`` for the azimuth edges and ``k = 0`` for
-    the elevation edges.
+    2-D sectors tilted in elevation has ``k = 1`` for the lateral edges and ``k = 0`` for the
+    elevation edges.
 
     Args:
         mask (np.ndarray): Boolean array of shape ``(n_z, n_x, n_y)`` that is ``True`` for
@@ -709,22 +711,24 @@ def detect_frustum_parameters(
 
         - ``apex``: ``(z, x, y)`` position of the apex as a fractional voxel index. ``z`` is
           negative when the apex lies above the volume.
-        - ``theta_range``: ``(theta_min, theta_max)`` azimuth range in radians, along ``x``.
-        - ``phi_range``: ``(phi_min, phi_max)`` elevation range in radians, along ``y``.
-        - ``rho_range``: ``(rho_min, rho_max)`` distance from the apex to the nearest and the
-          farthest data voxel, in units of ``spacing``.
+        - ``lateral_angle_limits``: ``(min, max)`` lateral angle ``atan(x / z)`` in radians,
+          along ``x``.
+        - ``elevation_angle_limits``: ``(min, max)`` elevation angle ``atan(y / z)`` in radians,
+          along ``y``.
+        - ``rlims``: ``(r_min, r_max)`` distance from the apex to the nearest and the farthest
+          data voxel, in units of ``spacing``.
         - ``edge_rms``: RMS distance in voxels of the edge points to the fitted edges, in the
           order ``(x_min, x_max, y_min, y_max)``. Values around 0.5 indicate a clean fit.
         - ``apex_depth_spread``: Difference in voxels between the apex depths found from the
           ``x`` and ``y`` silhouettes separately. Large values mean that the edges do not meet
           in one point, so the volume is not well described by a frustum.
         - ``sector_type``: Shape of the sector. ``"pyramid"`` if it is the frustum itself, so
-          the polar grid lies inside the sector. ``"fan"`` if it is a fan of azimuth sectors
+          the polar grid lies inside the sector. ``"fan"`` if it is a fan of 2-D sectors
           tilted in elevation, which the frustum encloses, so the polar grid has empty regions
-          at its azimuth edges. ``"unknown"`` if it is neither, or the widening could not be
+          at its lateral-angle edges. ``"unknown"`` if it is neither, or the widening could not be
           measured.
-        - ``edge_widening``: The exponents ``(k_theta, k_phi)`` from which ``sector_type`` is
-          derived: about ``(0, 0)`` for a pyramid and ``(1, 0)`` for a fan.
+        - ``edge_widening``: The exponents ``(k_lateral, k_elevation)`` from which
+          ``sector_type`` is derived: about ``(0, 0)`` for a pyramid and ``(1, 0)`` for a fan.
 
     Raises:
         ValueError: If ``mask`` is not 3-D, contains no data, or no frustum can be fitted, for
@@ -795,20 +799,20 @@ def detect_frustum_parameters(
     (x_apex, sx_low, sx_high), (y_apex, sy_low, sy_high) = params
 
     apex = np.array([z_apex / spacing[0], x_apex / spacing[1], y_apex / spacing[2]])
-    rho_range = _distance_range(mask, apex, spacing)
+    rlims = _distance_range(mask, apex, spacing)
     lateral_spacing = (spacing[1], spacing[1], spacing[2], spacing[2])
     edge_rms = tuple(
         float(np.sqrt(np.mean((r / s) ** 2))) for r, s in zip(residuals, lateral_spacing)
     )
     edge_widening = tuple(
-        _edge_widening(mask, apex, spacing, rho_range[1], axis, min_edge_points) for axis in (1, 2)
+        _edge_widening(mask, apex, spacing, rlims[1], axis, min_edge_points) for axis in (1, 2)
     )
 
     return {
         "apex": tuple(float(v) for v in apex),
-        "theta_range": (float(np.arctan(sx_low)), float(np.arctan(sx_high))),
-        "phi_range": (float(np.arctan(sy_low)), float(np.arctan(sy_high))),
-        "rho_range": rho_range,
+        "lateral_angle_limits": (float(np.arctan(sx_low)), float(np.arctan(sx_high))),
+        "elevation_angle_limits": (float(np.arctan(sy_low)), float(np.arctan(sy_high))),
+        "rlims": rlims,
         "edge_rms": edge_rms,
         "apex_depth_spread": float(abs(axis_apex_depths[0] - axis_apex_depths[1]) / spacing[0]),
         "sector_type": _classify_sector(*edge_widening),
@@ -877,9 +881,9 @@ def visualize_scan_cone(image, cone_params, output_dir="output"):
             right_angle += 2 * np.pi
 
         # Create arc points
-        theta = np.linspace(left_angle, right_angle, 100)
-        arc_x = circle_center_x + circle_radius * np.sin(theta)
-        arc_y = circle_center_y + circle_radius * np.cos(theta)
+        arc_angles = np.linspace(left_angle, right_angle, 100)
+        arc_x = circle_center_x + circle_radius * np.sin(arc_angles)
+        arc_y = circle_center_y + circle_radius * np.cos(arc_angles)
 
         # Only draw the part that's visible in the image
         visible_mask = (

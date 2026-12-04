@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 @lru_cache(maxsize=1)
 def _valid_parameter_names() -> frozenset:
-    """Names recognized by :class:`~zea.Parameters`.
+    """Names recognized by :class:`~zea.Parameters`, including deprecated aliases.
 
     Used to tell two kinds of unused input apart. A name in this set is a real
     parameter, so it is reported as unused but never guessed at as a typo. A name
@@ -55,7 +55,7 @@ def _valid_parameter_names() -> frozenset:
     # Local import for the circular-import reason described above.
     from zea.parameters import Parameters
 
-    return frozenset(Parameters.VALID_PARAMS)
+    return frozenset(Parameters.VALID_PARAMS) | frozenset(Parameters._RENAMED_PARAMS)
 
 
 class PipelineError(RuntimeError):
