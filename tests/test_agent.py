@@ -1,5 +1,6 @@
 """Test agent functions."""
 
+import keras
 import numpy as np
 import pytest
 from keras import ops
@@ -310,6 +311,33 @@ def test_covariance_sampling_lines():
     if runs_on("tensorflow"):
         # regression
         assert 15 in np.flatnonzero(selected_lines) and 0 in np.flatnonzero(selected_lines)
+
+
+def test_covariance_sampling_lines_matches_numpy():
+    """CovarianceSamplingLines picks the drawn mask with the highest NumPy logdet."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    b, n_p, h, w, n_possible_actions, n_actions = 2, 4, 16, 16, 8, 3
+    particles = rng.standard_normal((b, n_p, h, w)).astype(np.float32)
+    agent = selection.CovarianceSamplingLines(n_actions, n_possible_actions, w, h, n_masks=50)
+
+    lines = _np(agent.random_uniform_lines(b, seed=keras.random.SeedGenerator(0)))
+    best_mask, _ = _np(*agent.sample(particles, seed=keras.random.SeedGenerator(0)))
+
+    # Covariance over particles per row and line group, summed over rows
+    x = particles.astype(np.float64).transpose(0, 2, 3, 1).reshape(b, -1, n_possible_actions, n_p)
+    x = x - x.mean(-1, keepdims=True)
+    cov = np.einsum("brpn,brqn->bpq", x, x) / (n_p - 1)
+
+    for i in range(b):
+        entropies = [
+            np.linalg.slogdet(cov[i][np.ix_(idx, idx)])[1]
+            for idx in (np.flatnonzero(m) for m in lines[:, i])
+        ]
+        chosen = np.flatnonzero(best_mask[i])
+        assert len(chosen) == n_actions
+        np.testing.assert_allclose(
+            np.linalg.slogdet(cov[i][np.ix_(chosen, chosen)])[1], max(entropies), rtol=1e-4
+        )
 
 
 def test_single_action():
