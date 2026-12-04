@@ -528,9 +528,10 @@ def _build_once(fn: Callable) -> Callable:
         nonlocal done
         if not done:
             with lock:
-                out = fn(x)
-                done = True
-                return out
+                if not done:
+                    out = fn(x)
+                    done = True
+                    return out
         return fn(x)
 
     return call
