@@ -1,0 +1,1 @@
+- Conversion of elevation-steered Verasonics data: ``polar_angles`` and ``azimuth_angles`` now hold the spherical transmit angles converted from ``TX.Steer``, where ``azimuth_angles`` used to hold the elevation steering angle. Files converted from elevation-steered acquisitions need to be reconverted (:gh:`713` by :user:`wesselvannierop`)
