@@ -11,6 +11,29 @@ jax = _import_jax()
 torch = _import_torch()
 
 
+def _torch_grad_and_value(func, variable, has_aux=False):
+    """``torch.func.grad_and_value``, which composes with vmap unlike ``requires_grad_()``.
+
+    Like ``torch.autograd.grad``, it also takes one-element outputs and non-tensor aux.
+    """
+    aux_leaves = []
+
+    def scalar_func(x):
+        out = func(x)
+        aux = None
+        if has_aux:
+            out, aux = out
+        aux_leaves[:] = [keras.tree.flatten(aux), aux]
+        tensors = [leaf for leaf in aux_leaves[0] if torch.is_tensor(leaf)]
+        return out.reshape(()), (out, tensors)
+
+    gradients, (_, (out, tensors)) = torch.func.grad_and_value(scalar_func, has_aux=True)(variable)
+    leaves, structure = aux_leaves
+    tensors = iter(tensors)
+    leaves = [next(tensors) if torch.is_tensor(leaf) else leaf for leaf in leaves]
+    return gradients, out, keras.tree.pack_sequence_as(structure, leaves)
+
+
 class AutoGrad:
     """Wrapper class for autograd using different backends."""
 
@@ -60,7 +83,7 @@ class AutoGrad:
             if torch is None:
                 raise ImportError("PyTorch is not installed.")
             func = functools.partial(self.function, **kwargs)
-            return torch.func.grad(func)(variable)
+            return _torch_grad_and_value(func, variable)[0]
         elif self.backend == "tensorflow":
             if tf is None:
                 raise ImportError("TensorFlow is not installed.")
@@ -107,11 +130,8 @@ class AutoGrad:
         if self.backend == "torch":
             if torch is None:
                 raise ImportError("PyTorch is not installed.")
-            # torch.func composes with vmap, unlike requires_grad_()
             func = functools.partial(self.function, **kwargs)
-            gradients, out = torch.func.grad_and_value(func, has_aux=has_aux)(variable)
-            if has_aux:
-                out, aux = out
+            gradients, out, aux = _torch_grad_and_value(func, variable, has_aux)
         elif self.backend == "tensorflow":
             if tf is None:
                 raise ImportError("TensorFlow is not installed.")
