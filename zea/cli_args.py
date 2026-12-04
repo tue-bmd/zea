@@ -811,6 +811,45 @@ class _Mitea:
 
 
 @dataclass
+class _Echo3D:
+    """Convert EchoNet 3D-echo dataset (3-D+t echocardiography DICOMs with ECG)."""
+
+    src: tyro.conf.Positional[Path]
+    """Folder that holds the <person>_<index>.dcm files (subfolders are searched too), or the
+    folder to download into with --download."""
+    dst: tyro.conf.Positional[Path]
+    """Destination folder path."""
+    download: bool = False
+    """Download dataset.zip (1.1 GB) from the echonet/3d-echo v1.0 release into --src first."""
+    persons: list[str] | None = None
+    """Only convert these persons, e.g. A C. Defaults to all four (A-D)."""
+    no_hyperthreading: bool = False
+    """Disable hyperthreading for multiprocessing."""
+    polar_shape: tuple[int, int, int] = (256, 96, 72)
+    """Shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes stored as
+    image_polar."""
+    grid: Literal["frustum", "common"] = "frustum"
+    """frustum: every file gets the frustum of its own sector (as CETUS and MITEA). common:
+    one fixed grid for all files, set by --depth-mm, --lateral-deg and --elevation-deg."""
+    depth_mm: float | None = None
+    """Common grid: maximum radius in mm. Defaults to 182, the deepest recording."""
+    lateral_deg: float | None = None
+    """Common grid: the lateral angle atan(x / z) spans +- this, in degrees. Defaults to 54,
+    the widest recording."""
+    elevation_deg: float | None = None
+    """Common grid: the elevation angle atan(y / z) spans +- this, in degrees. Defaults to 62,
+    the widest recording."""
+    native_orientation: bool = False
+    """Keep the orientation of the DICOM instead of rotating 180 degrees about the beam axis
+    to match the scanner display."""
+
+    def run(self):
+        from zea.data.convert.echo3d import convert_echo3d
+
+        convert_echo3d(self)
+
+
+@dataclass
 class _Picmus:
     """Convert PICMUS dataset."""
 
@@ -938,6 +977,7 @@ ConvertDataset = Union[
     Annotated[_Camus, tyro.conf.subcommand("camus")],
     Annotated[_Cetus, tyro.conf.subcommand("cetus")],
     Annotated[_Mitea, tyro.conf.subcommand("mitea")],
+    Annotated[_Echo3D, tyro.conf.subcommand("echo3d")],
     Annotated[_Picmus, tyro.conf.subcommand("picmus")],
     Annotated[_Verasonics, tyro.conf.subcommand("verasonics")],
     Annotated[_EchoXFlow, tyro.conf.subcommand("echoxflow")],
