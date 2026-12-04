@@ -72,13 +72,17 @@ class EchoNetLVH(BaseModel):
         Forward pass of the model.
 
         Args:
-            inputs (Tensor): Input images of shape [B, H, W, C]. They should
-                be scan converted, with pixel values in range [0, 255].
+            inputs (Tensor): Input images of shape [B, H, W, C], with C either 1 or 3.
+                They should be scan converted, with pixel values in range [0, 255].
 
         Returns:
             Tensor: Logits of shape [B, H, W, 4] with 4 channels for each landmark
         """
         assert len(ops.shape(inputs)) == 4
+
+        # The network takes 3 channels; Keras >= 3.16 no longer broadcasts a single one
+        if ops.shape(inputs)[-1] == 1:
+            inputs = ops.repeat(inputs, 3, axis=-1)
 
         # Store original dimensions for output resizing
         original_size = ops.shape(inputs)[1:3]
