@@ -5,6 +5,7 @@ from typing import List, Optional, Tuple, Union, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
+from keras import ops
 from keras.ops.image import crop_images
 from matplotlib.patches import PathPatch, Rectangle
 from matplotlib.path import Path as pltPath
@@ -98,6 +99,9 @@ def plot_image_grid(
             ... )
 
     """
+    # matplotlib can't read tensors on GPU
+    images = [ops.convert_to_numpy(image) for image in images]
+
     if ncols is None:
         factors = [i for i in range(1, len(images) + 1) if len(images) % i == 0]
         ncols = factors[len(factors) // 2] if len(factors) else len(images) // 4 + 1
@@ -714,6 +718,7 @@ def visualize_matrix(matrix, font_color="white", **kwargs):
     """
     Visualize a matrix with the values in each cell.
     """
+    matrix = ops.convert_to_numpy(matrix)
     fig, ax = plt.subplots()
     cax = ax.imshow(matrix, **kwargs)
     fig.colorbar(cax)
