@@ -1118,212 +1118,568 @@ def verify_converted_us4us_test_data(src, dst):
         assert f.probe.probe_geometry.shape[1] == 3
 
 
-def _install_fake_echoxflow(monkeypatch, src, recordings):
-    """Install a fake ``echoxflow`` module so convert_echoxflow can run end-to-end.
+def _write_zarr_v2_array(arr_dir: Path, arr: np.ndarray, chunks=None) -> None:
+    """Write a Zarr v2 array directory compressed with Blosc(zstd), matching EchoXFlow."""
+    import json
+    import math
+    import numcodecs
 
-    The real EchoXFlow reader is a separate, optional third-party package
-    (installed from GitHub, see ``zea.data.convert.echoxflow``) that parses a
-    ``croissant.json`` catalog into record/store/stream objects.  It is not a
-    dependency of zea, so to test the converter against data shaped like the
-    real dataset we replicate that small API surface with fakes backed by
-    synthetic numpy frames.
+    arr = np.ascontiguousarray(arr)
+    arr_dir.mkdir(parents=True, exist_ok=True)
+    if chunks is None:
+        chunks = tuple(max(1, s) for s in arr.shape)
+    codec = numcodecs.Blosc(cname="zstd", clevel=3, shuffle=numcodecs.Blosc.BITSHUFFLE)
+    meta = {
+        "zarr_format": 2,
+        "shape": list(arr.shape),
+        "chunks": list(chunks),
+        "dtype": arr.dtype.str,
+        "compressor": codec.get_config(),
+        "fill_value": None,
+        "order": "C",
+        "filters": None,
+    }
+    (arr_dir / ".zarray").write_text(json.dumps(meta))
 
-    Args:
-        monkeypatch: pytest monkeypatch fixture (used to inject ``sys.modules``).
-        src (Path): EchoXFlow data root; a ``croissant.json`` placeholder is
-            written here so the converter's default catalog path exists.
-        recordings (list[dict]): One dict per recording with keys ``exam_id``,
-            ``recording_id``, ``frames`` (uint8, shape (F, H, W)), ``fps``,
-            ``geometry`` (object or None) and ``ecg`` (1-D float array or None).
-    """
-    MODALITY = "2d_brightness_mode"
+    if arr.ndim == 0:
+        (arr_dir / "0").write_bytes(codec.encode(arr.tobytes()))
+        return
 
-    class FakeGeometry:
-        def __init__(self):
-            self.angle_start_rad = -np.pi / 4
-            self.angle_end_rad = np.pi / 4
-            self.depth_start_m = 0.0
-            self.depth_end_m = 0.08
-
-    class FakeStream:
-        def __init__(self, data, fps, geometry):
-            self.data = data
-            self.sample_rate_hz = fps
-            self.timestamps = np.arange(len(data), dtype=np.float32) / fps
-            self.metadata = types.SimpleNamespace(geometry=geometry)
-
-    class FakeEcg:
-        def __init__(self, samples, fps):
-            self.data = samples
-            self.sample_rate_hz = fps
-            self.timestamps = np.arange(len(samples), dtype=np.float32) / fps
-
-    class FakeStore:
-        def __init__(self, spec):
-            self._spec = spec
-
-        def load_stream(self, name):
-            if name == MODALITY:
-                return FakeStream(self._spec["frames"], self._spec["fps"], self._spec["geometry"])
-            if name == "ecg" and self._spec["ecg"] is not None:
-                return FakeEcg(self._spec["ecg"], self._spec["fps"])
-            raise KeyError(name)
-
-    class FakeRecord:
-        def __init__(self, spec):
-            self._spec = spec
-            self.exam_id = spec["exam_id"]
-            self.recording_id = spec["recording_id"]
-
-        def sample_rate_hz(self, _modality):
-            return self._spec["fps"]
-
-        def has_array_path(self, path):
-            return path == "data/ecg" and self._spec["ecg"] is not None
-
-    catalog = types.SimpleNamespace(recordings=[FakeRecord(r) for r in recordings])
-
-    def load_croissant(_path):
-        return catalog
-
-    def find_recordings(croissant, min_frame_counts, predicate, **_kwargs):
-        min_frames = min_frame_counts[MODALITY]
-        return [
-            rec
-            for rec in croissant.recordings
-            if len(rec._spec["frames"]) >= min_frames and predicate(rec)
-        ]
-
-    def open_recording(record, root):  # noqa: ARG001 - root unused by the fake
-        return FakeStore(record._spec)
-
-    fake_module = types.ModuleType("echoxflow")
-    fake_module.load_croissant = load_croissant
-    fake_module.find_recordings = find_recordings
-    fake_module.open_recording = open_recording
-    monkeypatch.setitem(sys.modules, "echoxflow", fake_module)
-
-    (src / "croissant.json").write_text("{}")
+    grid = [math.ceil(s / c) for s, c in zip(arr.shape, chunks)]
+    for idx in np.ndindex(*grid):
+        sl = tuple(slice(i * c, min((i + 1) * c, s)) for i, c, s in zip(idx, chunks, arr.shape))
+        sub = arr[sl]
+        if sub.shape != chunks:
+            padded = np.zeros(chunks, dtype=arr.dtype)
+            padded[tuple(slice(0, x) for x in sub.shape)] = sub
+            sub = padded
+        (arr_dir / ".".join(map(str, idx))).write_bytes(codec.encode(sub.tobytes()))
 
 
-def create_echoxflow_test_data(src, monkeypatch):
-    """Create EchoXFlow-like synthetic recordings and install the fake reader.
+def _write_zarr_store(
+    root: Path,
+    exam_id: str,
+    recording_id: str,
+    arrays: dict[str, np.ndarray],
+    manifest: dict,
+) -> tuple[str, dict[str, str]]:
+    """Create a synthetic Zarr v2 EchoXFlow recording store and return its zarr_path & SHA map."""
+    import hashlib
+    import json
 
-    Produces three recordings:
-    - two qualifying B-mode recordings (one with ECG + geometry, one without
-      either) that should be converted, and
-    - one short recording that falls below ``--min-frames`` and is filtered out
-      by ``find_recordings`` (so we also exercise the frame-count predicate).
+    zarr_rel = f"exams/{exam_id}/{recording_id}.zarr"
+    store_dir = root / zarr_rel
+    store_dir.mkdir(parents=True, exist_ok=True)
+    (store_dir / ".zgroup").write_text('{"zarr_format": 2}')
+    (store_dir / ".zattrs").write_text(json.dumps({"recording_manifest": manifest}))
+    shas = {}
+    for rel_path, arr in arrays.items():
+        _write_zarr_v2_array(store_dir / rel_path, arr)
+        shas[rel_path] = hashlib.sha256(np.ascontiguousarray(arr).tobytes()).hexdigest()
+    return zarr_rel, shas
 
-    Args:
-        src (Path): source directory (EchoXFlow data root).
-        monkeypatch: pytest monkeypatch fixture, forwarded to install the fake.
 
-    Returns:
-        dict: the expected ``{exam_id: [recording_id, ...]}`` of converted files.
-    """
+def create_echoxflow_test_data(src: Path):
+    """Build a synthetic multi-modality EchoXFlow Zarr v2 + croissant.json test dataset."""
+    import json
+
     rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    bmode_geom = {
+        "depth_start_m": 0.0,
+        "depth_end_m": 0.14,
+        "tilt_rad": 0.0,
+        "width_rad": 1.0,
+        "grid_size": [24, 16],
+        "origo": [0.0, -0.0008, 0.0, 3.0],
+    }
+    dop_geom = {
+        "depth_start_m": 0.04,
+        "depth_end_m": 0.12,
+        "tilt_rad": 0.05,
+        "width_rad": 0.5,
+        "grid_size": [12, 8],
+    }
 
-    class _Geometry:
-        angle_start_rad = -np.pi / 4
-        angle_end_rad = np.pi / 4
-        depth_start_m = 0.0
-        depth_end_m = 0.08
+    recs_data = []
+    arrs_data = []
+    links_data = []
 
-    recordings = [
+    def add_record(
+        exam_id,
+        rec_id,
+        modes,
+        content_types,
+        fc_map,
+        dt_map,
+        arrays,
+        manifest,
+        stitch=None,
+    ):
+        zarr_rel, shas = _write_zarr_store(src, exam_id, rec_id, arrays, manifest)
+        recs_data.append(
+            {
+                "recordings/exam_id": exam_id,
+                "recordings/recording_id": rec_id,
+                "recordings/zarr_path": zarr_rel,
+                "recordings/modes": modes,
+                "recordings/content_types": content_types,
+                "recordings/frame_counts_by_content_type": fc_map,
+                "recordings/median_delta_time_by_content_type": dt_map,
+                "recordings/array_paths": sorted(arrays.keys()),
+                "recordings/stitch_beat_count": stitch,
+            }
+        )
+        for ap, sha in shas.items():
+            arrs_data.append(
+                {
+                    "arrays/recording_id": rec_id,
+                    "arrays/array_path": ap,
+                    "arrays/data_sha256": sha,
+                }
+            )
+
+    # 1. 2D B-mode + ECG + caliper overlay (target of two linked LV strain records)
+    t0 = 10.0
+    add_record(
+        "exam_A",
+        "rec_2d",
+        ["2d"],
+        ["2d_brightness_mode"],
+        {"2d_brightness_mode": 12},
+        {"2d_brightness_mode": 0.02},
         {
-            "exam_id": "exam_A",
-            "recording_id": "rec_0",
-            "frames": rng.integers(0, 256, (12, 48, 32), dtype=np.uint8),
-            "fps": 50.0,
-            "geometry": _Geometry(),
-            "ecg": rng.normal(size=200).astype(np.float32),
+            "data/2d_brightness_mode": rng.integers(0, 256, (12, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode": t0 + np.arange(12, dtype=np.float64) * 0.02,
+            "data/ecg": rng.normal(size=100).astype(np.float32),
+            "timestamps/ecg": t0 + np.arange(100, dtype=np.float64) * 0.0025,
         },
         {
-            "exam_id": "exam_B",
-            "recording_id": "rec_1",
-            "frames": rng.integers(0, 256, (15, 40, 28), dtype=np.uint8),
-            "fps": 45.0,
-            "geometry": None,  # exercises the no-coordinates path
-            "ecg": None,  # exercises the no-ecg path
+            "metadata": {"heart_rate_bpm": 62.0},
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/2d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/2d_brightness_mode"},
+                    "geometry": bmode_geom,
+                }
+            ],
+            "ecg": {
+                "signal": {"zarr_path": "data/ecg"},
+                "timestamps": {"zarr_path": "timestamps/ecg"},
+                "qrs_trigger_times": [10.05, 10.95],
+            },
+            "overlays": {
+                "physical_points": [{"points": [[0.01, 0.05], [-0.01, 0.08]], "label": "LVOT"}]
+            },
+        },
+    )
+
+    # Two linked LV strain records targeting rec_2d
+    for s_idx, rec_s in enumerate(["rec_strain_0", "rec_strain_1"]):
+        add_record(
+            "exam_A",
+            rec_s,
+            ["2d", "aps"],
+            ["2d_left_ventricular_strain"],
+            {"2d_left_ventricular_strain": 6},
+            {"2d_left_ventricular_strain": 0.02},
+            {
+                "data/4ch_contour": rng.uniform(-0.02, 0.08, (6, 10, 2)).astype(np.float32),
+                "timestamps/4ch_contour": t0 + np.arange(6, dtype=np.float64) * 0.02,
+                "data/4ch_curve": np.linspace(0.0, -0.2, 6, dtype=np.float32),
+                "timestamps/4ch_curve": t0 + np.arange(6, dtype=np.float64) * 0.02,
+                "timestamps/4ch_ecg_qrs": np.array([10.05], dtype=np.float64),
+            },
+            {
+                "annotation_type": "left_ventricular_volume",
+                "output_timeline": {"output_fps": 50.0 + s_idx},
+            },
+        )
+        links_data.append(
+            {
+                "recording_links/source_recording_id": rec_s,
+                "recording_links/panel_role_id": "4ch",
+                "recording_links/linked_recording_id": "rec_2d",
+            }
+        )
+
+    # 2. 2D B-mode + Color Doppler (different n_frames -> multi-track)
+    add_record(
+        "exam_A",
+        "rec_color",
+        ["2d"],
+        ["2d_brightness_mode", "2d_color_doppler"],
+        {"2d_brightness_mode": 8, "2d_color_doppler": 14},
+        {"2d_brightness_mode": 0.04, "2d_color_doppler": 0.02},
+        {
+            "data/2d_brightness_mode": rng.integers(0, 256, (8, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode": 2.0 + np.arange(8, dtype=np.float64) * 0.04,
+            "data/2d_color_doppler_velocity": rng.uniform(-0.6, 0.6, (14, 12, 8)).astype(
+                np.float32
+            ),
+            "data/2d_color_doppler_power": rng.uniform(0.0, 1.0, (14, 12, 8)).astype(np.float32),
+            "timestamps/2d_color_doppler": 2.01 + np.arange(14, dtype=np.float64) * 0.02,
         },
         {
-            "exam_id": "exam_B",
-            "recording_id": "rec_too_short",
-            "frames": rng.integers(0, 256, (3, 40, 28), dtype=np.uint8),
-            "fps": 45.0,
-            "geometry": None,
-            "ecg": None,
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/2d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/2d_brightness_mode"},
+                    "geometry": bmode_geom,
+                },
+                {
+                    "semantic_id": "2d_color_doppler_velocity",
+                    "frames": {"zarr_path": "data/2d_color_doppler_velocity"},
+                    "timestamps": {"zarr_path": "timestamps/2d_color_doppler"},
+                    "geometry": dop_geom,
+                    "velocity_limit_mps": 0.6,
+                },
+                {
+                    "semantic_id": "2d_color_doppler_power",
+                    "frames": {"zarr_path": "data/2d_color_doppler_power"},
+                    "timestamps": {"zarr_path": "timestamps/2d_color_doppler"},
+                    "geometry": dop_geom,
+                    "velocity_limit_mps": 0.6,
+                },
+            ],
         },
-    ]
+    )
 
-    _install_fake_echoxflow(monkeypatch, src, recordings)
+    # 3. 2D B-mode + Tissue Doppler + PW Doppler + spectral trace
+    add_record(
+        "exam_B",
+        "rec_tdi_pw",
+        ["2d"],
+        ["1d_pulsed_wave_doppler", "2d_brightness_mode", "2d_color_doppler"],
+        {"1d_pulsed_wave_doppler": 40, "2d_brightness_mode": 6, "2d_color_doppler": 6},
+        {"1d_pulsed_wave_doppler": 0.002, "2d_brightness_mode": 0.03, "2d_color_doppler": 0.03},
+        {
+            "data/2d_brightness_mode": rng.integers(0, 256, (6, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode": 5.0 + np.arange(6, dtype=np.float64) * 0.03,
+            "data/tissue_doppler": np.array(
+                np.full((6, 12, 8), 255, dtype=np.uint8)
+            ),  # decodes to +0.2 m/s
+            "timestamps/tissue_doppler": 5.01 + np.arange(6, dtype=np.float64) * 0.03,
+            "data/1d_pulsed_wave_doppler": rng.uniform(0, 255, (40, 32)).astype(np.float32),
+            "timestamps/1d_pulsed_wave_doppler": 5.0 + np.arange(40, dtype=np.float64) * 0.002,
+        },
+        {
+            "sampling_gate_metadata": {
+                "gate_center_depth_m": 0.09,
+                "gate_tilt_rad": -0.2,
+                "gate_sample_volume_m": 0.005,
+            },
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/2d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/2d_brightness_mode"},
+                    "geometry": bmode_geom,
+                },
+                {
+                    "semantic_id": "tissue_doppler",
+                    "frames": {"zarr_path": "data/tissue_doppler"},
+                    "timestamps": {"zarr_path": "timestamps/tissue_doppler"},
+                    "geometry": dop_geom,
+                    "velocity_scale_mps": 0.2,
+                },
+            ],
+            "tracks": [
+                {
+                    "semantic_id": "pw_doppler",
+                    "data": {"zarr_path": "data/1d_pulsed_wave_doppler"},
+                    "timestamps": {"zarr_path": "timestamps/1d_pulsed_wave_doppler"},
+                    "nyquist_mps": 0.25,
+                    "baseline_frac": 0.5,
+                    "spectral_annotations": [
+                        {
+                            "label": "SD cursor",
+                            "coordinate_system": "spectral_time_velocity",
+                            "geometry_kind": "points",
+                            "points": [{"time_s": 5.04, "velocity_mps": -0.15}],
+                        }
+                    ],
+                },
+                {"semantic_id": "tissue_doppler_gate", "kind": "scatter"},
+            ],
+        },
+    )
 
-    # rec_too_short has only 3 frames (< default --min-frames=10) so it is filtered out.
-    return {"exam_A": ["rec_0"], "exam_B": ["rec_1"]}
+    # 4. 1-frame 2D B-mode + M-mode (tests min_frames=0 & y_range cm->m)
+    add_record(
+        "exam_B",
+        "rec_mmode",
+        ["2d"],
+        ["1d_motion_mode", "2d_brightness_mode"],
+        {"1d_motion_mode": 50, "2d_brightness_mode": 1},
+        {"1d_motion_mode": 0.002, "2d_brightness_mode": None},
+        {
+            "data/2d_brightness_mode": rng.integers(0, 256, (1, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode": np.array([3.5], dtype=np.float64),
+            "data/1d_motion_mode": rng.uniform(0, 255, (50, 24)).astype(np.float32),
+            "timestamps/1d_motion_mode": 2.5 + np.arange(50, dtype=np.float64) * 0.002,
+        },
+        {
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/2d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/2d_brightness_mode"},
+                    "geometry": bmode_geom,
+                }
+            ],
+            "tracks": [
+                {
+                    "semantic_id": "mmode",
+                    "data": {"zarr_path": "data/1d_motion_mode"},
+                    "timestamps": {"zarr_path": "timestamps/1d_motion_mode"},
+                    "y_range": [0.0, 14.0],
+                }
+            ],
+            "overlays": {
+                "physical_lines": [
+                    {"points": [[0.0, 0.0], [0.02, 0.12]], "label": "m_mode_cursor_line"}
+                ]
+            },
+        },
+    )
+
+    # 5. Triplane B-mode
+    add_record(
+        "exam_B",
+        "rec_triplane",
+        ["2d"],
+        ["2d_triplane_brightness_mode"],
+        {"2d_triplane_brightness_mode": 5},
+        {"2d_triplane_brightness_mode": 0.02},
+        {
+            "data/2d_brightness_mode_0": rng.integers(0, 256, (5, 24, 16), dtype=np.uint8),
+            "data/2d_brightness_mode_1": rng.integers(0, 256, (5, 24, 16), dtype=np.uint8),
+            "data/2d_brightness_mode_2": rng.integers(0, 256, (5, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode_0": 1.0 + np.arange(5, dtype=np.float64) * 0.02,
+            "timestamps/2d_brightness_mode_1": 1.005 + np.arange(5, dtype=np.float64) * 0.02,
+            "timestamps/2d_brightness_mode_2": 1.010 + np.arange(5, dtype=np.float64) * 0.02,
+        },
+        {
+            "sectors": [
+                {
+                    "semantic_id": f"bmode_{i}",
+                    "frames": {"zarr_path": f"data/2d_brightness_mode_{i}"},
+                    "timestamps": {"zarr_path": f"timestamps/2d_brightness_mode_{i}"},
+                    "geometry": bmode_geom,
+                }
+                for i in range(3)
+            ]
+        },
+    )
+
+    # 6. 3D B-mode + own LV mesh + duplicate linked mesh + distinct linked mesh
+    # Raw 3D shape: (n_frames=4, n_el=5, n_az=6, n_r=8) -> transposed+flipped: (4, 8, 6, 5)
+    raw_3d = np.arange(4 * 5 * 6 * 8, dtype=np.uint16).reshape(4, 5, 6, 8) % 256
+    raw_3d = raw_3d.astype(np.uint8)
+    own_pts = np.array([[0.01, 0.05, -0.02], [-0.01, 0.07, 0.02]], dtype=np.float32)
+    dup_pts = own_pts.copy()
+    dist_pts = np.array([[0.02, 0.06, 0.01], [0.0, 0.08, -0.01]], dtype=np.float32)
+    vol_origin = 29.5
+    add_record(
+        "exam_A",
+        "rec_3d",
+        ["3d"],
+        ["3d_brightness_mode"],
+        {"3d_brightness_mode": 4},
+        {"3d_brightness_mode": 0.04},
+        {
+            "data/3d_brightness_mode": raw_3d,
+            "timestamps/3d_brightness_mode": vol_origin + np.arange(4, dtype=np.float64) * 0.04,
+            "data/ecg": rng.normal(size=40).astype(np.float32),
+            "timestamps/ecg": np.arange(40, dtype=np.float64) * 0.004,  # volume_relative!
+            "data/3d_left_ventricle_mesh/point_values": own_pts,
+            "data/3d_left_ventricle_mesh/face_values": np.array([[0, 1, 0]], dtype=np.int32),
+            "data/3d_left_ventricle_mesh/point_frame_offsets": np.array([0, 2], dtype=np.int64),
+            "data/3d_left_ventricle_mesh/face_frame_offsets": np.array([0, 1], dtype=np.int64),
+            "data/3d_left_ventricle_mesh/point_component_offsets": np.array([0, 2], dtype=np.int64),
+            "data/3d_left_ventricle_mesh/face_component_offsets": np.array([0, 1], dtype=np.int64),
+            "data/3d_left_ventricle_mesh/component_names": np.array(["LV_Endo"]),
+            "timestamps/3d_left_ventricle_mesh": np.array([0.05], dtype=np.float64),
+        },
+        {
+            "metadata": {
+                "time_reference": {"basis": "relative_to_volume_origin", "origin_s": vol_origin},
+                "qrs_trigger_times": [0.02],
+            },
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/3d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/3d_brightness_mode"},
+                    "geometry": {
+                        "DepthStart": 0.02,
+                        "DepthEnd": 0.12,
+                        "Width": 1.0,
+                        "ElevationWidth": 0.8,
+                        "coordinate_system": "spherical_sector_3d",
+                    },
+                }
+            ],
+            "ecg": {
+                "signal": {"zarr_path": "data/ecg"},
+                "timestamps": {"zarr_path": "timestamps/ecg"},
+            },
+        },
+        stitch=4,
+    )
+    for rec_l, pts_l in [("rec_3d_link_dup", dup_pts), ("rec_3d_link_dist", dist_pts)]:
+        add_record(
+            "exam_A",
+            rec_l,
+            ["3d"],
+            ["3d_brightness_mode"],
+            {"3d_brightness_mode": 4},
+            {"3d_brightness_mode": 0.04},
+            {
+                "data/3d_left_ventricle_mesh/point_values": pts_l,
+                "data/3d_left_ventricle_mesh/face_values": np.array([[0, 1, 0]], dtype=np.int32),
+                "data/3d_left_ventricle_mesh/point_frame_offsets": np.array([0, 2], dtype=np.int64),
+                "data/3d_left_ventricle_mesh/face_frame_offsets": np.array([0, 1], dtype=np.int64),
+                "data/3d_left_ventricle_mesh/component_names": np.array(["LV_Endo"]),
+                "timestamps/3d_left_ventricle_mesh": np.array([0.06], dtype=np.float64),
+            },
+            {
+                "metadata": {
+                    "time_reference": {"basis": "relative_to_volume_origin", "origin_s": vol_origin}
+                }
+            },
+        )
+        links_data.append(
+            {
+                "recording_links/source_recording_id": rec_l,
+                "recording_links/panel_role_id": "3d_brightness_mode",
+                "recording_links/linked_recording_id": "rec_3d",
+            }
+        )
+
+    croissant = {
+        "recordSet": [
+            {"name": "recordings", "data": recs_data},
+            {"name": "arrays", "data": arrs_data},
+            {"name": "recording_links", "data": links_data},
+        ]
+    }
+    (src / "croissant.json").write_text(json.dumps(croissant))
+    (src / "splits.csv").write_text("exam_id,five_fold_split\nexam_A,0\nexam_B,2\n")
+
+    return {
+        "exam_A": ["rec_2d", "rec_color", "rec_3d"],
+        "exam_B": ["rec_tdi_pw", "rec_mmode", "rec_triplane"],
+    }
 
 
-def verify_converted_echoxflow_test_data(dst, expected):
-    """Verify EchoXFlow conversion produced valid per-recording HDF5 files.
-
-    Args:
-        dst (Path): destination directory of converted files.
-        expected (dict): ``{exam_id: [recording_id, ...]}`` of expected outputs.
-    """
+def verify_converted_echoxflow_test_data(dst: Path, expected: dict):
+    """Verify full multi-modality EchoXFlow conversion outputs and schema compliance."""
     produced = {p.name for p in dst.rglob("*.hdf5")}
     expected_names = {f"{rec}.hdf5" for recs in expected.values() for rec in recs}
-    assert produced == expected_names, (
-        f"Mismatch in converted hdf5 files. Expected {expected_names}, got {produced}"
-    )
+    assert produced == expected_names, f"Expected {expected_names}, got {produced}"
 
     for exam_id, recs in expected.items():
         for rec in recs:
             h5_file = dst / "data" / exam_id / f"{rec}.hdf5"
             assert h5_file.exists(), f"Missing converted file: {h5_file}"
             with File(h5_file, "r") as f:
-                assert "data/image" in f, f"Missing 'data/image' in {h5_file}"
-                image = f.data.image.values[:]
-                assert image.ndim == 3, f"Expected (F, H, W) image, got {image.shape}"
-                assert image.dtype == np.uint8, f"Expected uint8 image in {h5_file}"
-                # subject.id is mapped from exam_id (an exam, not a patient id).
-                assert "metadata/subject" in f, f"Missing 'metadata/subject' in {h5_file}"
+                assert "metadata/subject" in f
                 f.validate()
 
-    # exam_A/rec_0 has geometry + ecg -> coordinates and an ecg signal must be present.
-    with File(dst / "data" / "exam_A" / "rec_0.hdf5", "r") as f:
-        assert "coordinates" in f["data/image"], "Expected per-pixel coordinates for rec_0"
-        assert "metadata/ecg" in f, "Expected ecg metadata for rec_0"
+    # 1. Single-track 2D B-mode + ECG + overlay + 2 merged linked LV strain analyses
+    with File(dst / "data" / "exam_A" / "rec_2d.hdf5", "r") as f:
+        assert "data/image_polar" in f
+        assert "data/image" not in f["data"]
+        assert f.data.image_polar.values.shape == (12, 24, 16)
+        assert f.data.image_polar.values.dtype == np.uint8
+        assert "coordinates" in f["data/image_polar"]
+        assert "metadata/ecg" in f
+        assert float(f.custom.time_origin_s.data) == pytest.approx(10.0)
+        assert int(f.custom.five_fold_split.data) == 0
+        # 2D overlay [x, depth] -> [x, 0, z]
+        pts = f.custom.overlays.points_0.points.data[:]
+        assert pts.shape == (2, 3)
+        assert np.allclose(pts[:, 1], 0.0)
+        assert np.allclose(pts[0], [0.01, 0.0, 0.05])
+        # Two linked strain analyses merged
+        assert "analysis_0" in f["custom/strain"]
+        assert "analysis_1" in f["custom/strain"]
+        contour = f.custom.strain.analysis_0.contour.data[:]
+        assert contour.shape == (6, 10, 3)
+        assert np.allclose(contour[:, :, 1], 0.0)
 
-    # exam_B/rec_1 has neither -> no coordinates, no ecg.
-    with File(dst / "data" / "exam_B" / "rec_1.hdf5", "r") as f:
-        assert "coordinates" not in f["data/image"], "rec_1 should have no coordinates"
-        assert "metadata/ecg" not in f, "rec_1 should have no ecg metadata"
+    # 2. Multi-track B-mode + Color Doppler (different n_frames, m/s preserved)
+    with File(dst / "data" / "exam_A" / "rec_color.hdf5", "r") as f:
+        assert f.track_labels == ["bmode", "color_doppler"]
+        assert f.tracks[0].data.image_polar.values.shape == (8, 24, 16)
+        cd = f.tracks[1].data
+        assert cd.color_doppler.values.shape == (14, 12, 8)
+        assert cd.color_doppler.values.dtype == np.float32
+        assert cd.color_doppler_power.values.shape == (14, 12, 8)
 
-    # The conversion writes a dataset card stamped with the default zeahub repo id.
+    # 3. Tissue Doppler decoded to m/s + PW Doppler SignalND + spectral annotation
+    with File(dst / "data" / "exam_B" / "rec_tdi_pw.hdf5", "r") as f:
+        assert f.track_labels == ["bmode", "tissue_doppler"]
+        tdi_vals = f.tracks[1].data.tissue_doppler.values[:]
+        assert tdi_vals.dtype == np.float32
+        assert np.allclose(tdi_vals, 0.2, atol=1e-5)
+        assert "pulsed_wave_doppler" in f["metadata"]
+        assert f.metadata.pulsed_wave_doppler.samples.shape == (40, 32)
+        assert float(f.custom.pulsed_wave_doppler.nyquist_mps.data) == pytest.approx(0.25)
+        sp_pts = f.custom.spectral_annotations.item_0.points.data[:]
+        assert sp_pts[0, 0] == pytest.approx(0.04, abs=1e-5)
+        assert sp_pts[0, 1] == pytest.approx(-0.15, abs=1e-5)
+
+    # 4. 1-frame B-mode + M-mode (y_range cm -> m)
+    with File(dst / "data" / "exam_B" / "rec_mmode.hdf5", "r") as f:
+        assert f.data.image_polar.values.shape == (1, 24, 16)
+        assert "motion_mode" in f["metadata"]
+        assert f.metadata.motion_mode.samples.shape == (50, 24)
+        assert np.allclose(f.custom.motion_mode.y_range_m.data[:], [0.0, 0.14], atol=1e-6)
+
+    # 5. Triplane B-mode
+    with File(dst / "data" / "exam_B" / "rec_triplane.hdf5", "r") as f:
+        assert f.track_labels == ["bmode_0", "bmode_1", "bmode_2"]
+
+    # 6. 3D B-mode transposed + azimuth-flipped, relative_to_volume_origin ECG, deduplicated meshes
+    with File(dst / "data" / "exam_A" / "rec_3d.hdf5", "r") as f:
+        vol = f.data.image_polar.values[:]
+        coords = f.data.image_polar.coordinates[:]
+        assert vol.shape == (4, 8, 6, 5)
+        assert coords.shape == (8, 6, 5, 3)
+        # Raw (0, 0, 5, 7) is flipped to lateral idx 0 -> vol[0, 7, 0, 0]
+        raw_val_at_0_0_5_7 = (0 * 5 * 6 * 8 + 0 * 6 * 8 + 5 * 8 + 7) % 256
+        assert vol[0, 7, 0, 0] == raw_val_at_0_0_5_7
+        # Verify ECG start_time_offset is ~0.0 (not -29.5 s)
+        assert abs(float(f.metadata.ecg.start_time_offset)) < 1e-4
+        # Duplicate linked mesh deduplicated, distinct linked mesh kept -> 2 meshes total
+        assert "mesh_0" in f["custom/lv_mesh"]
+        assert "mesh_1" in f["custom/lv_mesh"]
+        assert "mesh_2" not in f["custom/lv_mesh"]
+        # Mesh vertices mapped [x, depth, el] -> [x, el, depth]
+        assert np.allclose(f.custom.lv_mesh.mesh_0.point_values.data[0], [0.01, -0.02, 0.05])
+
+    assert (dst / "splits.csv").exists()
+    assert (dst / "recordings.csv").exists()
+    with open(dst / "recordings.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 6
+
     readme = dst / "README.md"
-    assert readme.exists(), "Missing dataset card README.md"
+    assert readme.exists()
     card = readme.read_text()
-    assert "zea_repo_id: zeahub/echoxflow" in card, (
-        "Dataset card must declare the default zea_repo_id"
-    )
+    assert "zea_repo_id: zeahub/echoxflow" in card
     assert "license: cc-by-nc-sa-4.0" in card
-    assert "| **Recordings** | 2 single-plane" in card
     assert "@inproceedings{stenhede_2026_echoxflow," in card
-
-    # The upstream LICENSE (one level above the data root) is copied next to the data.
     assert (dst / "LICENSE").read_text() == "CC BY-NC-SA 4.0 test license"
 
 
 @pytest.mark.heavy
-def test_echoxflow_conversion_script(tmp_path_factory, monkeypatch):
-    """Convert EchoXFlow-like data end-to-end through convert_echoxflow.
-
-    EchoXFlow's reader is the optional third-party ``echoxflow`` package, which
-    is not installed in CI, so this case cannot use the subprocess CLI path used
-    by the other datasets.  Instead we inject a fake ``echoxflow`` module that
-    produces synthetic recordings shaped like the real dataset and call the
-    converter in-process.
-    """
+def test_echoxflow_conversion_script(tmp_path_factory):
+    """Convert synthetic multi-modality EchoXFlow Zarr v2 stores end-to-end."""
     from zea.data.convert.echoxflow import convert_echoxflow
 
     base = tmp_path_factory.mktemp("echoxflow_base")
@@ -1331,14 +1687,39 @@ def test_echoxflow_conversion_script(tmp_path_factory, monkeypatch):
     dst = base / "dst"
     src.mkdir()
 
-    expected = create_echoxflow_test_data(src, monkeypatch)
-    # Upstream keeps LICENSE one level above the data root.
+    expected = create_echoxflow_test_data(src)
     (base / "LICENSE").write_text("CC BY-NC-SA 4.0 test license")
 
-    args = tyro.cli(Dataset, args=["echoxflow", str(src), str(dst)])  # ty: ignore[no-matching-overload]
+    args = tyro.cli(Dataset, args=["echoxflow", str(src), str(dst), "--no-hyperthreading"])  # ty: ignore[no-matching-overload]
     convert_echoxflow(args)
 
     verify_converted_echoxflow_test_data(dst, expected)
+
+
+def test_echoxflow_filters(tmp_path):
+    """--min-frames and --modalities filter selected recordings cleanly."""
+    from zea.data.convert.echoxflow import convert_echoxflow
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    create_echoxflow_test_data(src)
+
+    args = tyro.cli(  # ty: ignore[no-matching-overload]
+        Dataset,
+        args=[
+            "echoxflow",
+            str(src),
+            str(dst),
+            "--min-frames",
+            "10",
+            "--modalities",
+            "2d_brightness_mode",
+            "--no-hyperthreading",
+        ],
+    )
+    convert_echoxflow(args)
+    produced = {p.stem for p in dst.rglob("*.hdf5")}
+    assert produced == {"rec_2d"}
 
 
 def test_echoxflow_upload_requires_license(tmp_path, monkeypatch):
@@ -1347,44 +1728,95 @@ def test_echoxflow_upload_requires_license(tmp_path, monkeypatch):
 
     src, dst = tmp_path / "src", tmp_path / "dst"
     src.mkdir()
-    create_echoxflow_test_data(src, monkeypatch)  # no LICENSE next to src
+    create_echoxflow_test_data(src)
     uploaded = []
     monkeypatch.setattr(echoxflow, "upload_echoxflow", lambda *a, **k: uploaded.append(a))
 
     args = tyro.cli(  # ty: ignore[no-matching-overload]
-        Dataset, args=["echoxflow", str(src), str(dst), "--upload", "--revision", "test"]
+        Dataset,
+        args=[
+            "echoxflow",
+            str(src),
+            str(dst),
+            "--limit",
+            "1",
+            "--no-hyperthreading",
+            "--upload",
+            "--revision",
+            "test",
+        ],
     )
     with pytest.raises(FileNotFoundError, match="LICENSE"):
         echoxflow.convert_echoxflow(args)
     assert not uploaded
 
 
-def test_echoxflow_rejects_legacy_layout(tmp_path, monkeypatch):
+def test_echoxflow_rejects_legacy_layout(tmp_path):
     """HDF5 files outside <dst>/data (old layout) must be rejected, not mixed in."""
     from zea.data.convert.echoxflow import convert_echoxflow
 
     src, dst = tmp_path / "src", tmp_path / "dst"
     src.mkdir()
-    create_echoxflow_test_data(src, monkeypatch)
+    create_echoxflow_test_data(src)
     (dst / "exam_A").mkdir(parents=True)
     (dst / "exam_A" / "rec_0.hdf5").touch()
     (dst / "README.md").write_text("---\nzea_repo_id: zeahub/echoxflow\n---\n")
 
-    args = tyro.cli(Dataset, args=["echoxflow", str(src), str(dst)])  # ty: ignore[no-matching-overload]
+    args = tyro.cli(Dataset, args=["echoxflow", str(src), str(dst), "--no-hyperthreading"])  # ty: ignore[no-matching-overload]
     with pytest.raises(RuntimeError, match="older converter layout"):
         convert_echoxflow(args)
 
 
-def test_echoxflow_missing_package_raises(monkeypatch):
-    """convert_echoxflow must raise a clear ImportError when echoxflow is absent."""
-    from zea.data.convert.echoxflow import convert_echoxflow
+def test_echoxflow_scope_task_context_and_workers(tmp_path):
+    """Task context is scoped per recording and parallel --workers conversion succeeds."""
+    from zea.data.convert.echoxflow import (
+        _MESH_POINT_PATH,
+        _scope_task_context,
+        convert_echoxflow,
+        load_croissant_catalog,
+        load_splits,
+    )
 
-    # Ensure importing echoxflow fails even if it ever gets installed.
-    monkeypatch.setitem(sys.modules, "echoxflow", None)
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    expected = create_echoxflow_test_data(src)
+    (tmp_path / "LICENSE").write_text("CC BY-NC-SA 4.0 test license")
 
-    args = tyro.cli(Dataset, args=["echoxflow", "/tmp/echoxflow_src", "/tmp/echoxflow_dst"])  # ty: ignore[no-matching-overload]
-    with pytest.raises(ImportError, match="Install it from GitHub"):
-        convert_echoxflow(args)
+    catalog = load_croissant_catalog(src / "croissant.json")
+    splits, _ = load_splits(src, src / "croissant.json")
+    rec_2d = catalog["recordings_by_id"]["rec_2d"]
+    scoped_recs, scoped_sha, scoped_links, scoped_splits = _scope_task_context(
+        rec_2d,
+        catalog["recordings_by_id"],
+        catalog["array_sha256"],
+        catalog["links_by_target"],
+        splits,
+    )
+    assert set(scoped_recs.keys()) == {"rec_strain_0", "rec_strain_1"}
+    assert scoped_sha == {}
+    assert set(scoped_links.keys()) == {"rec_2d"}
+    assert scoped_splits == {"exam_A": 0}
+
+    rec_3d = catalog["recordings_by_id"]["rec_3d"]
+    scoped_recs_3d, scoped_sha_3d, _, _ = _scope_task_context(
+        rec_3d,
+        catalog["recordings_by_id"],
+        catalog["array_sha256"],
+        catalog["links_by_target"],
+        splits,
+    )
+    assert set(scoped_recs_3d.keys()) == {"rec_3d_link_dup", "rec_3d_link_dist"}
+    assert set(scoped_sha_3d.keys()) == {
+        ("rec_3d", _MESH_POINT_PATH),
+        ("rec_3d_link_dup", _MESH_POINT_PATH),
+        ("rec_3d_link_dist", _MESH_POINT_PATH),
+    }
+
+    args = tyro.cli(  # ty: ignore[no-matching-overload]
+        Dataset, args=["echoxflow", str(src), str(dst), "--workers", "2"]
+    )
+    convert_echoxflow(args)
+    verify_converted_echoxflow_test_data(dst, expected)
 
 
 @pytest.mark.parametrize("image_type", _SUPPORTED_IMG_TYPES)

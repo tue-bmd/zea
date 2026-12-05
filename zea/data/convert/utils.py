@@ -62,7 +62,7 @@ def sitk_load(filepath: str | Path, squeeze: bool = False):
     return im_array, metadata
 
 
-def run_conversion_tasks(worker, tasks, no_hyperthreading=False):
+def run_conversion_tasks(worker, tasks, no_hyperthreading=False, max_workers=None):
     """Run ``worker(task)`` for every task, in a process pool or serially, and collect failures.
 
     A failed task does not stop the others. Each failure is logged with the task's source,
@@ -73,6 +73,8 @@ def run_conversion_tasks(worker, tasks, no_hyperthreading=False):
         tasks (list[tuple]): Tasks, each starting with the source path.
         no_hyperthreading (bool, optional): Run serially instead of in a process pool.
             Defaults to False.
+        max_workers (int, optional): Upper bound on worker processes in the pool.
+            Defaults to ``os.cpu_count() or 1``.
 
     Returns:
         dict: Source of every failed task -> its exception.
@@ -88,12 +90,16 @@ def run_conversion_tasks(worker, tasks, no_hyperthreading=False):
                 log.error("Failed to convert %s: %s", log.yellow(task[0]), exc)
         return failures
 
+    pool_workers = (os.cpu_count() or 1) if max_workers is None else int(max_workers)
+    if pool_workers < 1:
+        raise ValueError(f"max_workers must be at least 1, got {pool_workers}")
+
     # No more workers than tasks: the default is one per CPU, all forked up front.
-    max_workers = min(len(tasks), os.cpu_count() or 1)
+    num_workers = min(len(tasks), pool_workers)
     # Explicit worker counts bypass ProcessPoolExecutor's default Windows cap.
     if sys.platform == "win32":
-        max_workers = min(max_workers, 61)
-    with ProcessPoolExecutor(max_workers=max_workers) as exe:
+        num_workers = min(num_workers, 61)
+    with ProcessPoolExecutor(max_workers=num_workers) as exe:
         futures = {exe.submit(worker, task): task for task in tasks}
         for future in tqdm(as_completed(futures), total=len(futures), desc="Processing files"):
             try:
