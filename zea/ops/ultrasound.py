@@ -1214,7 +1214,7 @@ class UpMix(Operation):
         Args:
             upsampling_rate (int): Integer factor to upsample the IQ data by before mixing.
                 Defaults to 1.
-            method (str): How to upsample, ``"fft"`` (default) or ``"linear"``. See
+            method (str): How to upsample, ``"fft"`` (default, slower, but more accurate) or ``"linear"`` (faster, but less accurate). See
                 :func:`zea.func.ultrasound.upmix`.
         """
         super().__init__(
