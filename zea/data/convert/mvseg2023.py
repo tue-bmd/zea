@@ -100,6 +100,9 @@ MVSEG2023_HF_REPO_ID = "pcarnahan/MVSeg2023"
 # Label values in the MVSeg2023 label volumes, in the order of the segmentation channels.
 MVSEG2023_SEG_LABELS = {"posterior_leaflet": 1, "anterior_leaflet": 2}
 
+_NATIVE_VIEW = "mid_esophageal_tee"
+_TTE_VIEW = "mid_esophageal_tee_tte_oriented"
+
 MVSEG2023_CITATION = (
     'P. Carnahan, et al. "DeepMitral: Fully Automatic 3D Echocardiography Segmentation for '
     'Patient Specific Mitral Valve Modelling" in Medical Image Computing and Computer Assisted '
@@ -202,15 +205,45 @@ def download_mvseg2023(  # pragma: no cover
 
 def _resolve_split_dir(src: Path, split: str) -> Path | None:
     """Locate an extracted split folder or unzip ``<split>.zip`` under *src*."""
-    split_dir = src / split
-    if split_dir.is_dir() and any(split_dir.rglob("*-US.nii*")):
-        return split_dir
-
+    # Prefer the zip archive when present so unzip_beside enforces the .fully_unzipped check
+    # instead of silently reusing an incomplete extraction directory.
     zip_path = src / f"{split}.zip"
     if zip_path.is_file():
         return unzip_beside(zip_path)
 
+    split_dir = src / split
+    if split_dir.is_dir() and any(split_dir.rglob("*-US.nii*")):
+        return split_dir
+
     return None
+
+
+def _validate_existing_output(
+    output_path: Path, polar_shape: tuple[int, int, int] | None, tte_orientation: bool
+) -> None:
+    """Reject incompatible existing files (polar shape or orientation mismatch)."""
+    validate_existing_output(output_path, polar_shape)
+    expected_view = _TTE_VIEW if tte_orientation else _NATIVE_VIEW
+    try:
+        with File(output_path, "r") as existing:
+            annotations = existing.metadata.annotations
+            if isinstance(annotations, dict):
+                existing_view = annotations.get("view")
+            else:
+                existing_view = getattr(annotations, "view", None)
+            if isinstance(existing_view, bytes):
+                existing_view = existing_view.decode()
+    except (OSError, AttributeError, KeyError) as exc:
+        raise ValueError(
+            f"Existing output {output_path} is incompatible: could not read orientation "
+            f"metadata ({exc}). Use a new output directory or explicitly regenerate this file."
+        ) from exc
+    if existing_view != expected_view:
+        raise ValueError(
+            f"Existing output {output_path} is incompatible: orientation is {existing_view!r}, "
+            f"expected {expected_view!r}. Use a new output directory or explicitly regenerate "
+            "this file."
+        )
 
 
 def process_mvseg2023(
@@ -249,7 +282,7 @@ def process_mvseg2023(
     Raises:
         ValueError: If ``tte_orientation=True`` with ``polar_shape`` set, if the scan frustum
             cannot be detected, if the label shape does not match the volume, or if an existing
-            output does not match the requested polar mode and shape.
+            output does not match the requested polar mode, shape, or orientation.
     """
     if tte_orientation and polar_shape is not None:
         raise ValueError(
@@ -260,7 +293,7 @@ def process_mvseg2023(
     output_path = Path(output_path)
 
     if output_path.exists() and not overwrite:
-        validate_existing_output(output_path, polar_shape)
+        _validate_existing_output(output_path, polar_shape, tte_orientation)
         log.info("Output file %s already exists. Skipping.", log.yellow(output_path))
         return
 
@@ -328,7 +361,11 @@ def process_mvseg2023(
         metadata={
             "subject": {"id": case_id, "type": "human"},
             "credit": MVSEG2023_CITATION,
-            "annotations": {"anatomy": "heart", "label": np.array(["ED"])},
+            "annotations": {
+                "anatomy": "heart",
+                "view": _TTE_VIEW if tte_orientation else _NATIVE_VIEW,
+                "label": np.array(["ED"]),
+            },
         },
         probe={"name": "Philips TEE", "type": "matrix"},
         us_machine="Philips EPIQ",

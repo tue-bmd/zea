@@ -1149,6 +1149,7 @@ def verify_converted_mvseg2023_test_data(dst):
 
         assert f.metadata.subject.id == "val_001"
         assert f.metadata.annotations.anatomy == "heart"
+        assert f.metadata.annotations.view == "mid_esophageal_tee"
         ann_labels = [
             str(v.decode() if isinstance(v, bytes) else v) for v in f.metadata.annotations.label[:]
         ]
@@ -2302,6 +2303,8 @@ def test_mvseg2023_tte_orientation_rotates_volume_and_labels(tmp_path):
         File(tte_dst / "train" / "train_001.hdf5", "r") as f_tte,
     ):
         f_tte.validate()
+        assert f_nat.metadata.annotations.view == "mid_esophageal_tee"
+        assert f_tte.metadata.annotations.view == "mid_esophageal_tee_tte_oriented"
         assert "image_polar" not in f_tte["data"]
         assert len(f_tte.custom) == 0
 
@@ -2318,6 +2321,38 @@ def test_mvseg2023_tte_orientation_rotates_volume_and_labels(tmp_path):
         np.testing.assert_allclose(coords_tte[..., 0], -coords_nat[::-1, ::-1, :, 0], atol=1e-6)
         np.testing.assert_allclose(coords_tte[..., 1], coords_nat[::-1, ::-1, :, 1], atol=1e-6)
         np.testing.assert_allclose(coords_tte[..., 2], -coords_nat[::-1, ::-1, :, 2], atol=1e-6)
+
+    # Same-orientation reruns skip cleanly; opposite-orientation reruns fail without overwriting.
+    native_bytes = (native_dst / "train" / "train_001.hdf5").read_bytes()
+    tte_bytes = (tte_dst / "train" / "train_001.hdf5").read_bytes()
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=native_dst, splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=tte_dst, splits=["train"], tte_orientation=True, no_hyperthreading=True
+        )
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 1 MVSeg2023 files failed"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src,
+                dst=native_dst,
+                splits=["train"],
+                tte_orientation=True,
+                no_hyperthreading=True,
+            )
+        )
+    with pytest.raises(RuntimeError, match=r"1 of 1 MVSeg2023 files failed"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src, dst=tte_dst, splits=["train"], no_polar=True, no_hyperthreading=True
+            )
+        )
+    assert (native_dst / "train" / "train_001.hdf5").read_bytes() == native_bytes
+    assert (tte_dst / "train" / "train_001.hdf5").read_bytes() == tte_bytes
 
     with pytest.raises(
         ValueError, match="tte_orientation=True cannot be combined with polar_shape"
@@ -2412,6 +2447,49 @@ def test_mvseg2023_output_folder_ownership_and_overwrite(tmp_path):
     with pytest.raises(ValueError):
         process_mvseg2023(src / "train" / "train_001-US.nii.gz", output, overwrite=True)
     assert output.read_bytes() == before
+
+
+def test_mvseg2023_rejects_partial_zip_extraction(tmp_path):
+    """When <split>.zip is present, a partial extracted folder without .fully_unzipped is
+    rejected rather than silently reused; manually extracted folders without a zip still work."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    stage = tmp_path / "stage"
+    write_mvseg2023_test_volume(stage / "train", "train_001", rng)
+    write_mvseg2023_test_volume(stage / "train", "train_002", rng)
+
+    src.mkdir()
+    with zipfile.ZipFile(src / "train.zip", "w") as zf:
+        for file_path in sorted((stage / "train").iterdir()):
+            zf.write(file_path, arcname=f"train/{file_path.name}")
+
+    # Simulate an interrupted unzip: only train_001 exists and no .fully_unzipped marker.
+    partial_dir = src / "train" / "train"
+    partial_dir.mkdir(parents=True)
+    for tag in ("US", "label"):
+        shutil.copy(stage / "train" / f"train_001-{tag}.nii.gz", partial_dir)
+
+    with pytest.raises(ValueError, match="fully_unzipped"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src,
+                dst=tmp_path / "dst",
+                splits=["train"],
+                no_polar=True,
+                no_hyperthreading=True,
+            )
+        )
+
+    # Without the zip archive, a manually extracted folder is still accepted.
+    (src / "train.zip").unlink()
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=tmp_path / "dst", splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    assert (tmp_path / "dst" / "train" / "train_001.hdf5").exists()
 
 
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
