@@ -828,17 +828,6 @@ class _Echo3D:
     polar_shape: tuple[int, int, int] = (256, 96, 72)
     """Shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes stored as
     image_polar."""
-    grid: Literal["frustum", "common"] = "frustum"
-    """frustum: every file gets the frustum of its own sector (as CETUS and MITEA). common:
-    one fixed grid for all files, set by --depth-mm, --lateral-deg and --elevation-deg."""
-    depth_mm: float | None = None
-    """Common grid: maximum radius in mm. Defaults to 182, the deepest recording."""
-    lateral_deg: float | None = None
-    """Common grid: the lateral angle atan(x / z) spans +- this, in degrees. Defaults to 54,
-    the widest recording."""
-    elevation_deg: float | None = None
-    """Common grid: the elevation angle atan(y / z) spans +- this, in degrees. Defaults to 62,
-    the widest recording."""
     native_orientation: bool = False
     """Keep the orientation of the DICOM instead of rotating 180 degrees about the beam axis
     to match the scanner display."""

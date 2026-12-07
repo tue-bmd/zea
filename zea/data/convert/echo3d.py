@@ -1,58 +1,34 @@
 """Convert the EchoNet 3D-echo dataset to the zea format.
 
-.. note::
+`EchoNet 3D-echo <https://github.com/echonet/3d-echo>`_ (released with EchoSlicer) holds 29
+transthoracic 3-D+t echocardiography recordings of four people, acquired with a Philips EPIQ
+CVx and an X5-1 matrix probe. Each recording is a DICOM file named ``<person>_<index>.dcm``.
 
-   Requires pydicom: ``pip install pydicom``.
+The converter reads the volumes *before* scan conversion, from the scanner's own polar grid,
+and resamples them onto a zea polar grid. Each output file
+(``<dst>/<person>/<person>_<index>.hdf5``) holds:
 
-The `EchoNet 3D-echo <https://github.com/echonet/3d-echo>`_ dataset, released with EchoSlicer,
-holds 29 transthoracic 3-D+t echocardiography recordings of four people (15 of person A and
-5, 5 and 4 of persons B, C and D), recorded with a Philips EPIQ CVx and an X5-1 matrix probe.
-Every recording is a DICOM file named ``<person>_<index>.dcm``. Split train and test data
-by person, not by file, because one person's recordings are strongly correlated.
+* the volumes as ``image_polar``, in dB (the stored ``uint8`` values mapped linearly to
+  [-60, 0] dB; a convention, not a calibration),
+* the ``[x, y, z]`` position of every sample and the acquisition time of every volume,
+* the ECG in ``metadata/ecg`` and, where recorded, the R-wave triggers in
+  ``custom/physio/ecg_r_wave_times``,
+* the grid limits for :func:`zea.display.scan_convert_3d` and a ``valid_mask`` of the samples
+  inside the recorded sector, in ``custom/polar_geometry``.
 
-The scanner stores each volume *before* scan conversion, in private DICOM tags: a uint8 grid on
-``(rho, phi, theta, t)``, with ``rho`` in mm and the angles in rad. The converter reads that
-grid directly, so it does not start from scan-converted videos. It still resamples the
-volumes, because the scanner's angles are not zea's. The scanner places a sample at
-``depth = rho cos(theta) cos(phi)``, ``lateral = rho cos(theta) sin(phi)`` and
-``elevation = rho sin(theta)``. So ``phi`` is zea's lateral angle ``atan(x / z)``, but zea's
-elevation angle ``atan(y / z)`` is ``atan(tan(theta) / cos(phi))``. Without resampling,
-:func:`zea.display.scan_convert_3d` would distort the sector corners by about 8 degrees.
-The volumes are resampled with linear interpolation, as for CETUS and MITEA.
+Every file gets the smallest polar grid (frustum) that encloses its own sector, as for CETUS
+and MITEA, so an array index means a different position in every file: use the stored grid
+limits or ``image_polar/coordinates`` to relate files.
 
-By default (``--grid frustum``) every file gets the smallest zea frustum that encloses its own
-sector, sampled on one fixed ``--polar-shape``, as :mod:`~zea.data.convert.cetus` and
-:mod:`~zea.data.convert.mitea` do. Nothing is cropped. Grid samples outside the recorded
-sector are -60 dB and False in ``custom/polar_geometry/valid_mask`` (5 to 23 % of the grid,
-because the elevation edges of the scanner's sector are curved on zea's grid). As a result, an
-array index points in a different direction in every file: use ``rlims`` and the angle limits
-in ``custom/polar_geometry``, or ``coordinates``, whenever geometry matters. ``--grid common``
-instead puts every file on one fixed grid, set by ``--depth-mm``, ``--lateral-deg`` and
-``--elevation-deg``, so an index means the same direction in every file. By default that
-grid encloses every recording of the dataset; with smaller values, the parts of a sector
-outside the grid are cropped.
+.. admonition:: Options
 
-Orientation: every DICOM also holds the scanner's own 2-D display planes. Planes cut from the
-converted volume match them only after a rotation of 180 degrees about the beam axis
-(``x -> -x``, ``y -> -y``; a rotation, not a mirror), which the converter applies by default.
-``--native-orientation`` keeps the orientation of the DICOM.
+   By default the volumes are rotated 180 degrees about the beam axis, to match the
+   scanner's display. ``--native-orientation`` keeps the orientation of the DICOM.
 
-Values: the stored uint8 values use the full 0-255 range, and are mapped linearly to
-[-60, 0] dB, as for CETUS and MITEA. The scanner's dB scale is not recorded, so this is a
-convention, not a calibration. The scanner applies an extra gray curve for display, which is
-not applied here.
+.. tip::
 
-Time: every volume header holds its acquisition time in microseconds, on the same clock as
-the ECG. These times are stored as ``timestamps``, instead of the DICOM ``FrameTime``, which is
-wrong for ``D_0``. The ECG (1 kHz, scanner units) is stored in ``metadata/ecg``, aligned with
-the volumes, and the scanner's R-wave triggers, where present, in
-``custom/physio/ecg_r_wave_times``.
-
-The converter only reads ZLib-compressed volumes, which is what this dataset holds.
-It was only tested on this dataset.
-
-The output folder gets a ``README.md`` that marks it as a local EchoNet 3D-echo folder
-(``zea_repo_id: local/echo3d``), so other converters refuse to write into it or upload it.
+   One person's recordings are strongly correlated: split train and test data by person
+   (the letter in the file name; A has 15 recordings, B, C and D have 5, 5 and 4), not by file.
 
 .. admonition:: License
 
@@ -71,6 +47,10 @@ The output folder gets a ``README.md`` that marks it as a local EchoNet 3D-echo 
 .. code-block:: console
 
    zea convert echo3d ./echo3d ./output --download
+
+.. note::
+
+   Reading the DICOMs needs pydicom: ``pip install pydicom``.
 
 """
 
@@ -93,6 +73,14 @@ from zea.data.convert.utils import (
 )
 from zea.data.file import CustomElement, File
 
+__all__ = [
+    "DEFAULT_POLAR_SHAPE",
+    "convert_echo3d",
+    "process_echo3d",
+    "read_echo3d_dicom",
+    "read_echo3d_ecg",
+]
+
 DATASET_URL = "https://github.com/echonet/3d-echo/releases/download/v1.0/dataset.zip"
 
 # Default shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes. The
@@ -100,11 +88,6 @@ DATASET_URL = "https://github.com/echonet/3d-echo/releases/download/v1.0/dataset
 # 1.07 deg lateral and 1.73 deg elevation, so this samples radius at 0.63 to 0.71 mm and the
 # angles at least as finely as the native grids.
 DEFAULT_POLAR_SHAPE = (256, 96, 72)
-
-# Default --grid common: maximum radius (mm) and half-spans (zea angles, deg). The smallest
-# grid that encloses all 29 recordings (at most 181.0 mm, 53.2 deg lateral, 61.4 deg
-# elevation), so the default common grid crops nothing.
-DEFAULT_COMMON_GRID = {"depth_mm": 182.0, "lateral_deg": 54.0, "elevation_deg": 62.0}
 
 ECHO3D_CITATION = (
     "M. Vukadinovic, H. Ieki, Y. Sahashi, D. Ouyang, B. He. Automated Interpretable 2D Video "
@@ -187,6 +170,10 @@ def _packets(raw):
 
 def read_echo3d_dicom(path):
     """Read the 3-D+t volume from an EchoNet 3D-echo DICOM, before scan conversion.
+
+    The scanner stores the volumes in private DICOM tags, as a uint8 grid on
+    ``(rho, phi, theta, t)``. Only ZLib-compressed volumes are supported, which is what this
+    dataset holds.
 
     Args:
         path (str or Path): Path to the DICOM file.
@@ -318,6 +305,12 @@ def scan_frustum(bounds, scanner_orientation=True):
 def echo3d_indices(xyz, bounds, source_shape, scanner_orientation=True):
     """Fractional ``(rho, phi, theta)`` indices of positions in the scanner's grid.
 
+    The scanner places a sample at ``depth = rho cos(theta) cos(phi)``,
+    ``lateral = rho cos(theta) sin(phi)`` and ``elevation = rho sin(theta)``. So ``phi`` is
+    zea's lateral angle ``atan(x / z)``, but zea's elevation angle ``atan(y / z)`` is
+    ``atan(tan(theta) / cos(phi))``: the volumes must be resampled, or
+    :func:`zea.display.scan_convert_3d` distorts the sector corners by about 8 degrees.
+
     Args:
         xyz (np.ndarray): Positions ``[x, y, z]`` in metres, of shape ``(..., 3)``.
         bounds (np.ndarray): Scanner grid bounds, as returned by :func:`read_echo3d_dicom`.
@@ -355,8 +348,12 @@ def _scalar(dcm, keyword):
     return None if value in (None, "") else str(value).strip()
 
 
-def validate_existing_output(output_path, polar_shape, grid, scanner_orientation):
-    """Raise if an existing output was written with other settings than requested."""
+def validate_existing_output(output_path, polar_shape, scanner_orientation):
+    """Raise if an existing output was written with other settings than requested.
+
+    The grid limits need no check: they follow from the source file and the orientation,
+    which is checked.
+    """
     orientation = "scanner" if scanner_orientation else "native"
     try:
         with File(output_path, "r") as existing:
@@ -365,12 +362,11 @@ def validate_existing_output(output_path, polar_shape, grid, scanner_orientation
                     raise ValueError(f"{key} is missing")
             if tuple(existing["data/image_polar/values"].shape[1:]) != tuple(polar_shape):
                 raise ValueError(f"image_polar does not have the requested shape {polar_shape}")
-            for name, expected in (("grid", grid), ("orientation", orientation)):
-                key = f"custom/polar_geometry/{name}"
-                value = existing[key][()] if key in existing else None
-                value = value.decode() if isinstance(value, bytes) else value
-                if value != expected:
-                    raise ValueError(f"{key} is {value!r}, not the requested {expected!r}")
+            key = "custom/polar_geometry/orientation"
+            value = existing[key][()] if key in existing else None
+            value = value.decode() if isinstance(value, bytes) else value
+            if value != orientation:
+                raise ValueError(f"{key} is {value!r}, not the requested {orientation!r}")
     except (OSError, ValueError, KeyError) as exc:
         raise ValueError(
             f"Existing output {output_path} is incompatible: {exc}. "
@@ -382,8 +378,6 @@ def process_echo3d(
     source_path,
     output_path,
     polar_shape=DEFAULT_POLAR_SHAPE,
-    grid="frustum",
-    common_grid=None,
     scanner_orientation=True,
     overwrite=False,
 ):
@@ -391,38 +385,34 @@ def process_echo3d(
 
     The file stores the volumes in dB as ``image_polar`` with shape ``(T, *polar_shape)``,
     their ``[x, y, z]`` positions in metres (apex at the origin), and the volume times in
-    seconds since the first volume. ``custom/polar_geometry`` holds ``rlims``,
+    seconds since the first volume. The polar grid is the frustum of the file's own sector.
+    ``custom/polar_geometry`` holds ``rlims``,
     ``lateral_angle_limits`` and ``elevation_angle_limits`` for
     :func:`zea.display.scan_convert_3d`, the ``valid_mask`` of samples inside the recorded
-    sector, and the scanner's original grid.
+    sector, and the scanner's original grid. Grid samples outside the sector are -60 dB.
+    The scanner's display gray curve is not applied.
 
     Args:
         source_path (str or Path): Path to ``<person>_<index>.dcm``.
         output_path (str or Path): Path to the output ``.hdf5`` file.
         polar_shape (tuple, optional): ``(n_r, n_lateral_angles, n_elevation_angles)``.
             Defaults to :data:`DEFAULT_POLAR_SHAPE`.
-        grid (str, optional): ``"frustum"`` for the frustum of the file's own sector, or
-            ``"common"`` for the grid set by ``common_grid``. Defaults to ``"frustum"``.
-        common_grid (dict, optional): ``depth_mm``, ``lateral_deg`` and ``elevation_deg`` of
-            the common grid. Defaults to :data:`DEFAULT_COMMON_GRID`.
         scanner_orientation (bool, optional): Rotate 180 degrees about the beam axis to match
-            the scanner display (see :func:`echo3d_indices`). Defaults to True.
+            the scanner display (``x -> -x``, ``y -> -y``). Defaults to True.
         overwrite (bool, optional): Overwrite an existing output file. Defaults to False.
 
     Raises:
-        ValueError: If ``grid`` is unknown, the file is not a valid EchoNet 3D-echo DICOM, or an
-            existing output does not match the requested settings.
+        ValueError: If the file is not a valid EchoNet 3D-echo DICOM, or an existing output
+            does not match the requested settings.
         NotImplementedError: If the volumes are not ZLib compressed.
     """
     from scipy.ndimage import map_coordinates
 
     source_path, output_path = Path(source_path), Path(output_path)
-    if grid not in ("frustum", "common"):
-        raise ValueError(f"grid must be 'frustum' or 'common', got {grid!r}")
     polar_shape = tuple(int(n) for n in polar_shape)
 
     if output_path.exists() and not overwrite:
-        validate_existing_output(output_path, polar_shape, grid, scanner_orientation)
+        validate_existing_output(output_path, polar_shape, scanner_orientation)
         log.info("Output file %s already exists. Skipping.", log.yellow(output_path))
         return
 
@@ -431,13 +421,7 @@ def process_echo3d(
     n_frames, *source_shape = volume.shape
     t0 = times_us[0]
 
-    if grid == "frustum":
-        rlims, lateral_limits, elevation_limits = scan_frustum(bounds, scanner_orientation)
-    else:
-        common = {**DEFAULT_COMMON_GRID, **(common_grid or {})}
-        rlims = (0.0, common["depth_mm"] * 1e-3)
-        lateral_limits = tuple(np.radians([-common["lateral_deg"], common["lateral_deg"]]))
-        elevation_limits = tuple(np.radians([-common["elevation_deg"], common["elevation_deg"]]))
+    rlims, lateral_limits, elevation_limits = scan_frustum(bounds, scanner_orientation)
     # The convention of zea.display.frustum_to_xyz, in NumPy: the Keras backend (e.g. JAX) can
     # hang in the forked worker processes of run_conversion_tasks.
     radius = np.linspace(*rlims, polar_shape[0])[:, None, None]
@@ -456,6 +440,8 @@ def process_echo3d(
     np.clip(values, -60.0, 0.0, out=values)
     del volume, indices
 
+    # Times come from the volume headers (same clock as the ECG). The DICOM FrameTime
+    # describes the 2-D display cine, which can play at another rate than the volumes.
     image_polar = {
         "values": values,
         "coordinates": xyz.astype(np.float32),
@@ -523,14 +509,6 @@ def process_echo3d(
             group,
         ),
         CustomElement(
-            "grid",
-            np.asarray(grid, dtype=object),
-            "'frustum': the frustum of this recording's sector; 'common': one fixed grid for "
-            "all files.",
-            "",
-            group,
-        ),
-        CustomElement(
             "orientation",
             np.asarray(orientation, dtype=object),
             "'scanner': rotated 180 deg about the beam axis to match the scanner display; "
@@ -574,9 +552,9 @@ def process_echo3d(
     description = (
         f"EchoNet 3D-echo {source_path.stem}: 3-D+t transthoracic echocardiography of person "
         f"{person}, resampled from the scanner's (rho, phi, theta) grid onto a zea polar grid "
-        f"({grid} grid, {orientation} orientation) as image_polar. Values are the scanner's "
-        "stored uint8 values mapped linearly to [-60, 0] dB; a convention, not a calibrated dB "
-        "scale."
+        f"(frustum of this recording's sector, {orientation} orientation) as image_polar. "
+        "Values are the scanner's stored uint8 values mapped linearly to [-60, 0] dB; a "
+        "convention, not a calibrated dB scale."
         + (f" Heart rate {heart_rate} bpm (DICOM)." if heart_rate else "")
         + (" ECG in metadata/ecg, in scanner units." if ecg is not None else "")
         + f" License: {ECHO3D_LICENSE}. Citation: {ECHO3D_CITATION}"
@@ -645,11 +623,9 @@ def download_echo3d(destination):  # pragma: no cover
 
 def _process_task(task):
     """Unpack a task tuple and invoke :func:`process_echo3d` in a worker process."""
-    source, output, polar_shape, grid, common_grid, scanner_orientation = task
+    source, output, polar_shape, scanner_orientation = task
     Path(output).parent.mkdir(parents=True, exist_ok=True)
-    process_echo3d(
-        source, output, polar_shape, grid, common_grid, scanner_orientation, overwrite=False
-    )
+    process_echo3d(source, output, polar_shape, scanner_orientation, overwrite=False)
 
 
 def convert_echo3d(args):
@@ -672,28 +648,19 @@ def convert_echo3d(args):
             - no_hyperthreading (bool, optional): Run serially instead of in a process pool.
             - polar_shape (tuple, optional): ``(n_r, n_lateral_angles, n_elevation_angles)``.
               Defaults to :data:`DEFAULT_POLAR_SHAPE`.
-            - grid (str, optional): ``"frustum"`` (default) or ``"common"``.
-            - depth_mm, lateral_deg, elevation_deg (float, optional): The common grid.
             - native_orientation (bool, optional): Keep the orientation of the DICOM instead of
               matching the scanner display.
 
     Raises:
         FileExistsError: If ``dst`` holds another dataset.
         FileNotFoundError: If ``src`` holds no EchoNet 3D-echo DICOMs.
-        ValueError: If ``polar_shape`` or ``grid`` is invalid.
+        ValueError: If ``polar_shape`` is invalid.
         RuntimeError: If any file failed to convert, after the other files are written.
     """
     src, dst = Path(args.src), Path(args.dst)
     polar_shape = tuple(getattr(args, "polar_shape", None) or DEFAULT_POLAR_SHAPE)
     if len(polar_shape) != 3 or min(polar_shape) < 2:
         raise ValueError(f"polar_shape must be three sizes of at least 2, got {polar_shape}")
-    grid = getattr(args, "grid", None) or "frustum"
-    if grid not in ("frustum", "common"):
-        raise ValueError(f"grid must be 'frustum' or 'common', got {grid!r}")
-    common_grid = {
-        key: float(getattr(args, key, None) or default)
-        for key, default in DEFAULT_COMMON_GRID.items()
-    }
     scanner_orientation = not getattr(args, "native_orientation", False)
     _import_pydicom()  # fail early, before any work
 
@@ -717,9 +684,7 @@ def convert_echo3d(args):
         if persons is not None and person not in persons:
             continue
         output = dst / person / f"{source.stem}.hdf5"
-        tasks.append(
-            (str(source), str(output), polar_shape, grid, common_grid, scanner_orientation)
-        )
+        tasks.append((str(source), str(output), polar_shape, scanner_orientation))
     if persons is not None:
         missing = persons - {parse_name(Path(t[0]).name)[0] for t in tasks}
         if missing:

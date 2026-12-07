@@ -2335,8 +2335,8 @@ def test_mitea_output_folder_ownership_and_overwrite(tmp_path):
     assert output.read_bytes() == before
 
 
-def test_echo3d_native_orientation_and_common_grid(tmp_path):
-    """--native-orientation keeps the DICOM's axes, and the common grid crops the sector."""
+def test_echo3d_native_orientation(tmp_path):
+    """--native-orientation keeps the DICOM's axes."""
     from zea.data.convert.echo3d import process_echo3d
 
     source = tmp_path / "A_0.dcm"
@@ -2349,21 +2349,6 @@ def test_echo3d_native_orientation_and_common_grid(tmp_path):
         )
         np.testing.assert_allclose(f.data.image_polar.values[0], expected, atol=1e-3)
         assert f["custom/polar_geometry/orientation"][()].decode() == "native"
-
-    common = tmp_path / "common.hdf5"
-    grid = {"depth_mm": 60.0, "lateral_deg": 20.0, "elevation_deg": 40.0}
-    process_echo3d(source, common, (20, 10, 8), grid="common", common_grid=grid)
-    with File(common, "r") as f:
-        geometry = read_polar_geometry(f)
-        np.testing.assert_allclose(geometry["rlims"], [0.0, 0.06], atol=1e-7)
-        np.testing.assert_allclose(geometry["lateral_angle_limits"], np.radians([-20, 20]))
-        expected, valid = echo3d_expected_db(f.data.image_polar.coordinates[:], 0)
-        np.testing.assert_allclose(f.data.image_polar.values[0], expected, atol=1e-3)
-        # 40 deg of elevation exceeds the sector, so the grid's elevation edges are empty.
-        assert not valid[1:, :, 0].any() and valid[1:, :, 4].all()
-
-    with pytest.raises(ValueError, match="grid must be"):
-        process_echo3d(source, tmp_path / "x.hdf5", (20, 10, 8), grid="cartesian")
 
 
 def test_echo3d_conversion_reports_failed_files(tmp_path, attach_caplog):
