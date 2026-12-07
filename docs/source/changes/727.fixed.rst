@@ -1,0 +1,1 @@
+- ``zea convert cetus`` reported every file as written even when some failed, and did not say which file failed when converting in parallel. It now logs each failed file by name, counts only the files that were converted, and ends with an error before any upload if a file failed (:gh:`727` by :user:`swpenninga`)

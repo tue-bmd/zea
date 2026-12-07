@@ -1,7 +1,8 @@
 # Manually triggered release preparation: bumps the version in `pyproject.toml`,
-# refreshes `uv.lock`, moves the "Current" section of `docs/source/changelog.rst`
-# under the new version, and opens a "Release vX.Y.Z" PR holding a single
-# "bump version to vX.Y.Z" commit, with the release notes in its description.
+# refreshes `uv.lock`, writes the changelog fragments in `docs/source/changes`
+# into `docs/source/changelog.rst` under the new version (deleting them), and
+# opens a "Release vX.Y.Z" PR holding a single "bump version to vX.Y.Z" commit,
+# with the release notes in its description.
 #
 # Merging that PR does not release anything by itself: `release-draft.yaml` turns
 # it into a draft GitHub release. Publishing that draft is still a manual step,
@@ -141,8 +142,9 @@ jobs:
           uv version --no-sync "${NEW}"
           git diff --stat
 
-      # Fails when "Current" has no entries, rather than releasing without notes.
-      # Pre-releases leave the changelog as it is; see .github/scripts/changelog.py.
+      # Fails when there are no fragments, rather than releasing without notes.
+      # Pre-releases leave the changelog and fragments as they are; see
+      # .github/scripts/changelog.py.
       - name: Move changelog entries under the new version
         env:
           NEW: ${{ steps.version.outputs.new }}
@@ -162,7 +164,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "${BRANCH}"
-          git add pyproject.toml uv.lock docs/source/changelog.rst
+          # The changes directory stages the deleted fragments.
+          git add pyproject.toml uv.lock docs/source/changelog.rst docs/source/changes
           git commit -m "bump version to ${TAG}"
 
           # Maintainers fix the release notes by editing the changelog on this
@@ -201,7 +204,7 @@ jobs:
 
           - \`pyproject.toml\`: \`version = "${NEW}"\`
           - \`uv.lock\`: refreshed
-          - \`docs/source/changelog.rst\`: **Current** moved under \`${TAG}\` (pre-releases leave it unchanged)
+          - \`docs/source/changelog.rst\`: the fragments in \`docs/source/changes\` written under \`${TAG}\` and deleted (pre-releases leave them unchanged)
 
           The release notes below are a snapshot, generated from the changelog when this PR was opened. To change them, edit \`docs/source/changelog.rst\` on this branch: the draft release is made from the merged changelog, so it includes those edits even though this description does not show them.
 
