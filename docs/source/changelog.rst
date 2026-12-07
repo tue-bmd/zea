@@ -24,6 +24,7 @@ New Features
 ^^^^^^^^^^^^
 - :func:`zea.tools.fit_scan_cone.detect_frustum_parameters` estimates the scan frustum (apex, lateral and elevation angle limits, and depth) of a scan-converted 3-D volume, like :func:`~zea.tools.fit_scan_cone.detect_cone_parameters` does for 2-D images. ``zea convert cetus`` uses it to also store every CETUS volume on a polar ``(radius, lateral angle, elevation angle)`` grid as ``image_polar``, with its ``rlims``, ``lateral_angle_limits`` and ``elevation_angle_limits`` under ``custom/polar_geometry``, so it can be scan converted back with :func:`zea.display.scan_convert_3d`. Set the grid size with ``--polar-shape`` (:gh:`727` by :user:`swpenninga`)
 - ``zea convert mitea`` converts the `MITEA <https://www.cardiacatlas.org/mitea/>`_ 3-D echocardiography dataset. (:gh:`737` by :user:`OisinNolan`)
+- ``zea convert mvseg2023`` converts the `MVSeg2023 <https://huggingface.co/datasets/pcarnahan/MVSeg2023>`_ 3-D TEE mitral valve segmentation dataset. (:gh:`000` by :user:`swpenninga`)
 
 Changed
 ^^^^^^^
