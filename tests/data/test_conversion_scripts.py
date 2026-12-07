@@ -2492,6 +2492,93 @@ def test_mvseg2023_rejects_partial_zip_extraction(tmp_path):
     assert (tmp_path / "dst" / "train" / "train_001.hdf5").exists()
 
 
+def test_mvseg2023_polar_and_edge_cases(tmp_path, monkeypatch, attach_caplog):
+    """Cover light-test polar conversion, download hook, and input/existing-file edge cases."""
+    from zea.data.convert import mvseg2023
+
+    # Missing source directory and empty source directory both raise FileNotFoundError.
+    with pytest.raises(FileNotFoundError, match="Source folder does not exist"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=tmp_path / "missing", dst=tmp_path / "dst", no_polar=True)
+        )
+
+    empty_src = tmp_path / "empty_src"
+    empty_src.mkdir()
+    with pytest.raises(FileNotFoundError, match="No MVSeg2023 split folders"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=empty_src, dst=tmp_path / "dst", no_polar=True)
+        )
+
+    # Invalid polar_shape raises ValueError.
+    with pytest.raises(ValueError, match="polar_shape must be three sizes"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=empty_src, dst=tmp_path / "dst", polar_shape=(1, 8, 8))
+        )
+
+    # Split folder with only non-NIfTI *-US.nii* files logs and returns early.
+    bad_src = tmp_path / "bad_src"
+    (bad_src / "train").mkdir(parents=True)
+    (bad_src / "train" / "bad-US.nii.bak").touch()
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(src=bad_src, dst=tmp_path / "dst", splits=["train"], no_polar=True)
+    )
+    assert any("No MVSeg2023 files found" in r.getMessage() for r in attach_caplog.records)
+
+    # Polar conversion + missing split warning + --download dispatch.
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+    download_calls = []
+    monkeypatch.setattr(
+        mvseg2023,
+        "download_mvseg2023",
+        lambda dest, splits: download_calls.append((dest, splits)) or dest,
+    )
+    polar_dst = tmp_path / "polar_dst"
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=polar_dst,
+            download=True,
+            splits=["train", "val"],
+            polar_shape=MVSEG2023_TEST_POLAR_SHAPE,
+            no_hyperthreading=True,
+        )
+    )
+    assert download_calls == [(src, ("train", "val"))]
+    assert any("Split 'val' not found" in r.getMessage() for r in attach_caplog.records)
+    with File(polar_dst / "train" / "train_001.hdf5", "r") as f:
+        assert f.data.image_polar.values.shape == (1, *MVSEG2023_TEST_POLAR_SHAPE)
+
+    # tte_orientation with no_polar=True skips the auto-disable log and succeeds.
+    attach_caplog.clear()
+    tte_dst = tmp_path / "tte_dst"
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=tte_dst,
+            splits=["train"],
+            tte_orientation=True,
+            no_polar=True,
+            no_hyperthreading=True,
+        )
+    )
+    assert not any("--tte-orientation stores" in r.getMessage() for r in attach_caplog.records)
+
+    # Existing output without orientation metadata is rejected on rerun.
+    incomplete_h5 = tmp_path / "no_view.hdf5"
+    File.create(
+        path=incomplete_h5,
+        data={"image": {"values": np.zeros((1, 4, 4, 4), dtype=np.float32)}},
+        probe={"name": "generic"},
+    )
+    with pytest.raises(ValueError, match="incompatible"):
+        mvseg2023.process_mvseg2023(
+            src / "train" / "train_001-US.nii.gz", incomplete_h5, polar_shape=None
+        )
+
+
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
 def test_cetus_conversion_reports_failed_files(tmp_path, attach_caplog, no_hyperthreading):
     """A file that fails is logged by name, counted in the summary, and fails the run after

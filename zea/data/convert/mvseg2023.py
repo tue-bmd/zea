@@ -226,11 +226,8 @@ def _validate_existing_output(
     expected_view = _TTE_VIEW if tte_orientation else _NATIVE_VIEW
     try:
         with File(output_path, "r") as existing:
-            annotations = existing.metadata.annotations
-            if isinstance(annotations, dict):
-                existing_view = annotations.get("view")
-            else:
-                existing_view = getattr(annotations, "view", None)
+            annotations = getattr(existing.metadata, "annotations", None)
+            existing_view = getattr(annotations, "view", None)
             if isinstance(existing_view, bytes):
                 existing_view = existing_view.decode()
     except (OSError, AttributeError, KeyError) as exc:
