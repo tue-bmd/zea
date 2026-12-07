@@ -1454,6 +1454,19 @@ def test_scan_conversion_coordinates_with_partial_probe_metadata(metadata):
     np.testing.assert_array_equal(parameters.coordinates, expected.coordinates)
 
 
+def test_grid_size_y_respects_elevation_limits_with_planar_probe():
+    parameters = Parameters(
+        probe_geometry=[(-1e-3, 0, 0), (1e-3, 0, 0)],
+        zlims=(0.0, 0.04),
+        elevation_angle_limits=(-0.1, 0.1),
+        center_frequency=5e6,
+        sound_speed=1500.0,
+        pixels_per_wavelength=2,
+    )
+    # The approximately 8 mm elevation span needs 55 samples at 0.15 mm spacing.
+    assert parameters.grid_size_y == 55
+
+
 def test_renamed_scan_conversion_parameters():
     """The former scan-conversion names map onto rlims, lateral_angle_limits and
     elevation_angle_limits."""
