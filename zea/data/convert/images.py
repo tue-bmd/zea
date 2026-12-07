@@ -1,6 +1,6 @@
-"""
-The function convert_image_dataset convert an existing dataset of images
-or sequences of images to zea format.
+"""Convert directory trees of grayscale images or frame sequences to zea HDF5.
+
+See :func:`convert_image_dataset` for filename grouping and a frame sequence example.
 """
 
 import os
@@ -113,39 +113,38 @@ def convert_image_dataset(
     group_pattern=re.compile(r"(.*)\..*"),
     sort_pattern=None,
 ):
-    r"""Converts an existing dataset of images or sequences of images to zea format.
+    r"""Convert image files or frame sequences to zea HDF5 files.
 
-    Maps an image dataset to a hdf5 dataset containing those images, preserving directory structure.
-    Can also be used to map a video dataset to hdf5 if the videos are stored as sequences on images.
+    The converter preserves the source directory tree. It loads images as grayscale
+    and stores them with shape ``(n_frames, height, width, 1)``. By default, the
+    output filename stem comes from the input filename stem.
 
     Args:
-        existing_dataset_root (str): Path to the root directory of your image dataset.
-        new_dataset_root (str): Path to the directory which will be the root of your new dataset.
-        dataset_name (str, optional): Dataset name for hdf5 description attribute.
-        group_pattern (re.Pattern, optional): Regex pattern to group images into the same hdf5 file.
-        sort_pattern (re.Pattern, optional): Regex pattern to extract index for sorting frames
-            in a group of images.
-
-    Returns:
-        None
-
-    Note:
-        If you have a video dataset, stored as sequences of images, you may want to group
-        the files such that images from the same video clip are stored in order in the same
-        hdf5 file, with shape [n_frames, height, width]. This is what the group_pattern and
-        sort_pattern regexes are for. Any images in the current_dir whose paths match
-        group_pattern will be grouped into a single hdf5 file. If the file paths have some
-        index,  e.g. frame_{i}.png, then you can match that index with sort_pattern, and
-        the frames will be sorted numerically according to that matched substring.
+        existing_dataset_root (str): Root directory of the source images.
+        new_dataset_root (str): Root directory for the converted HDF5 files.
+        dataset_name (str, optional): Name included in the HDF5 description.
+        group_pattern (re.Pattern, optional): The first capture group provides
+            the output filename stem for consecutive images in the same directory.
+            The pattern must match every supported image filename in the input tree.
+        sort_pattern (re.Pattern, optional): The first capture group provides the
+            integer frame index within a group. Without this pattern, the converter
+            uses the order returned by the filesystem.
 
     Example:
+        To convert ``raw/scan/cine_2.png`` and ``raw/scan/cine_10.png`` into
+        ``converted/scan/cine.hdf5`` in numeric frame order:
+
         .. code-block:: python
 
+            import re
+
+            from zea.data.convert.images import convert_image_dataset
+
             convert_image_dataset(
-                "./temp/data/camus_test",
-                "./temp/data/oisin/camus_test_h5",
-                group_pattern=re.compile(r"(patient\d+)_\d+\.png"),
-                sort_pattern=re.compile(r"patient\d+_(\d+)\.png"),
+                "raw",
+                "converted",
+                group_pattern=re.compile(r"(cine)_\d+\.png$"),
+                sort_pattern=re.compile(r"cine_(\d+)\.png$"),
             )
     """
     assert os.path.exists(existing_dataset_root), (
