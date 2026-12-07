@@ -344,7 +344,7 @@ Changes that users won't notice (CI, tooling, refactors) need no note: a maintai
 pull request ``skip changelog``. Also labels such as ``documentation`` and ``dev`` require no changelog.
 
 
-1. Make a pull request
+7. Make a pull request
 ~~~~~~~~~~~~~~~~~~~~~~
 Once your changes are ready and all tests pass, push your branch to your forked repository:
 
