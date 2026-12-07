@@ -12,6 +12,7 @@ from zea.data.convert.__main__ import (
     Dataset,
     _Camus,
     _Cetus,
+    _Mitea,
     _Echonet,
     _EchonetLVH,
     _EchoXFlow,
@@ -35,6 +36,7 @@ def parse_args(argv):
         ("echonetlvh", _EchonetLVH),
         ("camus", _Camus),
         ("cetus", _Cetus),
+        ("mitea", _Mitea),
         ("picmus", _Picmus),
         ("verasonics", _Verasonics),
         ("echoxflow", _EchoXFlow),
@@ -72,6 +74,14 @@ def test_top_level_help_exits_zero():
 def test_positional_src_dst_required():
     with pytest.raises(SystemExit):
         parse_args(["camus"])
+
+
+def test_cetus_polar_volumes_on_by_default():
+    """CETUS stores the polar volumes unless --no-polar is given."""
+    args = parse_args(["cetus", "src", "dst"])
+    assert args.no_polar is False
+    assert args.polar_shape == (256, 128, 128)
+    assert parse_args(["cetus", "src", "dst", "--no-polar"]).no_polar is True
 
 
 def test_positional_src_dst_parsed_as_path():
@@ -201,6 +211,7 @@ def test_echoxflow_flags():
         ("echonet", "zea.data.convert.echonet.convert_echonet", _Echonet),
         ("camus", "zea.data.convert.camus.convert_camus", _Camus),
         ("cetus", "zea.data.convert.cetus.convert_cetus", _Cetus),
+        ("mitea", "zea.data.convert.mitea.convert_mitea", _Mitea),
         ("picmus", "zea.data.convert.picmus.convert_picmus", _Picmus),
         ("verasonics", "zea.data.convert.verasonics.convert_verasonics", _Verasonics),
         ("echoxflow", "zea.data.convert.echoxflow.convert_echoxflow", _EchoXFlow),

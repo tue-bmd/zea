@@ -681,6 +681,15 @@ def test_dds_guidance_call():
     assert np.isfinite(float(error))
 
 
+def test_linear_interp_operator_forward():
+    """forward blends two components as (1 - alpha) * data + alpha * other."""
+    operator = LinearInterpOperator()
+    data = np.zeros((2, 2))
+    other = np.ones((2, 2))
+    np.testing.assert_allclose(operator.forward(data, other, blend_level=0.25), 0.25)
+    np.testing.assert_allclose(operator.forward(data, other=other), 0.5)
+
+
 def test_nuclear_diffusion_guidance_call():
     """Test NuclearDiffusion guidance returns ((grad_tissue, grad_haze), (error, aux)).
 
