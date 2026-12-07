@@ -152,9 +152,8 @@ def _upsample_fft(x, upsampling_rate):
     spectrum = ops.cast(real, "complex64") + 1j * ops.cast(imag, "complex64")
 
     n_pos = (n + 1) // 2  # DC and positive frequencies
-    n_neg = n // 2  # negative frequencies (incl. Nyquist for even n)
     positive = spectrum[..., :n_pos]
-    negative = spectrum[..., n_pos :]
+    negative = spectrum[..., n_pos:]
     n_zeros = n_up - n
     if n % 2 == 0:
         # Split the Nyquist bin over both sides so the result stays symmetric.
