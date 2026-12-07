@@ -646,21 +646,28 @@ class Parameters(BaseParameters):
         min_grid_size_x = int(np.ceil(width / (self.wavelength / self.pixels_per_wavelength))) + 1
         return max(min_grid_size_x, 1)
 
-    @cache_with_dependencies(
-        "ylims",
-        "wavelength",
-        "pixels_per_wavelength",
-    )
+    @cache_with_dependencies("pixels_per_wavelength", optional=("ylims", "wavelength"))
     def grid_size_y(self):
         """Grid height in pixels. For a cartesian grid, this is the vertical (y) pixels in the grid,
         set to prevent aliasing if not provided. For a polar grid, this can be thought of as
-        the number for rays in the azimuthal direction.
+        the number for rays in the azimuthal direction. A 2D grid needs one elevation sample.
         """
         grid_size_y = self._params.get("grid_size_y")
         if grid_size_y is not None:
             return grid_size_y
 
+        probe_geometry = self._params.get("probe_geometry")
+        if self._params.get("ylims") is None and (
+            probe_geometry is None or np.all(probe_geometry[:, 1] == 0)
+        ):
+            limits = self.elevation_angle_limits
+            if limits is None or limits[0] == limits[1]:
+                return 1
+
         height = self.ylims[1] - self.ylims[0]
+        if height == 0:
+            return 1
+
         min_grid_size_y = int(np.ceil(height / (self.wavelength / self.pixels_per_wavelength))) + 1
         return max(min_grid_size_y, 1)
 
