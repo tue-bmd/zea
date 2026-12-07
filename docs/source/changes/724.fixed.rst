@@ -1,0 +1,1 @@
+- :class:`zea.ops.Refocus` wrapped the start of each record onto its end; it now zero-pads fast time (``pad_fast_time=True``, the default) (:gh:`724` by :user:`wesselvannierop`)
