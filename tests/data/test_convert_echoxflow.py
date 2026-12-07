@@ -329,6 +329,38 @@ def test_geometry_timing_and_signal_helpers():
     assert np.isclose(single_sig["start_time_offset"], 0.5)
 
 
+def test_sector_coordinates_3d_round_trips_echoxflow_mapping():
+    """Verify sector_coordinates_3d inverts EchoXFlow's spherical _cartesian_to_index angles."""
+    geom = {
+        "DepthStart": 0.02,
+        "DepthEnd": 0.14,
+        "Width": 1.0,
+        "ElevationWidth": 0.8,
+        "coordinate_system": "spherical_sector_3d",
+    }
+    n_r, n_lat, n_el = 4, 5, 7
+    coords = echoxflow.sector_coordinates_3d(geom, n_r, n_lat, n_el)
+    assert coords is not None
+    assert coords.shape == (n_r, n_lat, n_el, 3)
+
+    x, y, z = coords[..., 0], coords[..., 1], coords[..., 2]
+    r = np.sqrt(x * x + y * y + z * z)
+    az = np.arctan2(x, np.sqrt(y * y + z * z))
+    el = np.arctan2(y, z)
+
+    expected_r = np.linspace(0.02, 0.14, n_r)[:, None, None]
+    expected_az = np.linspace(-0.5, 0.5, n_lat)[None, :, None]
+    expected_el = np.linspace(-0.4, 0.4, n_el)[None, None, :]
+    np.testing.assert_allclose(np.broadcast_to(expected_r, r.shape), r, atol=1e-6)
+    np.testing.assert_allclose(np.broadcast_to(expected_az, az.shape), az, atol=1e-6)
+    np.testing.assert_allclose(np.broadcast_to(expected_el, el.shape), el, atol=1e-6)
+
+    # Check off-axis corner values directly match x = r*sin(az), y = r*cos(az)*sin(el)
+    assert np.isclose(x[-1, -1, -1], 0.14 * np.sin(0.5), atol=1e-6)
+    assert np.isclose(y[-1, -1, -1], 0.14 * np.cos(0.5) * np.sin(0.4), atol=1e-6)
+    assert np.isclose(z[-1, -1, -1], 0.14 * np.cos(0.5) * np.cos(0.4), atol=1e-6)
+
+
 # ---------------------------------------------------------------------------
 # Annotation collectors (overlays, spectral, meshes, strain)
 # ---------------------------------------------------------------------------

@@ -390,12 +390,14 @@ def sector_coordinates_3d(
     """Build a zea ``(n_r, n_lat, n_el, 3)`` Cartesian grid from ``spherical_sector_3d``.
 
     EchoXFlow stores 3-D spherical coordinates with radius ``r``, lateral angle
-    ``theta`` spanning ``[-Width/2, Width/2]``, and elevation angle ``phi``
-    spanning ``[-ElevationWidth/2, ElevationWidth/2]``:
+    (azimuth) ``theta`` spanning ``[-Width/2, Width/2]``, and elevation angle
+    ``phi`` spanning ``[-ElevationWidth/2, ElevationWidth/2]`` defined such that
+    ``theta = atan2(x, sqrt(y^2 + z^2))`` and ``phi = atan2(y, z)``, whose
+    exact inverse is:
 
-    * ``x = r * cos(phi) * sin(theta)``
-    * ``y = r * sin(phi)``
-    * ``z = r * cos(phi) * cos(theta)``
+    * ``x = r * sin(theta)``
+    * ``y = r * cos(theta) * sin(phi)``
+    * ``z = r * cos(theta) * cos(phi)``
 
     Args:
         geometry: EchoXFlow 3-D sector geometry dictionary, or ``None``.
@@ -418,11 +420,11 @@ def sector_coordinates_3d(
     lat = np.linspace(-0.5 * w_lat, 0.5 * w_lat, n_lat, dtype=np.float64)[None, :, None]
     el = np.linspace(-0.5 * w_el, 0.5 * w_el, n_el, dtype=np.float64)[None, None, :]
 
-    cos_el = np.cos(el)
+    cos_lat = np.cos(lat)
     coords = np.empty((n_r, n_lat, n_el, 3), dtype=np.float32)
-    coords[..., 0] = r * cos_el * np.sin(lat)
-    coords[..., 1] = r * np.sin(el)
-    coords[..., 2] = r * cos_el * np.cos(lat)
+    coords[..., 0] = r * np.sin(lat)
+    coords[..., 1] = r * cos_lat * np.sin(el)
+    coords[..., 2] = r * cos_lat * np.cos(el)
     return coords
 
 
