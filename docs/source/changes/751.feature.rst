@@ -1,0 +1,1 @@
+- ``zea convert mvseg2023`` converts the `MVSeg2023 <https://huggingface.co/datasets/pcarnahan/MVSeg2023>`_ 3-D TEE mitral valve segmentation dataset. (:gh:`751` by :user:`swpenninga`)
