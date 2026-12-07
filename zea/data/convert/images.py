@@ -130,6 +130,12 @@ def convert_image_dataset(
             integer frame index within a group. Without this pattern, the converter
             uses the order returned by the filesystem.
 
+    Note:
+        Grouping follows directory listing order, before any frame sorting.
+        If files with the same output stem are not adjacent in that listing,
+        a later group can raise ``FileExistsError`` after earlier files have been
+        written. Keep each image sequence in its own directory to avoid this.
+
     Example:
         To convert ``raw/scan/cine_2.png`` and ``raw/scan/cine_10.png`` into
         ``converted/scan/cine.hdf5`` in numeric frame order:
