@@ -177,9 +177,29 @@ def simulate_rf(
             * sound_speed
         )
 
-    n_ax_rounded = float(_round_up_to_power_of_two(int(n_ax)))
+    n_ax_rounded = int(_round_up_to_power_of_two(int(n_ax)))
+    travel_time = dist / sound_speed
+    period = n_ax_rounded / sampling_frequency
+    half_pulse = 2 / center_frequency
 
-    freqs = ops.arange(n_ax_rounded // 2 + 1, dtype="float32") / n_ax_rounded * sampling_frequency
+    # Leave space for samples before the ADC start, which wrap to the end of the FFT.
+    tx_shifts = t0_delays - ops.expand_dims(initial_times, -1) + ops.expand_dims(t_peak, -1)
+    earliest = ops.min(ops.where(tx_apodizations != 0, tx_shifts, float("inf")))
+    earliest = earliest + 2 * ops.min(travel_time) - half_pulse
+    max_guard = n_ax_rounded + 2 * half_pulse * sampling_frequency
+    guard = ops.clip(-earliest * sampling_frequency, 0, max_guard)
+    try:
+        guard = int(np.ceil(ops.convert_to_numpy(guard)))
+        n_fft = int(_round_up_to_power_of_two(n_ax + guard))
+    except (TypeError, ValueError, RuntimeError):
+        # Compiled FFTs need a static guard for a receive leg and a full pulse.
+        n_fft = 3 * n_ax_rounded
+        if isinstance(max_guard, (int, float, np.number)):
+            n_fft = n_ax + int(np.ceil(max_guard))
+            n_fft = 2 * n_ax_rounded if n_fft <= 2 * n_ax_rounded else max(3 * n_ax_rounded, n_fft)
+    n_fft += n_fft % 2
+
+    freqs = ops.arange(n_fft // 2 + 1, dtype="float32") / n_fft * sampling_frequency
 
     waveform_spectrum = pulse_spectrum_fn(freqs)
 
@@ -213,29 +233,24 @@ def simulate_rf(
         rx_response = tx_response
 
     # Leave room for the pulse tail
-    record_length = n_ax_rounded / sampling_frequency - 2 / center_frequency
-    travel_time = dist / sound_speed
+    record_length = period - half_pulse
     parts = []
     for tx in range(n_tx):
-        shifts_not_travel_related = t0_delays[tx][:, None] - initial_times[tx] + t_peak[tx]
-
-        tx_delay = delay2(freqs[None], shifts_not_travel_related, n_ax_rounded, sampling_frequency)
-        tx_element_weights = ops.cast(tx_apodizations[tx][:, None], "complex64") * tx_delay
+        tx_delay = delay2(freqs[None], tx_shifts[tx, :, None], n_ax_rounded, sampling_frequency)
+        apodizations = tx_apodizations[tx][None]
+        tx_arrival = travel_time + tx_shifts[tx]
+        if n_fft > n_ax_rounded:
+            # Even a full receive leg cannot bring these transmit paths into the record.
+            apodizations = ops.where(tx_arrival >= -period - half_pulse, apodizations, 0)
+        tx_element_weights = ops.cast(apodizations[..., None], "complex64") * tx_delay
 
         # delay2 only gates one-way delays. Worst case over the active transmit elements,
         # to never alias in ops.irfft.
-        tx_arrival = ops.max(
-            ops.where(
-                tx_apodizations[tx][None] != 0,
-                travel_time + shifts_not_travel_related[None, :, 0],
-                -float("inf"),
-            ),
-            axis=1,
-        )
+        tx_arrival = ops.max(ops.where(apodizations != 0, tx_arrival, -float("inf")), axis=1)
         within_record = ops.cast(tx_arrival[:, None] + travel_time < record_length, "complex64")
 
         # Explicitly sum over tx dimension before the receive axis exists.
-        incident_field = ops.sum(tx_response * tx_element_weights[None], axis=1)
+        incident_field = ops.sum(tx_response * tx_element_weights, axis=1)
         scattered_field = incident_field * ops.cast(magnitudes[:, None] * scatter_gain, "complex64")
         received_field = scattered_field[:, None] * rx_response * within_record[..., None]
         rf_spectrum = waveform_spectrum * ops.sum(received_field, axis=0)

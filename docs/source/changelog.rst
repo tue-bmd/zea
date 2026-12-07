@@ -34,6 +34,7 @@ Changed
 
 Fixed
 ^^^^^
+- :func:`zea.simulator.simulate_rf` prevents echoes that arrive before the receive window from wrapping into later RF samples and retains any pulse tail that overlaps the window. (:gh:`748` by :user:`AnassH17`)
 - An unbuilt Keras ``augmentation`` passed to :class:`zea.Dataloader` no longer fails at random when Grain calls it from several threads at once (:gh:`706` by :user:`tristan-deep`)
 - :class:`zea.ops.LowPassFilterIQ` assumes baseband input and no longer reads ``center_frequency``, which filtered out stored IQ data and rotated the phase. :class:`zea.ops.Demodulate` no longer sets ``center_frequency`` to 0 (:gh:`722` by :user:`tristan-deep`)
 - ``zea convert cetus`` reported every file as written even when some failed, and did not say which file failed when converting in parallel. It now logs each failed file by name, counts only the files that were converted, and ends with an error before any upload if a file failed (:gh:`727` by :user:`swpenninga`)

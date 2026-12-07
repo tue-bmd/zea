@@ -553,6 +553,29 @@ def _td_args(n_el=16, **overrides):
     return {**args, **overrides}
 
 
+@pytest.mark.parametrize(
+    "start_sample", [158, 215, 350, 1180], ids=["pulse-tail", "mixed", "all-early", "many-periods"]
+)
+def test_delayed_receive_window_matches_crop(start_sample):
+    """Moving the ADC start should give the same RF as cropping a longer recording."""
+    args = _td_args(
+        n_el=2,
+        scatterer_positions=np.array([[9.375e-3, 0, 9.905e-3]], dtype=np.float32),
+        scatterer_magnitudes=np.ones(1, dtype=np.float32),
+        t_peak=np.zeros(1, dtype=np.float32),
+    )
+    args = {
+        key: keras.ops.convert_to_tensor(value) if isinstance(value, np.ndarray) else value
+        for key, value in args.items()
+    }
+    full = keras.ops.convert_to_numpy(simulate_rf(**{**args, "n_ax": 2048}))
+    args["initial_times"] = args["initial_times"] + start_sample / args["sampling_frequency"]
+    rf = keras.ops.convert_to_numpy(simulate_rf(**{**args, "n_ax": 256}))
+
+    expected = full[:, start_sample : start_sample + 256]
+    np.testing.assert_allclose(rf, expected, rtol=0, atol=1e-3 * np.abs(full).max())
+
+
 def test_time_domain_elevation_lens_prunes_out_of_plane_scatterers():
     """The time-domain simulator drops scatterers outside the elevation slab."""
     element_height = 5e-3
