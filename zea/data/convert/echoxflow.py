@@ -132,7 +132,7 @@ def sector_coordinates(geometry, height: int, width: int) -> np.ndarray | None:
     if geometry is None:
         return None
     grid = polar_pixel_grid(
-        polar_limits=(geometry.angle_start_rad, geometry.angle_end_rad),
+        lateral_angle_limits=(geometry.angle_start_rad, geometry.angle_end_rad),
         zlims=(geometry.depth_start_m, geometry.depth_end_m),
         num_radial_pixels=height,
         num_polar_pixels=width,

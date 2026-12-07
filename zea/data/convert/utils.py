@@ -2,9 +2,11 @@ import atexit
 import json
 import os
 import shutil
+import sys
 import tempfile
 import urllib.request
 import zipfile
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -58,6 +60,49 @@ def sitk_load(filepath: str | Path, squeeze: bool = False):
     if squeeze:
         im_array = np.squeeze(im_array)
     return im_array, metadata
+
+
+def run_conversion_tasks(worker, tasks, no_hyperthreading=False):
+    """Run ``worker(task)`` for every task, in a process pool or serially, and collect failures.
+
+    A failed task does not stop the others. Each failure is logged with the task's source,
+    its first element.
+
+    Args:
+        worker (callable): Top-level function that converts one task, so that it can be pickled.
+        tasks (list[tuple]): Tasks, each starting with the source path.
+        no_hyperthreading (bool, optional): Run serially instead of in a process pool.
+            Defaults to False.
+
+    Returns:
+        dict: Source of every failed task -> its exception.
+    """
+    failures = {}
+    if no_hyperthreading:
+        log.info("Running tasks serially (no ProcessPoolExecutor)")
+        for task in tqdm(tasks, desc="Processing files (serial)"):
+            try:
+                worker(task)
+            except Exception as exc:
+                failures[task[0]] = exc
+                log.error("Failed to convert %s: %s", log.yellow(task[0]), exc)
+        return failures
+
+    # No more workers than tasks: the default is one per CPU, all forked up front.
+    max_workers = min(len(tasks), os.cpu_count() or 1)
+    # Explicit worker counts bypass ProcessPoolExecutor's default Windows cap.
+    if sys.platform == "win32":
+        max_workers = min(max_workers, 61)
+    with ProcessPoolExecutor(max_workers=max_workers) as exe:
+        futures = {exe.submit(worker, task): task for task in tasks}
+        for future in tqdm(as_completed(futures), total=len(futures), desc="Processing files"):
+            try:
+                future.result()
+            except Exception as exc:
+                source = futures[future][0]
+                failures[source] = exc
+                log.error("Failed to convert %s: %s", log.yellow(source), exc)
+    return failures
 
 
 def load_avi(file_path, mode="L"):
