@@ -1,0 +1,1 @@
+- ``zea convert cetus`` stores the ``image`` and ``segmentation`` coordinates as ``[x, y, z]`` positions with the estimated apex at the origin, as the zea format specifies, in the same frame as ``image_polar``. They were ``[depth, height, width]`` positions measured from the corner of the volume (:gh:`727` by :user:`swpenninga`)

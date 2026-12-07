@@ -65,6 +65,7 @@ def run_subprocess(cmd, **kwargs):
         pytest.param("echonetlvh", marks=pytest.mark.jax),
         "camus",
         "cetus",
+        "mitea",
         "picmus",
         "verasonics",
         "us4us",
@@ -151,6 +152,8 @@ def create_test_data_for_dataset(dataset, src):
         extra_args = create_camus_test_data(src)
     elif dataset == "cetus":
         extra_args = create_cetus_test_data(src)
+    elif dataset == "mitea":
+        extra_args = create_mitea_test_data(src)
     elif dataset == "picmus":
         create_picmus_test_data(src)
     elif dataset == "verasonics":
@@ -182,6 +185,8 @@ def verify_converted_test_dataset(dataset, src, dst):
         verify_converted_camus_test_data(dst)
     elif dataset == "cetus":
         verify_converted_cetus_test_data(dst)
+    elif dataset == "mitea":
+        verify_converted_mitea_test_data(dst)
     elif dataset == "picmus":
         verify_converted_picmus_test_data(dst)
     elif dataset == "verasonics":
@@ -274,8 +279,8 @@ def create_echonetlvh_test_data(src):
     extra_args.extend(["--rejection_path", str(rejection_path)])
 
     # Common parameters for scan conversion
-    rho_range = (0.0, 60.0)  # mm
-    theta_range = (-np.pi / 4, np.pi / 4)  # radians
+    rlims = (0.0, 60.0)  # mm
+    lateral_angle_limits = (-np.pi / 4, np.pi / 4)  # radians
 
     # Padding to add around scan cone (should be cropped by conversion)
     pad_top = 10
@@ -314,8 +319,8 @@ def create_echonetlvh_test_data(src):
             ref_polar = np.ones(polar_shape, dtype=np.float32)
             ref_cartesian, _ = scan_convert_2d(
                 ref_polar,
-                rho_range=rho_range,
-                theta_range=theta_range,
+                rlims=rlims,
+                lateral_angle_limits=lateral_angle_limits,
                 resolution=1.0,
             )
             ref_cartesian = np.array(ref_cartesian)
@@ -368,7 +373,7 @@ def create_echonetlvh_test_data(src):
 
             # Scan convert to create Cartesian image with scan cone
             cartesian_img, _ = scan_convert_2d(
-                polar_img, rho_range=rho_range, theta_range=theta_range
+                polar_img, rlims=rlims, lateral_angle_limits=lateral_angle_limits
             )
             cartesian_img = np.array(cartesian_img)
 
@@ -485,8 +490,8 @@ def create_camus_test_data(src):
 CETUS_TEST_SHAPE = (44, 64, 60)
 CETUS_TEST_FRUSTUM = {
     "apex": (-2.0, 32.0, 30.0),
-    "theta_range": (-0.6, 0.6),
-    "phi_range": (-0.55, 0.55),
+    "lateral_angle_limits": (-0.6, 0.6),
+    "elevation_angle_limits": (-0.55, 0.55),
     "rho_max": 40.0,  # voxels
 }
 CETUS_TEST_SPACING = 0.0005763
@@ -502,8 +507,8 @@ def write_cetus_test_volume(path, rng):
     sector = make_frustum_mask(
         CETUS_TEST_SHAPE,
         CETUS_TEST_FRUSTUM["apex"],
-        CETUS_TEST_FRUSTUM["theta_range"],
-        CETUS_TEST_FRUSTUM["phi_range"],
+        CETUS_TEST_FRUSTUM["lateral_angle_limits"],
+        CETUS_TEST_FRUSTUM["elevation_angle_limits"],
         CETUS_TEST_FRUSTUM["rho_max"],
     )
     vol = np.full(CETUS_TEST_SHAPE, 10.0, dtype=np.float32)
@@ -551,6 +556,66 @@ def create_cetus_test_data(src):
 
     # --no-hyperthreading for code coverage to hit; a small polar grid keeps the test fast
     return ["--no-hyperthreading", "--polar-shape", *map(str, CETUS_TEST_POLAR_SHAPE)]
+
+
+# Synthetic MITEA volume: stored (x, y, depth) like the real volumes, with the apex at the top of
+# the depth axis, 1 mm voxels and zeros outside the sector.
+MITEA_TEST_SHAPE = (60, 56, 44)  # (x, y, depth) in NumPy order
+MITEA_TEST_FRUSTUM = {
+    "apex": (0.5, 30.0, 28.0),  # (z, x, y) after moving depth to the front
+    "lateral_angle_limits": (-0.6, 0.6),
+    "elevation_angle_limits": (-0.55, 0.55),
+    "r_max": 42.0,
+}
+MITEA_TEST_POLAR_SHAPE = (24, 12, 12)
+
+
+def write_mitea_test_volume(src, name, rng):
+    """Write a MITEA-like ``images/<name>.nii.gz`` and ``labels/<name>.nii.gz`` pair."""
+    zxy_shape = (MITEA_TEST_SHAPE[2], MITEA_TEST_SHAPE[0], MITEA_TEST_SHAPE[1])
+    sector = make_frustum_mask(
+        zxy_shape,
+        MITEA_TEST_FRUSTUM["apex"],
+        MITEA_TEST_FRUSTUM["lateral_angle_limits"],
+        MITEA_TEST_FRUSTUM["elevation_angle_limits"],
+        MITEA_TEST_FRUSTUM["r_max"],
+    )
+    vol = np.zeros(zxy_shape, dtype=np.uint8)
+    vol[sector] = rng.integers(1, 160, sector.sum())
+
+    # An ellipsoidal cavity (2) inside a myocardium shell (1)
+    z, x, y = np.meshgrid(*[np.arange(n) for n in zxy_shape], indexing="ij")
+    r = ((z - 24) / 10) ** 2 + ((x - 30) / 6) ** 2 + ((y - 28) / 6) ** 2
+    label = np.zeros(zxy_shape, dtype=np.uint8)
+    label[r <= 1.6] = 1
+    label[r <= 1] = 2
+
+    for array, folder in ((vol, "images"), (label, "labels")):
+        (src / folder).mkdir(parents=True, exist_ok=True)
+        # Back to the raw (x, y, depth) NumPy order
+        image = sitk.GetImageFromArray(np.transpose(array, (1, 2, 0)))
+        image.SetSpacing((1.0, 1.0, 1.0))
+        sitk.WriteImage(image, str(src / folder / f"{name}.nii.gz"))
+
+
+def create_mitea_test_data(src):
+    """Create MITEA-like test data: two subjects, two scans each, at ED and ES."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    for subject in ("MITEA_001", "MITEA_002"):
+        for scan in ("scan1", "scan2"):
+            for tp in ("ED", "ES"):
+                write_mitea_test_volume(src, f"{subject}_{scan}_{tp}", rng)
+    with open(src / "demographics.csv", "w") as f:
+        f.write("mitea_id,category,age,height_cm,weight_kg,sex,image_quality\n")
+        f.write("MITEA_001,healthy,47,175,86,M,Excellent\n")
+    # Only convert one subject, to cover --subjects
+    return [
+        "--no-hyperthreading",
+        "--subjects",
+        "MITEA_001",
+        "--polar-shape",
+        *map(str, MITEA_TEST_POLAR_SHAPE),
+    ]
 
 
 def create_picmus_test_data(src):
@@ -900,13 +965,66 @@ def verify_converted_cetus_test_data(dst):
         # (nearly) all data.
         assert np.mean(polar <= -60) < 0.05
         geometry = read_polar_geometry(f)
-        assert set(geometry) == {"rho_range", "theta_range", "phi_range", "apex", "sector_type"}
+        assert set(geometry) == {
+            "rlims",
+            "lateral_angle_limits",
+            "elevation_angle_limits",
+            "apex",
+            "sector_type",
+        }
         assert geometry["sector_type"] == "pyramid"
         np.testing.assert_allclose(geometry["apex"], CETUS_TEST_FRUSTUM["apex"], atol=1.0)
 
     # Exercise the error branch of get_split (not reachable via normal conversion)
     with pytest.raises(ValueError):
         get_split(0)
+
+
+def verify_converted_mitea_test_data(dst):
+    """Verify the MITEA conversion: one folder per selected subject, depth-first volumes."""
+    files = sorted(f.name for f in dst.rglob("*.hdf5"))
+    assert files == [
+        f"MITEA_001_{scan}_{tp}.hdf5" for scan in ("scan1", "scan2") for tp in ("ED", "ES")
+    ]
+    assert all(f.parent.name == "MITEA_001" for f in dst.rglob("*.hdf5"))
+
+    with File(dst / "MITEA_001" / "MITEA_001_scan1_ED.hdf5", "r") as f:
+        f.validate()
+        image = f.data.image.values[:]
+        x_size, y_size, depth_size = MITEA_TEST_SHAPE
+        assert image.shape == (1, depth_size, x_size, y_size)
+        assert image.min() == -60.0
+
+        seg = f.data.segmentation.values[:]
+        assert seg.shape == (*image.shape, 2)
+        labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.data.segmentation.labels[:]
+        ]
+        assert labels == ["myocardium", "cavity"]
+        assert seg[..., 0].any() and seg[..., 1].any()
+        assert not (seg[..., 0] & seg[..., 1]).any()
+
+        # Coordinates are [x, y, z] in metres, 1 mm apart, with the apex at the origin.
+        coordinates = f.data.image.coordinates[:]
+        np.testing.assert_allclose(
+            coordinates[1, 0, 0] - coordinates[0, 0, 0], [0, 0, 1e-3], atol=1e-7
+        )
+        np.testing.assert_allclose(
+            coordinates[0, 1, 0] - coordinates[0, 0, 0], [1e-3, 0, 0], atol=1e-7
+        )
+
+        polar = f.data.image_polar.values[:]
+        assert polar.shape == (1, *MITEA_TEST_POLAR_SHAPE)
+        assert np.mean(polar <= -60) < 0.05
+        geometry = read_polar_geometry(f)
+        assert geometry["sector_type"] == "pyramid"
+        np.testing.assert_allclose(geometry["apex"], MITEA_TEST_FRUSTUM["apex"], atol=1.0)
+        np.testing.assert_allclose(
+            geometry["lateral_angle_limits"], MITEA_TEST_FRUSTUM["lateral_angle_limits"], atol=0.05
+        )
+
+        assert f.metadata.subject.id == "MITEA_001"
+        assert "healthy" in f.metadata.text_report
 
 
 def verify_converted_picmus_test_data(dst):
@@ -1846,10 +1964,10 @@ def test_cetus_polar_volume_matches_geometry(tmp_path):
         geometry = read_polar_geometry(f)
 
     tol = np.radians(2)
-    np.testing.assert_allclose(geometry["theta_range"], CETUS_TEST_FRUSTUM["theta_range"], atol=tol)
-    np.testing.assert_allclose(geometry["phi_range"], CETUS_TEST_FRUSTUM["phi_range"], atol=tol)
+    for key in ("lateral_angle_limits", "elevation_angle_limits"):
+        np.testing.assert_allclose(geometry[key], CETUS_TEST_FRUSTUM[key], atol=tol)
     rho_max = CETUS_TEST_FRUSTUM["rho_max"] * CETUS_TEST_SPACING
-    np.testing.assert_allclose(geometry["rho_range"][1], rho_max, atol=2 * CETUS_TEST_SPACING)
+    np.testing.assert_allclose(geometry["rlims"][1], rho_max, atol=2 * CETUS_TEST_SPACING)
 
     # Image coordinates: x along the second axis, y along the third, z (depth) along the first,
     # all zero at the apex.
@@ -1873,9 +1991,9 @@ def test_cetus_zero_padding_planes(tmp_path):
     from zea.data.convert.cetus import process_cetus
 
     shape, apex = (48, 50, 46), (-2.0, 25.0, 23.0)
-    theta, phi = (-0.75, 0.75), (-0.7, 0.7)
+    lateral, elevation = (-0.75, 0.75), (-0.7, 0.7)
     # Wide and deep enough to be clipped by the lateral borders and the bottom of the volume
-    sector = make_frustum_mask(shape, apex, theta, phi, 60.0)
+    sector = make_frustum_mask(shape, apex, lateral, elevation, 60.0)
     vol = np.full(shape, 10.0, dtype=np.float32)
     vol[sector] = np.random.default_rng(DEFAULT_TEST_SEED).uniform(30, 255, sector.sum())
     vol[-1] = vol[:, -1] = vol[:, :, -1] = 0.0
@@ -1889,8 +2007,8 @@ def test_cetus_zero_padding_planes(tmp_path):
 
     with File(output, "r") as f:
         geometry = read_polar_geometry(f)
-    np.testing.assert_allclose(geometry["theta_range"], theta, atol=np.radians(2))
-    np.testing.assert_allclose(geometry["phi_range"], phi, atol=np.radians(2))
+    np.testing.assert_allclose(geometry["lateral_angle_limits"], lateral, atol=np.radians(2))
+    np.testing.assert_allclose(geometry["elevation_angle_limits"], elevation, atol=np.radians(2))
     np.testing.assert_allclose(geometry["apex"], apex, atol=1.5)
     # Clipping by the borders does not make the sector look like anything but a pyramid
     assert geometry["sector_type"] == "pyramid"
@@ -1898,8 +2016,8 @@ def test_cetus_zero_padding_planes(tmp_path):
 
 def test_cetus_fan_sector(tmp_path):
     """A fan of 2-D sectors tilted in elevation is stored with sector_type "fan". Its polar
-    grid is the frustum that encloses the fan, so at zero elevation the azimuth edges of the
-    grid lie outside the sector, while the central azimuth plane is all data."""
+    grid is the frustum that encloses the fan, so at zero elevation the lateral-angle edges of
+    the grid lie outside the sector, while the central lateral-angle plane is all data."""
     from zea.data.convert.cetus import process_cetus
 
     shape, apex = (60, 80, 64), (-2.0, 40.0, 32.0)
@@ -1919,10 +2037,10 @@ def test_cetus_fan_sector(tmp_path):
         polar = f.data.image_polar.values[0]
     assert geometry["sector_type"] == "fan"
 
-    rho = slice(polar.shape[0] // 4, 3 * polar.shape[0] // 4)  # away from the apex and the cap
-    mid_phi = polar.shape[2] // 2
-    assert np.all(polar[rho, [0, -1], mid_phi] <= -60.0)
-    assert np.all(polar[rho, polar.shape[1] // 2, :] > -60.0)
+    radii = slice(polar.shape[0] // 4, 3 * polar.shape[0] // 4)  # away from the apex and the cap
+    mid_elevation = polar.shape[2] // 2
+    assert np.all(polar[radii, [0, -1], mid_elevation] <= -60.0)
+    assert np.all(polar[radii, polar.shape[1] // 2, :] > -60.0)
 
 
 def test_cetus_no_polar(tmp_path):
@@ -1953,6 +2071,70 @@ def test_cetus_no_polar(tmp_path):
 
     with pytest.raises(ValueError, match="--no-polar cannot be combined with --upload"):
         convert(tmp_path / "upload", no_polar=True, upload=True)
+
+
+def test_mitea_no_polar_missing_and_mismatched_labels(tmp_path, attach_caplog):
+    """--no-polar stores only the Cartesian volume, a volume without a label is converted
+    without a segmentation, and a label that does not match its volume fails that file."""
+    from zea.data.convert.mitea import convert_mitea
+
+    src = tmp_path / "mitea"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    for name in ("MITEA_001_scan1_ED", "MITEA_001_scan1_ES", "MITEA_002_scan1_ED"):
+        write_mitea_test_volume(src, name, rng)
+    (src / "labels" / "MITEA_001_scan1_ES.nii.gz").unlink()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "labels" / "MITEA_002_scan1_ED.nii.gz"),
+    )
+
+    args = types.SimpleNamespace(
+        src=src, dst=tmp_path / "dst", no_polar=True, no_hyperthreading=True
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 3 MITEA files failed.*MITEA_002_scan1_ED"):
+        convert_mitea(args)
+
+    with File(tmp_path / "dst" / "MITEA_001" / "MITEA_001_scan1_ED.hdf5", "r") as f:
+        assert "image_polar" not in f["data"] and "segmentation" in f["data"]
+        assert len(f.custom) == 0
+    with File(tmp_path / "dst" / "MITEA_001" / "MITEA_001_scan1_ES.hdf5", "r") as f:
+        assert "segmentation" not in f["data"]
+    assert any("No label for MITEA_001_scan1_ES" in r.getMessage() for r in attach_caplog.records)
+    # Marked as MITEA even after a partial run, so a rerun into this folder is allowed
+    assert "zea_repo_id: local/mitea" in (tmp_path / "dst" / "README.md").read_text()
+
+
+def test_mitea_output_folder_ownership_and_overwrite(tmp_path):
+    """MITEA refuses another dataset's folder, CETUS refuses to upload a MITEA folder, and a
+    failed overwrite keeps the existing file."""
+    from zea.data.convert.cetus import _HF_REPO_ID as CETUS_REPO_ID
+    from zea.data.convert.mitea import convert_mitea, process_mitea
+    from zea.data.convert.utils import require_output_dir_ownership
+
+    src = tmp_path / "mitea"
+    write_mitea_test_volume(src, "MITEA_001_scan1_ED", np.random.default_rng(DEFAULT_TEST_SEED))
+
+    cetus_dst = tmp_path / "cetus"
+    cetus_dst.mkdir()
+    (cetus_dst / "README.md").write_text(f"---\nzea_repo_id: {CETUS_REPO_ID}\n---\n")
+    with pytest.raises(FileExistsError, match="different dataset"):
+        convert_mitea(types.SimpleNamespace(src=src, dst=cetus_dst, no_polar=True))
+    assert not (cetus_dst / "MITEA_001").exists()
+
+    dst = tmp_path / "dst"
+    convert_mitea(types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True))
+    with pytest.raises(ValueError, match="does not declare"):
+        require_output_dir_ownership(dst, CETUS_REPO_ID)
+
+    output = dst / "MITEA_001" / "MITEA_001_scan1_ED.hdf5"
+    before = output.read_bytes()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "labels" / "MITEA_001_scan1_ED.nii.gz"),
+    )
+    with pytest.raises(ValueError):
+        process_mitea(src / "images" / "MITEA_001_scan1_ED.nii.gz", output, overwrite=True)
+    assert output.read_bytes() == before
 
 
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
@@ -1988,29 +2170,29 @@ def test_cetus_conversion_reports_failed_files(tmp_path, attach_caplog, no_hyper
 
 @pytest.mark.parametrize("shape", [(9, 7, 5), (35, 7, 5)])
 def test_cetus_polar_grid_uses_zea_frustum_convention(shape):
-    """polar_grid places samples where zea.display.frustum_convert_rtp2xyz does, so that
+    """polar_grid places samples where zea.display.frustum_to_xyz does, so that
     zea.display.scan_convert_3d inverts the polar resampling."""
-    from zea.data.convert.cetus import polar_grid
-    from zea.display import frustum_convert_rtp2xyz
+    from zea.data.convert.frustum import polar_grid
+    from zea.display import frustum_to_xyz
 
     frustum = {
         "apex": (-3.0, 40.0, 35.0),
-        "rho_range": (0.002, 0.12),
-        "theta_range": (-0.7, 0.6),
-        "phi_range": (-0.5, 0.65),
+        "rlims": (0.002, 0.12),
+        "lateral_angle_limits": (-0.7, 0.6),
+        "elevation_angle_limits": (-0.5, 0.65),
     }
     spacing = np.array([0.5e-3, 0.6e-3, 0.7e-3])
     indices, coordinates = polar_grid(frustum, shape, spacing)
     assert indices.shape == (3, *shape)
     assert coordinates.shape == (*shape, 3)
 
-    rho, theta, phi = np.meshgrid(
-        np.linspace(*frustum["rho_range"], shape[0]),
-        np.linspace(*frustum["theta_range"], shape[1]),
-        np.linspace(*frustum["phi_range"], shape[2]),
+    radius, lateral_angle, elevation_angle = np.meshgrid(
+        np.linspace(*frustum["rlims"], shape[0]),
+        np.linspace(*frustum["lateral_angle_limits"], shape[1]),
+        np.linspace(*frustum["elevation_angle_limits"], shape[2]),
         indexing="ij",
     )
-    x, y, z = (np.asarray(v) for v in frustum_convert_rtp2xyz(rho, theta, phi))
+    x, y, z = (np.asarray(v) for v in frustum_to_xyz(radius, lateral_angle, elevation_angle))
     np.testing.assert_allclose(coordinates, np.stack([x, y, z], axis=-1), rtol=1e-5, atol=1e-9)
     expected_indices = (
         np.asarray(frustum["apex"])[:, None, None, None]
@@ -2023,13 +2205,13 @@ def test_cetus_polar_sampling_in_slabs(monkeypatch):
     """Chunked sampling keeps the dense-grid values, including slab seams and fill."""
     from scipy import ndimage
 
-    from zea.data.convert.cetus import _polar_volume, polar_grid
+    from zea.data.convert.frustum import polar_grid, polar_volume
 
     frustum = {
         "apex": (-2.0, 12.0, 10.0),
-        "rho_range": (0.0, 40.0),
-        "theta_range": (-0.6, 0.5),
-        "phi_range": (-0.4, 0.7),
+        "rlims": (0.0, 40.0),
+        "lateral_angle_limits": (-0.6, 0.5),
+        "elevation_angle_limits": (-0.4, 0.7),
         "sector_type": "pyramid",
     }
     shape, spacing = (35, 7, 5), (1.0, 0.8, 1.2)
@@ -2044,7 +2226,7 @@ def test_cetus_polar_sampling_in_slabs(monkeypatch):
         return sample(volume, indices, **kwargs)
 
     monkeypatch.setattr(ndimage, "map_coordinates", record_sampling)
-    image, _ = _polar_volume(volume, frustum, shape, spacing, "synthetic")
+    image, _ = polar_volume(volume, frustum, shape, spacing, "synthetic")
     assert len(slab_sizes) > 1
     assert max(slab_sizes) <= 16
     assert sum(slab_sizes) == shape[0]
@@ -2123,18 +2305,18 @@ def test_cetus_skips_compatible_existing_output(tmp_path, polar_shape):
 )
 def test_cetus_process_pool_worker_limits(tmp_path, monkeypatch, platform, cpus, expected_workers):
     """A full 90-volume batch respects CPU, task-count and Windows process-pool limits."""
-    from zea.data.convert import cetus
+    from zea.data.convert import cetus, utils
 
     src = tmp_path / "src"
     src.mkdir()
     for patient in range(1, 46):
         for time_point in ("ED", "ES"):
             (src / f"patient{patient:02d}_{time_point}.nii.gz").touch()
-    monkeypatch.setattr(cetus, "sys", types.SimpleNamespace(platform=platform))
-    monkeypatch.setattr(cetus.os, "cpu_count", lambda: cpus)
+    monkeypatch.setattr(utils, "sys", types.SimpleNamespace(platform=platform))
+    monkeypatch.setattr(utils.os, "cpu_count", lambda: cpus)
     # Inspect scheduling without spawning workers or reading synthetic placeholder files.
-    with mock.patch.object(cetus, "ProcessPoolExecutor") as executor:
-        monkeypatch.setattr(cetus, "as_completed", lambda futures: [])
+    with mock.patch.object(utils, "ProcessPoolExecutor") as executor:
+        monkeypatch.setattr(utils, "as_completed", lambda futures: [])
         cetus.convert_cetus(types.SimpleNamespace(src=src, dst=tmp_path / "dst"))
         executor.assert_called_once_with(max_workers=expected_workers)
         assert executor.return_value.__enter__.return_value.submit.call_count == 90

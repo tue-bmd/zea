@@ -8,34 +8,22 @@ Changelog
 This changelog is for the ``main`` branch. It lists the changes in each release, with the pull request and author of each change. Changes merged since the last release are listed under **Current**; to add one, see :ref:`changelog-entry` in the contributing guide. Older releases are also on `GitHub Releases <https://github.com/tue-bmd/zea/releases>`_.
 
 ..
-   To add an entry, follow the "Log your changes" step in contributing.rst: one bullet
-   under the matching subsection of "Current", ending with (:gh:`681` by :user:`your-handle`).
+   Do not add entries to this file. Follow the "Log your changes" step in
+   contributing.rst instead: add a fragment, docs/source/changes/<PR>.<type>.rst, with
+   one bullet ending with (:gh:`681` by :user:`your-handle`). The changelog-current
+   directive below renders the fragments as "Current" (see docs/source/conf.py).
 
-   The "Release PR" workflow moves "Current" under a new version heading. It uses
-   .github/scripts/changelog.py, which relies on the heading layout below: keep the
-   "Current" and "vX.Y.Z (YYYY-MM-DD)" headings underlined with "-", and the
-   subsections underlined with "^".
+   The "Release PR" workflow writes the fragments into this file under a new version
+   heading and deletes them. It uses .github/scripts/changelog.py, which relies on the
+   heading layout below: keep the "Current" and "vX.Y.Z (YYYY-MM-DD)" headings
+   underlined with "-", and the subsections underlined with "^". Released sections
+   can be edited here as before.
 
 
 Current
 -------
 
-New Features
-^^^^^^^^^^^^
-- :func:`zea.tools.fit_scan_cone.detect_frustum_parameters` estimates the scan frustum (apex, azimuth and elevation ranges and depth) of a scan-converted 3-D volume, like :func:`~zea.tools.fit_scan_cone.detect_cone_parameters` does for 2-D images. ``zea convert cetus`` uses it to also store every CETUS volume on a polar ``(rho, theta, phi)`` grid as ``image_polar``, with its ranges under ``custom/polar_geometry``, so it can be scan converted back with :func:`zea.display.scan_convert_3d`. Set the grid size with ``--polar-shape`` (:gh:`727` by :user:`swpenninga`)
-
-Changed
-^^^^^^^
-- ``zea convert cetus`` stores the ``image`` and ``segmentation`` coordinates as ``[x, y, z]`` positions with the estimated apex at the origin, as the zea format specifies, in the same frame as ``image_polar``. They were ``[depth, height, width]`` positions measured from the corner of the volume (:gh:`727` by :user:`swpenninga`)
-- :meth:`zea.Pipeline.from_default` no longer starts with :class:`zea.ops.ApplyWindow`. :class:`zea.ops.Demodulate` pads fast time by default, which already prevents the wraparound artifact at depth that the window suppressed, and the window also attenuated real data at both ends of the record. Add ``ApplyWindow()`` before ``Demodulate`` yourself to keep the previous behavior (:gh:`711` by :user:`wesselvannierop`)
-
-Fixed
-^^^^^
-- :func:`zea.func.ultrasound.upmix` and :class:`zea.ops.UpMix` now upsample with FFT by default, which removes the spectral copies that linear interpolation left next to the RF signal. Pass ``method="linear"`` for the cheaper interpolation, which now uses the corrected time grid as well (:gh:`718` by :user:`tristan-deep`)
-- ``zea convert cetus`` reported every file as written even when some failed, and did not say which file failed when converting in parallel. It now logs each failed file by name, counts only the files that were converted, and ends with an error before any upload if a file failed (:gh:`727` by :user:`swpenninga`)
-- :class:`zea.ops.Refocus` wrapped the start of each record onto its end; it now zero-pads fast time (``pad_fast_time=True``, the default) (:gh:`724` by :user:`wesselvannierop`)
-- Logging a character the console can't encode (e.g. ``→`` on a redirected Windows stdout) printed a ``--- Logging error ---`` traceback instead of the message; such characters are now escaped (:gh:`721` by :user:`wesselvannierop`)
-- :class:`zea.metrics.Metrics` gave wrong LPIPS and UltraPIPS values when ``image_range`` was not ``(0, 255)``: the images were translated twice (:gh:`715` by :user:`tristan-deep`)
+.. changelog-current::
 
 
 v0.1.9 (2026-11-10)
