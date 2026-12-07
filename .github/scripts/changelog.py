@@ -200,11 +200,12 @@ def fragment_problems(path, pr):
     if not found:
         problems.append(f"{name}: has no entries; write each as a bullet, '- ...'")
     for entry in found:
-        if not ATTRIBUTION.search(entry):
+        attribution = ATTRIBUTION.search(entry)
+        if not attribution:
             problems.append(
                 f"{name}: end the entry with (:gh:`{pr}` by :user:`<GitHub handle>`): {entry}"
             )
-        elif f":gh:`{pr}`" not in entry:
+        elif f":gh:`{pr}`" not in attribution.group(0):
             problems.append(f"{name}: the entry does not cite its own pull request, :gh:`{pr}`")
     return problems
 
@@ -381,6 +382,11 @@ def lint():
         for _, body in sections
         for entry in entries(body)
         if not ATTRIBUTION.search(entry)
+    ]
+    _, current = find_section(sections, CURRENT)
+    problems += [
+        f"{CHANGELOG.name}: move this entry under {CURRENT!r} into a fragment: {entry}"
+        for entry in entries(current or "")
     ]
     problems += all_fragment_problems()
     if problems:

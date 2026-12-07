@@ -237,6 +237,12 @@ def test_check_requires_the_fragment_to_cite_its_pr(changes):
         changelog.check(681)
 
 
+def test_check_requires_its_pr_in_the_attribution(changes):
+    add(changes, "681.fixed.rst", "- Follow-up to :gh:`681` (:gh:`618` by :user:`someone`)")
+    with pytest.raises(SystemExit, match="does not cite its own pull request"):
+        changelog.check(681)
+
+
 def test_check_accepts_a_wrapped_entry(changes):
     """RST lets a bullet wrap onto indented lines; the attribution may be on the last one."""
     add(
@@ -282,6 +288,12 @@ def test_lint(changes):
     with pytest.raises(SystemExit, match="683.changed.rst: end the entry with"):
         changelog.lint()
     (changes / "683.changed.rst").unlink()
+
+    changelog.CHANGELOG.write_text(
+        CHANGELOG.replace(".. changelog-current::", f".. changelog-current::\n\n{ENTRY}")
+    )
+    with pytest.raises(SystemExit, match="into a fragment"):
+        changelog.lint()
 
     changelog.CHANGELOG.write_text(CHANGELOG.replace("(:gh:`637`", "(:gh:637"))
     with pytest.raises(SystemExit, match="An older fix"):
