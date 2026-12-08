@@ -1,0 +1,1 @@
+- Files written by :meth:`zea.File.create` keep all their HDF5 headers at the start of the file, so opening them over ``hf://`` is faster (:gh:`736` by :user:`tristan-deep`)
