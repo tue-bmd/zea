@@ -1,0 +1,1 @@
+- (Breaking) Removed ``zea.func.simple_map`` and the ``disable_jit`` argument of :func:`zea.func.vmap`. :func:`zea.func.vmap` and the operations that loop over a batch now use the new :func:`zea.func.map`, which always loops eagerly outside jit (:gh:`725` by :user:`wesselvannierop`)

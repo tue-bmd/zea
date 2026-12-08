@@ -8,6 +8,7 @@ from keras import ops
 from zea import log
 from zea.beamform.beamformer import tof_correction
 from zea.display import scan_convert
+from zea.func import tensor
 from zea.func.tensor import (
     apply_along_axis,
     correlate,
@@ -150,7 +151,7 @@ class Simulate(Operation):
             # A stateless seed inside `map` repeats the same noise for every item, so instead, first
             # simulate everything and then apply TGC and nosie.
             mapped_kwargs = {**simulate_kwargs, "noise_level_db": None, "tgc_max_db": 0.0}
-            simulated_rf = ops.map(
+            simulated_rf = tensor.map(
                 lambda inputs: simulate(
                     scatterer_positions=inputs["positions"],
                     scatterer_magnitudes=inputs["magnitudes"],
@@ -279,7 +280,7 @@ class TOFCorrection(Operation):
         if not self.with_batch_dim:
             tof_corrected = tof_correction(raw_data, **tof_kwargs)
         else:
-            tof_corrected = ops.map(
+            tof_corrected = tensor.map(
                 lambda data: tof_correction(data, **tof_kwargs),
                 raw_data,
             )
@@ -1202,17 +1203,27 @@ class EnvelopeDetect(Operation):
 
 @ops_registry("upmix")
 class UpMix(Operation):
-    """Upmix IQ data to RF data."""
+    """Upmix IQ data to RF data. See :func:`zea.func.ultrasound.upmix`."""
 
     def __init__(
         self,
         upsampling_rate=1,
+        method="fft",
         **kwargs,
     ):
+        """
+        Args:
+            upsampling_rate (int): Integer factor to upsample the IQ data by before mixing.
+                Defaults to 1.
+            method (str): How to upsample, ``"fft"`` (default, slower, but more accurate)
+                or ``"linear"`` (faster, but less accurate). See
+                :func:`zea.func.ultrasound.upmix`.
+        """
         super().__init__(
             **kwargs,
         )
         self.upsampling_rate = upsampling_rate
+        self.method = method
 
     def call(self, sampling_frequency=None, demodulation_frequency=None, **kwargs):
         data = kwargs[self.key]
@@ -1223,7 +1234,13 @@ class UpMix(Operation):
         elif data.shape[-1] == 2:
             data = ops.view_as_complex(data)
 
-        data = upmix(data, sampling_frequency, demodulation_frequency, self.upsampling_rate)
+        data = upmix(
+            data,
+            sampling_frequency,
+            demodulation_frequency,
+            self.upsampling_rate,
+            method=self.method,
+        )
         data = ops.expand_dims(data, axis=-1)
         return {self.output_key: data}
 
@@ -1467,7 +1484,7 @@ class CommonMidpointPhaseError(Operation):
         if not self.with_batch_dim:
             pemap = self.process_phase_map(data)
         else:
-            pemap = ops.map(
+            pemap = tensor.map(
                 lambda d: self.process_phase_map(d),
                 data,
             )
