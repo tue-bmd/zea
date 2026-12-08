@@ -1,0 +1,1 @@
+- :func:`zea.func.ultrasound.upmix` and :class:`zea.ops.UpMix` now upsample with FFT by default instead of linear interpolation, which left spectral copies next to the RF signal (:gh:`718` by :user:`tristan-deep`)
