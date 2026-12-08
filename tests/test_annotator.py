@@ -101,6 +101,30 @@ def test_interpolate_toggle_add_label_and_save(widget):
     assert np.argwhere(again.key_frames).tolist() == [[0, 0], [4, 0], [8, 0]]
 
 
+def test_interpolate_stays_between_key_frames_and_undoes(widget):
+    layer = widget.layer
+    go_to(widget, 1)
+    stroke(widget, (1, 20, 20), 1)
+    go_to(widget, 5)
+    stroke(widget, (5, 40, 40), 1)
+    before = np.array(layer.data, copy=True)
+
+    widget.interpolate()
+    areas = [(layer.data[f] == 1).sum() for f in range(N_FRAMES)]
+    assert areas[0] == 0 and all(areas[1:6]) and not any(areas[6:])
+
+    widget.undo()
+    assert np.array_equal(layer.data, before)
+    assert np.array_equal(widget.annotations.labels, before)
+    widget.redo()
+    assert all((layer.data[f] == 1).any() for f in range(1, 6))
+
+    widget.undo()
+    go_to(widget, 7)
+    stroke(widget, (7, 30, 30), 1)  # the undone frames must not become key frames
+    assert np.argwhere(widget.annotations.key_frames).tolist() == [[1, 0], [5, 0], [7, 0]]
+
+
 def test_interpolate_without_key_frames_does_nothing(widget):
     widget.interpolate()
     assert not widget.dirty

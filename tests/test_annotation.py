@@ -80,17 +80,24 @@ def test_interpolate_keeps_several_blobs_of_one_label():
     assert iou(result[4] == 1, disk(30, 16, 7) | disk(30, 48, 7)) > 0.85
 
 
-def test_interpolate_never_changes_key_frames_and_holds_outside_them():
+def test_interpolate_never_changes_key_frames_and_leaves_frames_outside_them():
     labels, keys = sequence(key_frames=[(2, 1), (6, 1)])
     labels[2][disk(20, 20, 6)] = 1
     labels[6][disk(40, 40, 6)] = 1
     labels[4][disk(10, 50, 3)] = 1  # stale pixels on a frame that gets recomputed
+    labels[8][disk(50, 10, 3)] = 1  # pixels after the last key frame stay as they are
     result = interpolate_labels(labels, keys)
     assert np.array_equal(result[2], labels[2])
     assert np.array_equal(result[6], labels[6])
     assert result[4][10, 50] == 0
-    assert np.array_equal(result[0], labels[2]) and np.array_equal(result[1], labels[2])
-    assert np.array_equal(result[8], labels[6])
+    for frame in (0, 1, 7, 8):
+        assert np.array_equal(result[frame], labels[frame])
+
+
+def test_interpolate_leaves_a_label_with_one_key_frame_alone():
+    labels, keys = sequence(key_frames=[(4, 1)])
+    labels[4][disk(32, 32, 8)] = 1
+    assert np.array_equal(interpolate_labels(labels, keys), labels)
 
 
 def test_interpolate_shrinks_a_label_that_disappears():

@@ -52,6 +52,7 @@ if find_spec("napari") is None:  # pragma: no cover - exercised only without the
 # Imported unguarded, so a broken Qt install (e.g. missing system libraries) reports
 # its own cause instead of being mistaken for a missing napari.
 import napari  # noqa: E402
+from app_model.types import KeyCode, KeyMod  # noqa: E402
 from napari.components import ViewerModel  # noqa: E402
 from napari.layers import Labels  # noqa: E402
 from qtpy.QtCore import Qt, QTimer  # noqa: E402
@@ -125,6 +126,9 @@ class AnnotatorWidget(QWidget):
         self.viewer.dims.events.current_step.connect(self._refresh_status)
         self.layer.bind_key("i", lambda _layer: self.interpolate(), overwrite=True)
         self.layer.bind_key("k", lambda _layer: self.toggle_key_frame(), overwrite=True)
+        undo, redo = KeyMod.CtrlCmd | KeyCode.KeyZ, KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyZ
+        self.layer.bind_key(undo, lambda _layer: self.undo(), overwrite=True)
+        self.layer.bind_key(redo, lambda _layer: self.redo(), overwrite=True)
 
         self._refresh_labels()
         self._refresh_status()
@@ -303,12 +307,35 @@ class AnnotatorWidget(QWidget):
             return
         self._sync_from_layer()
         self.viewer.status = "Interpolating..."
-        result = interpolate_labels(self.annotations.labels, self.annotations.key_frames)
-        self.layer.data = result  # ty: ignore[invalid-assignment] - napari types ndarray as not LayerDataProtocol
-        self.annotations.labels = result
-        self._snapshot = np.array(result, copy=True)
+        current = self.annotations.labels
+        result = interpolate_labels(current, self.annotations.key_frames)
+        changed = np.nonzero(current != result)
+        # Write through the layer's edit history, as one step, so Ctrl+Z undoes it.
+        with self.layer.block_history():
+            self.layer.data_setitem(changed, result[changed])
+        # The history emits `paint`; with the snapshot up to date, no key frames get marked.
+        self._snapshot = np.array(self.layer.data, copy=True)
+        self._sync_from_layer()
         self.dirty = True
         self.viewer.status = "Interpolated."
+        self._refresh_status()
+
+    def undo(self) -> None:
+        """Undo the last stroke or interpolation."""
+        self.layer.undo()
+        self._after_history_change()
+
+    def redo(self) -> None:
+        """Redo the last undone stroke or interpolation."""
+        self.layer.redo()
+        self._after_history_change()
+
+    def _after_history_change(self) -> None:
+        # Undo and redo do not emit `paint`, so the strokes after them would otherwise be
+        # compared against labels the layer no longer has.
+        self._snapshot = np.array(self.layer.data, copy=True)
+        self._sync_from_layer()
+        self.dirty = True
         self._refresh_status()
 
     def save(self) -> bool:

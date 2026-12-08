@@ -145,7 +145,8 @@ def interpolate_labels(labels: np.ndarray, key_frames: np.ndarray) -> np.ndarray
     by blending the signed distance maps of the key frame masks after aligning their
     centres of mass. This copes with holes (a vessel wall), several blobs per label, and
     structures that move further than their own size. Frames before the first or after
-    the last key frame of a label hold that key frame's mask.
+    the last key frame of a label are left as they are for that label, so a label with a
+    single key frame is not spread over the sequence.
 
     Hand-drawn pixels always win: on a frame, the pixels of every label that is a key
     frame there are kept as they are, and so are the pixels of labels without any key
@@ -182,7 +183,12 @@ def interpolate_labels(labels: np.ndarray, key_frames: np.ndarray) -> np.ndarray
 
     result = labels.copy()
     for frame in range(n_frames):
-        to_fill = [c for c in range(n_labels) if len(keys[c]) and not key_frames[frame, c]]
+        # Only frames between two key frames of a label are filled in for that label.
+        to_fill = [
+            c
+            for c in range(n_labels)
+            if len(keys[c]) and keys[c][0] < frame < keys[c][-1] and not key_frames[frame, c]
+        ]
         if not to_fill:
             continue
         # Clear only the labels that are recomputed here; the rest stay as drawn.
@@ -194,13 +200,9 @@ def interpolate_labels(labels: np.ndarray, key_frames: np.ndarray) -> np.ndarray
         for c in to_fill:
             k = keys[c]
             after = np.searchsorted(k, frame)
-            if after == 0 or after == len(k):  # outside the key frames: hold the nearest
-                nearest = k[0] if after == 0 else k[-1]
-                sdf = np.where(labels[nearest] == c + 1, -1.0, 1.0).astype(np.float32)
-            else:
-                start, end = k[after - 1], k[after]
-                t = (frame - start) / (end - start)
-                sdf = _blend(key_shape(c, start), key_shape(c, end), t, frame_shape)
+            start, end = k[after - 1], k[after]
+            t = (frame - start) / (end - start)
+            sdf = _blend(key_shape(c, start), key_shape(c, end), t, frame_shape)
             closer = sdf < best
             best = np.where(closer, sdf, best)
             winner = np.where(closer, c + 1, winner)
