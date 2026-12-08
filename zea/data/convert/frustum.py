@@ -164,6 +164,11 @@ def polar_volume(volume_db, frustum, polar_shape, spacing, name):
     return image_polar, custom
 
 
+def _shape_matches(shape, expected):
+    """Whether ``shape`` matches ``expected``, where None in ``expected`` matches any size."""
+    return len(shape) == len(expected) and all(e is None or s == e for s, e in zip(shape, expected))
+
+
 def validate_existing_output(output_path, polar_shape):
     """Reject incompatible existing files rather than silently skipping or overwriting them."""
     try:
@@ -173,8 +178,10 @@ def validate_existing_output(output_path, polar_shape):
                 if has_polar or "custom/polar_geometry" in existing:
                     raise ValueError("contains polar data, but Cartesian-only output was requested")
             else:
+                # The leading frame axis is not checked: one frame for CETUS and MITEA, a
+                # whole sequence for STACOM 2011.
                 expected = {
-                    "data/image_polar/values": (1, *polar_shape),
+                    "data/image_polar/values": (None, *polar_shape),
                     "data/image_polar/coordinates": (*polar_shape, 3),
                     "custom/polar_geometry/rlims": (2,),
                     "custom/polar_geometry/lateral_angle_limits": (2,),
@@ -183,7 +190,7 @@ def validate_existing_output(output_path, polar_shape):
                     "custom/polar_geometry/sector_type": (),
                 }
                 for key, shape in expected.items():
-                    if key not in existing or existing[key].shape != shape:
+                    if key not in existing or not _shape_matches(existing[key].shape, shape):
                         raise ValueError(
                             f"{key} is missing or does not have requested shape {shape}"
                         )

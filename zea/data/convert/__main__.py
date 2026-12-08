@@ -12,6 +12,7 @@ Examples::
     zea convert echoxflow ./raw ./output
     zea convert mitea ./mitea ./output
     zea convert echo3d ./echo3d ./output --download
+    zea convert stacom2011 ./stacom2011 ./output
     zea convert us4us ./recording.pkl ./recording.hdf5 --mapping 0:image 1:raw_data
 
 Run ``zea convert --help`` for all options.
@@ -34,6 +35,7 @@ from zea.cli_args import (
     _EchoXFlow,
     _Mitea,
     _Picmus,
+    _Stacom2011,
     _Us4us,
     _Verasonics,
 )
@@ -50,6 +52,7 @@ __all__ = [
     "_EchoXFlow",
     "_Mitea",
     "_Picmus",
+    "_Stacom2011",
     "_Us4us",
     "_Verasonics",
     "main",
