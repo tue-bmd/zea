@@ -422,12 +422,12 @@ class ScanConvert(Operation):
         "x_lim",
         "y_lim",
         "z_lim",
-        "rho_range",
-        "theta_range",
-        "phi_range",
-        "d_rho",
-        "d_theta",
-        "d_phi",
+        "rlims",
+        "lateral_angle_limits",
+        "elevation_angle_limits",
+        "dr",
+        "d_lateral_angle",
+        "d_elevation_angle",
     ]
 
     def __init__(self, order=1, **kwargs):
@@ -455,9 +455,9 @@ class ScanConvert(Operation):
 
     def call(
         self,
-        rho_range=None,
-        theta_range=None,
-        phi_range=None,
+        rlims=None,
+        lateral_angle_limits=None,
+        elevation_angle_limits=None,
         resolution=None,
         coordinates=None,
         fill_value=None,
@@ -467,16 +467,16 @@ class ScanConvert(Operation):
         """Scan convert images to cartesian coordinates.
 
         Args:
-            rho_range (Tuple): Range of the rho axis in the polar coordinate system.
-                Defined in meters.
-            theta_range (Tuple): Range of the theta axis in the polar coordinate system.
-                Defined in radians.
-            phi_range (Tuple): Range of the phi axis in the polar coordinate system.
-                Defined in radians.
+            rlims (Tuple): Radius of the first and last row of the polar image, measured
+                from the apex of the polar grid. Defined in meters.
+            lateral_angle_limits (Tuple): Lateral angle ``atan(x / z)`` of the first and last column
+                of the polar image (2D) or frustum (3D). Defined in radians.
+            elevation_angle_limits (Tuple): Elevation angle ``atan(y / z)`` of the first and last
+                sample of a 3D frustum. Defined in radians.
             resolution (float): Resolution of the output image in meters per pixel.
                 if None, the resolution is computed based on the input data.
             coordinates (Tensor): Coordinates for scan convertion. If None, will be computed
-                based on rho_range, theta_range, phi_range and resolution. If provided, this
+                based on the limits above and resolution. If provided, this
                 operation can be jitted.
             fill_value (float): Value to fill the image with outside the defined region.
             distance_to_apex (float): Distance from the apex of the polar grid to the
@@ -498,11 +498,27 @@ class ScanConvert(Operation):
                 "Pre-compute coordinates and pass them explicitly, or disable JIT."
             )
 
+        # Deprecated names (old configs) override the derived ones.
+        limits = {
+            "rlims": rlims,
+            "lateral_angle_limits": lateral_angle_limits,
+            "elevation_angle_limits": elevation_angle_limits,
+        }
+        for old, new in (
+            ("rho_range", "rlims"),
+            ("theta_range", "lateral_angle_limits"),
+            ("polar_limits", "lateral_angle_limits"),
+            ("phi_range", "elevation_angle_limits"),
+        ):
+            if kwargs.get(old) is not None:
+                log.deprecated(f"ScanConvert input `{old}` is deprecated, use `{new}` instead.")
+                limits[new] = kwargs[old]
+
         data_out, parameters = scan_convert(
             data,
-            rho_range,
-            theta_range,
-            phi_range,
+            limits["rlims"],
+            limits["lateral_angle_limits"],
+            limits["elevation_angle_limits"],
             resolution,
             coordinates,
             fill_value,
