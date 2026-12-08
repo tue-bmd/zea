@@ -27,6 +27,9 @@ The module is exposed through the ``zea`` CLI as ``zea tools select``::
 Run ``zea tools select --help`` for all options. Any option that is omitted is asked
 for interactively, so the command can be used without arguments as well.
 
+To paint several labels with a brush and save them into the zea file itself, use
+``zea tools annotate`` (:mod:`zea.tools.annotator`) instead.
+
 Annotating a zea dataset
 ------------------------
 

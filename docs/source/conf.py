@@ -46,6 +46,8 @@ autodoc_mock_imports = [
     "torch",
     "zea.backend.tf2jax",
     "gradio",
+    "napari",  # zea.tools.annotator, optional (zea[annotate])
+    "qtpy",
 ]
 
 exclude_patterns = [

@@ -66,6 +66,8 @@ display-headless = ["opencv-python-headless>=4"]
 # but some do, so we list them here
 models = ["onnxruntime>=1.15"]
 app = ["gradio>=6.0"]
+# `zea tools annotate`: napari draws the labels, PyQt6 is its Qt binding.
+annotate = ["napari[pyqt6]>=0.6"]
 # Unpinned extras for `pip install zea[backends]`; development uses the pinned
 # jax-*/torch-*/tf-* dependency-groups below instead.
 # TensorFlow only ships Keras 3 from 2.16.1 onwards; older versions pin keras <3.

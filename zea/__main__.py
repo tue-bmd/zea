@@ -8,6 +8,7 @@ Usage::
     zea datapaths [--user-config users.yaml]                       # set up your local data paths
     zea process --dataset <path> --config <config.yaml> [options]  # batch beamform a dataset
     zea tools select [files] [options]                             # annotate regions of interest
+    zea tools annotate <file> [options]                            # paint labels into a zea file
 
 """
 

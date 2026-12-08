@@ -625,12 +625,50 @@ class _Select:
         )
 
 
+@dataclass
+class _Annotate:
+    """Paint multi-class annotations on a zea sequence in napari, and interpolate them.
+
+    Opens the frames of --key with a brush (resizable with [ and ]) and an eraser for
+    each label. Every frame a label is painted on becomes a key frame; Interpolate (I)
+    fills in the other frames from them. The segmentation and key frames are saved into
+    the file itself, next to the annotated map, so annotating it again carries on where
+    you left off. Needs napari: pip install "zea[annotate]".
+    """
+
+    file: tyro.conf.Positional[Annotated[str, tyro.conf.arg(metavar="FILE")]]
+    """The zea HDF5 file to annotate. An 'hf://' path needs --output."""
+    labels: list[str] = field(default_factory=list)
+    """Labels to annotate (e.g. lumen wall plaque), added after those already in the
+    file. More can be added in the window."""
+    key: str = "data/image"
+    """Data key of the map to annotate (e.g. data/image, data/image_sc)."""
+    track: str | None = None
+    """Which track to annotate in a multi-track zea file: a label (e.g. 'doppler') or an
+    index (e.g. '1'). Required for multi-track files, ignored for single-track ones."""
+    output: str | None = None
+    """Save the annotations to this file instead of into the input, created with a copy
+    of the annotated map. When it exists, it is opened to carry on annotating."""
+    dynamic_range: tuple[float, float] | None = None
+    """Display range of the images, e.g. -60 0 (dB). Defaults to -60 to 0 dB for float
+    images and 0 to 255 for uint8 images."""
+
+    def run(self):
+        from zea.tools.annotator import run_annotator
+
+        run_annotator(
+            path=self.file,
+            key=self.key,
+            track=self.track,
+            labels=self.labels,
+            output=self.output,
+            dynamic_range=self.dynamic_range,
+        )
+
+
 ToolsCommand = Union[
     Annotated[_Select, tyro.conf.subcommand("select")],
-    # A one-element Union collapses to the element itself, inlining the tool's arguments
-    # into `zea tools`. The suppressed None keeps it a subcommand union; drop it once a
-    # second tool is added.
-    Annotated[None, tyro.conf.Suppress],
+    Annotated[_Annotate, tyro.conf.subcommand("annotate")],
 ]
 
 
@@ -638,13 +676,14 @@ ToolsCommand = Union[
 class ToolsArgs:
     """Interactive tools from :mod:`zea.tools`.
 
-    These are GUI-driven helpers rather than batch operations; they open matplotlib
-    windows, so they need a display::
+    These are GUI-driven helpers rather than batch operations; they open matplotlib or
+    napari windows, so they need a display::
 
         zea tools select                  # ask for the file paths on the terminal
         zea tools select a.png b.png      # compare two images with gCNR
         zea tools select clip.mp4         # annotate a video
         zea tools select scan.hdf5        # annotate a zea file
+        zea tools annotate scan.hdf5 --labels lumen wall  # paint labels into the file
 
     Run ``zea tools <tool> --help`` for the per-tool options.
     """
@@ -652,8 +691,6 @@ class ToolsArgs:
     subcommand: tyro.conf.OmitSubcommandPrefixes[ToolsCommand]
 
     def run(self) -> None:
-        # The `None` padding in ToolsCommand is suppressed, so tyro never selects it.
-        assert self.subcommand is not None, "No tool selected."
         self.subcommand.run()
 
 

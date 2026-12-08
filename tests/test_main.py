@@ -2,7 +2,9 @@
 
 import contextlib
 import io
-from unittest.mock import patch
+import sys
+import types
+from unittest.mock import MagicMock, patch
 
 import pytest
 import tyro
@@ -371,6 +373,41 @@ def test_tools_main_dispatches_without_a_device(monkeypatch):
     _, kwargs = mock_run.call_args
     assert kwargs["files"] == ["clip.mp4"]
     assert kwargs["confirm_selection"] is False
+
+
+def test_tools_help_lists_annotate():
+    buf = io.StringIO()
+    with pytest.raises(SystemExit) as exc_info, contextlib.redirect_stdout(buf):
+        parse_args(["tools", "--help"])
+    assert exc_info.value.code == 0
+    assert "annotate" in buf.getvalue()
+
+
+def test_tools_annotate_dispatches_without_a_device(monkeypatch):
+    """'tools annotate' reaches run_annotator with its options, an 'hf://' path intact,
+    and claims no compute device. The napari module is stubbed, so this runs without it."""
+    uri = "hf://zeahub/camus/val/patient0409/patient0409_4CH.hdf5"
+    argv = ["zea", "tools", "annotate", uri, "--labels", "lumen", "wall", "--output", "out.hdf5"]
+    argv += ["--dynamic-range", "-50", "0", "--track", "1"]
+    monkeypatch.setattr("sys.argv", argv)
+    fake_annotator = types.ModuleType("zea.tools.annotator")
+    fake_annotator.run_annotator = MagicMock()
+    monkeypatch.setitem(sys.modules, "zea.tools.annotator", fake_annotator)
+
+    with patch("zea.internal.device.init_device") as mock_init_device:
+        from zea.__main__ import main
+
+        main()
+
+    assert mock_init_device.call_count == 0
+    fake_annotator.run_annotator.assert_called_once_with(
+        path=uri,
+        key="data/image",
+        track="1",
+        labels=["lumen", "wall"],
+        output="out.hdf5",
+        dynamic_range=(-50.0, 0.0),
+    )
 
 
 @pytest.mark.parametrize(
