@@ -92,7 +92,7 @@ tests = [
     "ipykernel>=6.29.5",
     "cloudpickle>=3.1.1",
     "simpleitk>=2.2.1",
-    "pydicom>=2.4",
+    "pydicom>=3.0",
     "ipywidgets",
     "pre-commit",
     "pytest-cov",
