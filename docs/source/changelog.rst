@@ -8,44 +8,22 @@ Changelog
 This changelog is for the ``main`` branch. It lists the changes in each release, with the pull request and author of each change. Changes merged since the last release are listed under **Current**; to add one, see :ref:`changelog-entry` in the contributing guide. Older releases are also on `GitHub Releases <https://github.com/tue-bmd/zea/releases>`_.
 
 ..
-   To add an entry, follow the "Log your changes" step in contributing.rst: one bullet
-   under the matching subsection of "Current", ending with (:gh:`681` by :user:`your-handle`).
+   Do not add entries to this file. Follow the "Log your changes" step in
+   contributing.rst instead: add a fragment, docs/source/changes/<PR>.<type>.rst, with
+   one bullet ending with (:gh:`681` by :user:`your-handle`). The changelog-current
+   directive below renders the fragments as "Current" (see docs/source/conf.py).
 
-   The "Release PR" workflow moves "Current" under a new version heading. It uses
-   .github/scripts/changelog.py, which relies on the heading layout below: keep the
-   "Current" and "vX.Y.Z (YYYY-MM-DD)" headings underlined with "-", and the
-   subsections underlined with "^".
+   The "Release PR" workflow writes the fragments into this file under a new version
+   heading and deletes them. It uses .github/scripts/changelog.py, which relies on the
+   heading layout below: keep the "Current" and "vX.Y.Z (YYYY-MM-DD)" headings
+   underlined with "-", and the subsections underlined with "^". Released sections
+   can be edited here as before.
 
 
 Current
 -------
 
-New Features
-^^^^^^^^^^^^
-- :func:`zea.tools.fit_scan_cone.detect_frustum_parameters` estimates the scan frustum (apex, lateral and elevation angle limits, and depth) of a scan-converted 3-D volume, like :func:`~zea.tools.fit_scan_cone.detect_cone_parameters` does for 2-D images. ``zea convert cetus`` uses it to also store every CETUS volume on a polar ``(radius, lateral angle, elevation angle)`` grid as ``image_polar``, with its ``rlims``, ``lateral_angle_limits`` and ``elevation_angle_limits`` under ``custom/polar_geometry``, so it can be scan converted back with :func:`zea.display.scan_convert_3d`. Set the grid size with ``--polar-shape`` (:gh:`727` by :user:`swpenninga`)
-- ``zea convert mitea`` converts the `MITEA <https://www.cardiacatlas.org/mitea/>`_ 3-D echocardiography dataset. (:gh:`737` by :user:`OisinNolan`)
-- The Verasonics converter supports workspaces with several RF buffers (``RcvData{1}``, ``RcvData{2}``, …): each buffer becomes a track in one zea file, and every ``ImgDataP`` image buffer is kept. Buffers are counted from 0 like the rest of zea, so ``RcvData{1}`` becomes the track ``rf_buffer_0``. Select buffers with ``--buffers`` or ``buffers`` in ``convert.yaml`` (:gh:`538` by :user:`lvknippenberg`)
-
-Changed
-^^^^^^^
-- (Breaking) The Verasonics converter stores each image buffer as a numbered custom element counted from 0, so ``ImgDataP{1}`` becomes ``verasonics_image_buffer_0``, also when there is a single image buffer (previously ``verasonics_image_buffer``) (:gh:`538` by :user:`lvknippenberg`)
-- (Breaking) ``zea convert verasonics`` asks for ``connector_applied`` when it cannot tell whether the channels were already reordered with ``Trans.ConnectorES`` (:gh:`538` by :user:`lvknippenberg`)
-- ``zea convert cetus`` stores the ``image`` and ``segmentation`` coordinates as ``[x, y, z]`` positions with the estimated apex at the origin, as the zea format specifies, in the same frame as ``image_polar``. They were ``[depth, height, width]`` positions measured from the corner of the volume (:gh:`727` by :user:`swpenninga`)
-- :meth:`zea.Pipeline.from_default` no longer starts with :class:`zea.ops.ApplyWindow`. :class:`zea.ops.Demodulate` pads fast time by default, which already prevents the wraparound artifact at depth that the window suppressed, and the window also attenuated real data at both ends of the record. Add ``ApplyWindow()`` before ``Demodulate`` yourself to keep the previous behavior (:gh:`711` by :user:`wesselvannierop`)
-- (Breaking) Angle parameters use one set of names from the grid through scan conversion, in 2D and 3D: ``rlims``, ``lateral_angle_limits`` and ``elevation_angle_limits`` (see :ref:`angle-conventions`). "Lateral angle" replaces "polar angle" for the grid, so it no longer reads like the spherical ``polar_angles`` of the transmits. ``rho_range`` / ``theta_range`` / ``phi_range``, ``polar_limits``, ``azimuth_limits``, the ``polar_limits`` argument of :func:`zea.beamform.pixelgrid.polar_pixel_grid`, the ``frustum_convert_*`` functions and the ``phi_`` / ``theta_`` / ``rho_`` arguments of ``plot_frustum_vertices`` are renamed, with deprecated aliases. The polar/cartesian helpers now measure angles toward ``+x``, like the rest of zea (:gh:`712` by :user:`wesselvannierop`)
-- (Breaking) :class:`zea.ops.ScanConvert` outputs are renamed without aliases: ``rho_range`` / ``theta_range`` / ``phi_range`` / ``d_rho`` / ``d_theta`` / ``d_phi`` become ``rlims`` / ``lateral_angle_limits`` / ``elevation_angle_limits`` / ``dr`` / ``d_lateral_angle`` / ``d_elevation_angle`` (:gh:`712` by :user:`wesselvannierop`)
-
-Fixed
-^^^^^
-- :class:`zea.ops.LowPassFilterIQ` assumes baseband input and no longer reads ``center_frequency``, which filtered out stored IQ data and rotated the phase. :class:`zea.ops.Demodulate` no longer sets ``center_frequency`` to 0 (:gh:`722` by :user:`tristan-deep`)
-- ``zea convert cetus`` reported every file as written even when some failed, and did not say which file failed when converting in parallel. It now logs each failed file by name, counts only the files that were converted, and ends with an error before any upload if a file failed (:gh:`727` by :user:`swpenninga`)
-- :class:`zea.ops.Refocus` wrapped the start of each record onto its end; it now zero-pads fast time (``pad_fast_time=True``, the default) (:gh:`724` by :user:`wesselvannierop`)
-- Logging a character the console can't encode (e.g. ``→`` on a redirected Windows stdout) printed a ``--- Logging error ---`` traceback instead of the message; such characters are now escaped (:gh:`721` by :user:`wesselvannierop`)
-- :class:`zea.metrics.Metrics` gave wrong LPIPS and UltraPIPS values when ``image_range`` was not ``(0, 255)``: the images were translated twice (:gh:`715` by :user:`tristan-deep`)
-- The default ``elevation_angle_limits`` (and so ``ylims``) of a 3D grid are the transmits' elevation angles, and the default ``lateral_angle_limits`` their angles projected onto the x-z plane, where before the spherical ``azimuth_angles`` φ was used as if it were an elevation angle. Without ``polar_angles``, ``elevation_angle_limits`` is ``None`` (:gh:`712` by :user:`wesselvannierop`)
-- Conversion of elevation-steered Verasonics data: ``polar_angles`` and ``azimuth_angles`` now hold the spherical transmit angles converted from ``TX.Steer``, where ``azimuth_angles`` used to hold the elevation steering angle. Files converted from elevation-steered acquisitions need to be reconverted (:gh:`713` by :user:`wesselvannierop`)
-- ``zea convert verasonics`` failed with a tyro "Name conflict" error, because its ``--device`` option clashed with the top-level ``zea --device``. The option is removed, so set the device with ``zea --device``. ``python -m zea.data.convert verasonics`` no longer takes ``--device`` either (:gh:`538` by :user:`wesselvannierop`)
-- Verasonics conversion failed when an ``ImgDataP`` buffer was empty or not full, or with the torch backend on a machine with a GPU (:gh:`538` by :user:`lvknippenberg`)
+.. changelog-current::
 
 
 v0.1.9 (2026-11-10)

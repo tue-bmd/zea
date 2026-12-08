@@ -1,0 +1,2 @@
+- ``zea convert verasonics`` failed with a tyro "Name conflict" error, because its ``--device`` option clashed with the top-level ``zea --device``. The option is removed, so set the device with ``zea --device``. ``python -m zea.data.convert verasonics`` no longer takes ``--device`` either (:gh:`538` by :user:`wesselvannierop`)
+- Verasonics conversion failed when an ``ImgDataP`` buffer was empty or not full, or with the torch backend on a machine with a GPU (:gh:`538` by :user:`lvknippenberg`)
