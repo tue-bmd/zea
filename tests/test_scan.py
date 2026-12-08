@@ -1451,6 +1451,7 @@ def test_scan_conversion_coordinates_with_partial_probe_metadata(metadata):
     parameters = Parameters(**kwargs)
     expected = Parameters(**kwargs, grid_size_y=1)
 
+    assert parameters.ylims == (0.0, 0.0)
     np.testing.assert_array_equal(parameters.coordinates, expected.coordinates)
 
 
