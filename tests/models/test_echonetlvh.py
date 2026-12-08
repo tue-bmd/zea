@@ -29,6 +29,7 @@ class StubBackbone(keras.layers.Layer):
         self.conv = layers.Conv2D(num_classes, 1)
 
     def call(self, x):
+        self.input_channels = x.shape[-1]
         return self.conv(x)
 
 
@@ -62,6 +63,13 @@ class TestCall:
         logits = model(x)
 
         assert logits.shape == (2, 32, 40, NUM_LANDMARKS)
+
+    @pytest.mark.parametrize("channels", [1, 3])
+    def test_network_gets_three_channels(self, model, rng, channels):
+        """The network takes 3 channels; Keras >= 3.16 rejects a single one."""
+        model(rng.random((1, 32, 40, channels)).astype("float32"))
+
+        assert model.network.input_channels == 3
 
     def test_rejects_non_image_input(self, model, rng):
         with pytest.raises(AssertionError):

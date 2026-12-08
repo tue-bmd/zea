@@ -859,6 +859,7 @@ class Spec:
         compression: "str | Mapping | None" = DEFAULT_COMPRESSION,
         chunk_axes: tuple[str, ...] | None = DEFAULT_CHUNK_AXES,
         dim_names: tuple | None = None,
+        deferred: list | None = None,
     ) -> None:
         """Create a dataset in the given group for the specified field and value,
         handling string and scalar values appropriately.
@@ -881,6 +882,11 @@ class Spec:
         *string* array is the exception and is read whole: zea never defers strings (they
         are channel labels and names, see :func:`zea.data.file._load_group_dict`), so the
         read is bounded by construction.
+
+        With a ``deferred`` list, a non-scalar numeric array is created empty and appended to
+        it as ``(dataset, value, chunks)``, to be filled by :func:`_write_deferred` once every
+        group and attribute exists. Its header then lands next to the other metadata instead of
+        after the data written before it.
         """
         dataset_is_scalar = np.isscalar(value) or value.ndim == 0
         chunks = None if dataset_is_scalar else Spec._resolve_chunks(value, dim_names, chunk_axes)
@@ -908,7 +914,9 @@ class Spec:
                 dtype=string_dtype,
                 **string_comp,
             )
-        elif is_lazy_array(value):
+        elif is_lazy_array(value) or (deferred is not None and not dataset_is_scalar):
+            if not is_lazy_array(value):
+                value = np.asarray(value)
             dataset = group.create_dataset(
                 field_name,
                 shape=value.shape,
@@ -916,8 +924,10 @@ class Spec:
                 chunks=chunks,
                 **comp_kwargs,
             )
-            for selection, slab in iter_slabs(value, chunks=chunks):
-                dataset[selection] = slab
+            if deferred is not None:
+                deferred.append((dataset, value, chunks))
+            else:
+                _write_deferred([(dataset, value, chunks)])
         else:
             group.create_dataset(field_name, data=value, chunks=chunks, **comp_kwargs)
 
@@ -927,8 +937,12 @@ class Spec:
         compression: "str | Mapping | None" = DEFAULT_COMPRESSION,
         chunk_axes: tuple[str, ...] | None = DEFAULT_CHUNK_AXES,
         warn_missing_optional_fields: bool = True,
+        deferred: list | None = None,
     ) -> None:
-        """Store the data in the given group (e.g. hdf5 group)."""
+        """Store the data in the given group (e.g. hdf5 group).
+
+        With a ``deferred`` list, array data is not written yet (see :meth:`create_dataset`).
+        """
 
         assert isinstance(group, h5py.Group), "group must be an h5py Group"
 
@@ -953,6 +967,7 @@ class Spec:
                     compression=compression,
                     chunk_axes=chunk_axes,
                     warn_missing_optional_fields=warn_missing_optional_fields,
+                    deferred=deferred,
                 )
             else:
                 self.create_dataset(
@@ -962,6 +977,7 @@ class Spec:
                     compression=compression,
                     chunk_axes=chunk_axes,
                     dim_names=field_info.get("shape"),
+                    deferred=deferred,
                 )
                 meta = field_metadata.get(field_name, {})
                 group[field_name].attrs["unit"] = meta.get("unit", _DEFAULT_FIELD_UNIT)
@@ -1817,11 +1833,15 @@ class ScanSpec(Spec):
         transmit_origins: The transmit origins of the transmit beams in meters of
             shape (n_tx, 3). This is the (x, y, z) position from which the beam
             is transmitted.
-        polar_angles: The polar angles in radians of the transmit beams of shape (n_tx,).
+        polar_angles: Polar angle theta of each transmit beam: the angle from the +z
+            axis (physics convention). Signed in 2D, positive toward +x. In radians, of
+            shape (n_tx,). See :ref:`angle-conventions`.
         time_to_next_transmit: The time in s between subsequent transmit events.
             Shape is either (n_frames, n_tx) or flat (n_frames * n_tx - 1,).
-        azimuth_angles: The azimuthal angles in radians of the transmit beams of
-            shape (n_tx,).
+        azimuth_angles: Azimuth angle phi of each transmit beam: the rotation around
+            the z axis from +x (physics convention), zero for 2D imaging. Not the
+            ultrasound "azimuth" (lateral) direction. In radians, of shape (n_tx,). See
+            :ref:`angle-conventions`.
         rx_aperture_indices: Which probe element each receive channel of the channel
             data corresponds to, of shape (n_tx, n_rx) and integer dtype. Needed only
             when the receive aperture is a subset of the probe, such as a sliding
@@ -1913,9 +1933,22 @@ class ScanSpec(Spec):
             ),
         },
         "transmit_origins": {"unit": "m", "description": "Transmit beam origins (x, y, z)."},
-        "polar_angles": {"unit": "rad", "description": "Polar angles of transmit beams."},
+        "polar_angles": {
+            "unit": "rad",
+            "description": (
+                "Polar angle theta of each transmit beam: the angle from the +z axis "
+                "(physics convention). Signed in 2D, positive toward +x."
+            ),
+        },
         "time_to_next_transmit": {"unit": "s", "description": "Time between transmit events."},
-        "azimuth_angles": {"unit": "rad", "description": "Azimuthal angles of transmit beams."},
+        "azimuth_angles": {
+            "unit": "rad",
+            "description": (
+                "Azimuth angle phi of each transmit beam: the rotation around the z axis "
+                "from +x (physics convention), zero for 2D imaging. Not the ultrasound "
+                '"azimuth" (lateral) direction.'
+            ),
+        },
         "rx_aperture_indices": {
             "unit": "–",
             "description": (
@@ -2798,6 +2831,7 @@ class TrackSpec(Spec):
         compression: "str | Mapping | None" = DEFAULT_COMPRESSION,
         chunk_axes: tuple[str, ...] | None = DEFAULT_CHUNK_AXES,
         warn_missing_optional_fields: bool = True,
+        deferred: list | None = None,
     ) -> None:
         """Store data, scan, and label in the HDF5 group."""
         super().store_in_group(
@@ -2805,6 +2839,7 @@ class TrackSpec(Spec):
             compression=compression,
             chunk_axes=chunk_axes,
             warn_missing_optional_fields=warn_missing_optional_fields,
+            deferred=deferred,
         )
 
 
@@ -3231,6 +3266,11 @@ class FileSpec(Spec):
         """Write all groups/datasets of this spec to a fresh HDF5 file at ``path``."""
         from zea import File
 
+        # Array data is written last: first every group, dataset header and attribute, so they
+        # sit together at the start of the file. Written in field order instead, a header that
+        # gains a link or attribute after a large array (a track's scan after its raw data)
+        # continues gigabytes into the file, and every open over hf:// fetches that far block.
+        deferred: list = []
         with File(str(path), "w", **PAGED_LAYOUT) as f:
             f.attrs["zea_version"] = zea_version
 
@@ -3246,13 +3286,16 @@ class FileSpec(Spec):
                         compression=compression,
                         chunk_axes=chunk_axes,
                         warn_missing_optional_fields=warn_missing_optional_fields,
+                        deferred=deferred,
                     )
                 else:
                     value = getattr(self, group_name)
                     if value is not None:
                         if group_name == "track_schedule":
                             # Array field — store as dataset, not attr
-                            self.create_dataset(f, group_name, value, compression=compression)
+                            self.create_dataset(
+                                f, group_name, value, compression=compression, deferred=deferred
+                            )
                         else:
                             f.attrs[group_name] = value
 
@@ -3265,6 +3308,7 @@ class FileSpec(Spec):
                     compression=compression,
                     chunk_axes=chunk_axes,
                     warn_missing_optional_fields=warn_missing_optional_fields,
+                    deferred=deferred,
                 )
 
             # Write any custom (non-spec) elements into the 'custom' group, reusing the
@@ -3282,9 +3326,28 @@ class FileSpec(Spec):
                     )
                     # Lazy custom data is passed through untouched so it, too, streams.
                     data = element.data if is_array_like(element.data) else np.asarray(element.data)
-                    self.create_dataset(group, element.name, data, compression=compression)
+                    self.create_dataset(
+                        group, element.name, data, compression=compression, deferred=deferred
+                    )
                     group[element.name].attrs["description"] = element.description
                     group[element.name].attrs["unit"] = element.unit
+
+            _write_deferred(deferred)
+
+
+def _write_deferred(deferred: list) -> None:
+    """Fill the datasets :meth:`Spec.create_dataset` created empty, smallest first.
+
+    Small arrays such as the scan parameters then lie, with their chunk indexes, right after the
+    headers, and the large arrays follow. A lazy value is copied slab by slab, so the peak memory
+    stays one slab.
+    """
+    for dataset, value, chunks in sorted(deferred, key=lambda item: item[0].nbytes):
+        if is_lazy_array(value):
+            for selection, slab in iter_slabs(value, chunks=chunks):
+                dataset[selection] = slab
+        else:
+            dataset[...] = value
 
 
 #: Roots of a path into a zea file that are not fields of :class:`FileSpec` itself:
