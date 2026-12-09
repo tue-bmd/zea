@@ -12,6 +12,8 @@ and each module's own ``python -m`` entry point can reuse the same dispatch.
 """
 
 import importlib.util
+import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal, Union
@@ -871,7 +873,7 @@ class _Verasonics:
 
 @dataclass
 class _EchoXFlow:
-    """Convert EchoXFlow dataset."""
+    """Convert EchoXFlow dataset (all 2-D, 3-D, Doppler, 1-D, ECG, and annotation data)."""
 
     src: tyro.conf.Positional[str]
     """EchoXFlow data root, e.g. /data/EchoXFlow/data"""
@@ -879,12 +881,21 @@ class _EchoXFlow:
     """Destination folder path."""
     croissant: str | None = None
     """Path to croissant.json (default: <src>/croissant.json)."""
-    min_frames: int = 10
-    """Minimum B-mode frame count."""
-    min_fps: float = 30.0
-    """Minimum frame rate (Hz)."""
+    min_frames: int = 0
+    """Minimum primary B-mode frame count (default 0 keeps all recordings)."""
+    min_fps: float = 0.0
+    """Minimum primary B-mode frame rate in Hz (default 0.0 keeps all recordings)."""
+    modalities: list[str] | None = None
+    """Only convert recordings containing at least one of these EchoXFlow content types."""
+    exams: list[str] | None = None
+    """Only convert recordings belonging to these exam IDs."""
     limit: int | None = None
     """Convert at most N recordings."""
+    workers: int | None = None
+    """Number of worker processes for parallel conversion. Defaults to min(32, cpu_count).
+    Ignored when --no-hyperthreading is set."""
+    no_hyperthreading: bool = False
+    """Run conversion serially instead of in a process pool."""
     overwrite: bool = False
     """Overwrite existing output files."""
     upload: bool = False
@@ -897,6 +908,11 @@ class _EchoXFlow:
     zeahub/echoxflow)."""
 
     def run(self):
+        # EchoXFlow conversion runs purely on CPU; enforce NumPy backend before keras imports.
+        if "keras" not in sys.modules:
+            os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+            if importlib.util.find_spec("jax") is not None:
+                os.environ["KERAS_BACKEND"] = "numpy"
         from zea.data.convert.echoxflow import convert_echoxflow
 
         convert_echoxflow(self)

@@ -586,7 +586,7 @@ Some converters need extra packages; install them with ``pip install 'zea[conver
 - :mod:`~zea.data.convert.cetus` — **CETUS**: Challenge on Endocardial Three-dimensional Ultrasound Segmentation (3-D echocardiography), with each volume also resampled onto a polar grid.
 - :mod:`~zea.data.convert.mitea` — **MITEA**: 3-D echocardiography with left-ventricle labels derived from cardiac MRI, by default with each volume also resampled onto a polar grid. Access must be requested from the Cardiac Atlas Project.
 - :mod:`~zea.data.convert.picmus` — **PICMUS**: Plane-wave Imaging Challenge in Medical Ultrasound.
-- :mod:`~zea.data.convert.echoxflow` — **EchoXFlow**: large-scale echocardiography dataset from Oslo University Hospital.
+- :mod:`~zea.data.convert.echoxflow` — **EchoXFlow**: large-scale multi-modality echocardiography dataset from Akershus University Hospital.
 - :mod:`~zea.data.convert.images` — **Custom images**: convert any folder of images or image sequences.
 - **Custom** — any dataset can be converted by following the layout described in the :ref:`data format reference <data-spec>`.
 
