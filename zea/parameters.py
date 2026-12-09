@@ -646,21 +646,21 @@ class Parameters(BaseParameters):
         min_grid_size_x = int(np.ceil(width / (self.wavelength / self.pixels_per_wavelength))) + 1
         return max(min_grid_size_x, 1)
 
-    @cache_with_dependencies(
-        "ylims",
-        "wavelength",
-        "pixels_per_wavelength",
-    )
+    @cache_with_dependencies("pixels_per_wavelength", optional=("ylims", "wavelength"))
     def grid_size_y(self):
         """Grid height in pixels. For a cartesian grid, this is the vertical (y) pixels in the grid,
         set to prevent aliasing if not provided. For a polar grid, this can be thought of as
-        the number for rays in the azimuthal direction.
+        the number for rays in the azimuthal direction. For 2D setups (no elevation extent in
+        :attr:`ylims`), the default is 1.
         """
         grid_size_y = self._params.get("grid_size_y")
         if grid_size_y is not None:
             return grid_size_y
 
         height = self.ylims[1] - self.ylims[0]
+        if height == 0:
+            return 1
+
         min_grid_size_y = int(np.ceil(height / (self.wavelength / self.pixels_per_wavelength))) + 1
         return max(min_grid_size_y, 1)
 
@@ -747,7 +747,10 @@ class Parameters(BaseParameters):
         return (min(xmin, xmin + float(reach[0])), max(xmax, xmax + float(reach[1])))
 
     @cache_with_dependencies(
-        "zlims", "grid_type", "elevation_angle_limits", "probe_geometry", "distance_to_apex"
+        "grid_type",
+        "elevation_angle_limits",
+        "distance_to_apex",
+        optional=("zlims", "probe_geometry"),
     )
     def ylims(self):
         """The y-limits of the beamforming grid [m]. If not explicitly set, it is computed based
@@ -758,16 +761,16 @@ class Parameters(BaseParameters):
             return ylims
 
         # If ylims not set, compute based on elevation limits and probe geometry
-        radius = max(self.zlims) + self.distance_to_apex
         limits = self.elevation_angle_limits
-        ylims_elevation = (
-            (0.0, 0.0)  # avoid numerical imprecision with np.cos(np.pi/2)
-            if limits is None or limits[0] == limits[1]
-            else (
+        ylims_elevation = (0.0, 0.0)  # avoid numerical imprecision with np.cos(np.pi/2)
+        if limits is not None and limits[0] != limits[1]:
+            radius = max(self.zlims) + self.distance_to_apex
+            ylims_elevation = (
                 radius * np.cos(-np.pi / 2 + limits[0]),
                 radius * np.cos(-np.pi / 2 + limits[1]),
             )
-        )
+        if self._params.get("probe_geometry") is None:
+            return ylims_elevation
         ylims_plane = (min(self.probe_geometry[:, 1]), max(self.probe_geometry[:, 1]))
         ylims = (
             min(ylims_elevation[0], ylims_plane[0]),

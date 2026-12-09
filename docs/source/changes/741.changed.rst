@@ -1,0 +1,1 @@
+- ``zea convert echoxflow`` converts the full multi-modality EchoXFlow dataset directly from ``croissant.json`` and Zarr files. (:gh:`741` by :user:`swpenninga`)
