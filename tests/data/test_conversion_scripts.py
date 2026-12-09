@@ -1359,7 +1359,7 @@ def create_echoxflow_test_data(src: Path):
             "timestamps/2d_brightness_mode": 5.0 + np.arange(6, dtype=np.float64) * 0.03,
             "data/tissue_doppler": np.array(
                 np.full((6, 12, 8), 255, dtype=np.uint8)
-            ),  # decodes to +0.2 m/s
+            ),  # decodes to -0.2 m/s
             "timestamps/tissue_doppler": 5.01 + np.arange(6, dtype=np.float64) * 0.03,
             "data/1d_pulsed_wave_doppler": rng.uniform(0, 255, (40, 32)).astype(np.float32),
             "timestamps/1d_pulsed_wave_doppler": 5.0 + np.arange(40, dtype=np.float64) * 0.002,
@@ -1625,7 +1625,7 @@ def verify_converted_echoxflow_test_data(dst: Path, expected: dict):
         assert f.track_labels == ["bmode", "tissue_doppler"]
         tdi_vals = f.tracks[1].data.tissue_doppler.values[:]
         assert tdi_vals.dtype == np.float32
-        assert np.allclose(tdi_vals, 0.2, atol=1e-5)
+        assert np.allclose(tdi_vals, -0.2, atol=1e-5)
         assert "pulsed_wave_doppler" in f["metadata"]
         assert f.metadata.pulsed_wave_doppler.samples.shape == (40, 32)
         assert float(f.custom.pulsed_wave_doppler.nyquist_mps.data) == pytest.approx(0.25)

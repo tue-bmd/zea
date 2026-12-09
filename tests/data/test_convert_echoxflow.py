@@ -739,7 +739,7 @@ def test_convert_recording_dual_sector_mismatched_doppler_tdi_and_1d(tmp_path):
         assert "power_colormap" in f["custom/color_doppler"]
         assert "velocity_limit_mps" not in f["custom/color_doppler"]
         assert "colormap" in f["custom/tissue_doppler"]
-        np.testing.assert_allclose(f.tracks[4].data.tissue_doppler.values[:], 0.16, rtol=1e-5)
+        np.testing.assert_allclose(f.tracks[4].data.tissue_doppler.values[:], -0.16, rtol=1e-5)
         assert "ecg" in f["metadata"]
         assert "continuous_wave_doppler" in f["metadata"]
         assert "line_cf_gate" in f["metadata"]
@@ -788,7 +788,7 @@ def test_convert_recording_tdi_variants_power_only_and_3d_cast(tmp_path):
         assert f.tracks[0].data.image_polar.values.dtype == np.uint8
         assert f.tracks[0].data.image_polar.values.shape == (2, 4, 3, 2)
         assert "color_doppler_power" in f["tracks/track_1/data"]
-        np.testing.assert_allclose(f.tracks[2].data.tissue_doppler.values[:], -0.2, rtol=1e-5)
+        np.testing.assert_allclose(f.tracks[2].data.tissue_doppler.values[:], 0.2, rtol=1e-5)
         assert "ecg" not in f["metadata"]
 
     # Case 2: TDI without scale -> raw uint8 codes under tissue_doppler_code with unit '-'

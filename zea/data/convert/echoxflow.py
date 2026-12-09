@@ -1198,8 +1198,14 @@ def convert_recording(
         if scale is None:
             scale = tdi_entry.get("velocity_limit_mps")
         if scale is not None:
+            # EchoXFlow-1 stores TDI as uint8 codes with low codes = toward the probe, but
+            # the formula in EchoXFlow metadata maps code 0 to -velocity_scale_mps, which
+            # inverts the sign. Decode with the opposite sign so positive = toward the probe,
+            # matching Color Doppler and PW tissue Doppler (verified against the PW trace at
+            # the sampling gate, r ~ -0.98 with the metadata formula, and the stored TDI
+            # colormap which puts warm colours at low codes).
             tdi_vel = (
-                (raw_tdi.astype(np.float32) / np.float32(255.0)) * np.float32(2.0) - np.float32(1.0)
+                np.float32(1.0) - (raw_tdi.astype(np.float32) / np.float32(255.0)) * np.float32(2.0)
             ) * np.float32(scale)
             tdi_map_key = "tissue_doppler"
             tdi_unit = "m/s"
