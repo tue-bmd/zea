@@ -4,8 +4,12 @@ import os
 
 os.environ["KERAS_BACKEND"] = "numpy"
 
+import importlib.util
 import sys
 from importlib.metadata import version as get_version
+from pathlib import Path
+
+from docutils.parsers.rst import Directive
 
 sys.path.insert(0, os.path.abspath("../.."))
 sys.path.insert(0, os.path.abspath("_ext"))  # local Sphinx extensions
@@ -52,6 +56,8 @@ exclude_patterns = [
     # documents so their labels are not defined twice.
     "_spec_ref.rst",
     "_units_ref.rst",
+    # Changelog fragments, rendered into changelog.rst by the changelog-current directive.
+    "changes",
     "_autosummary/zea.backend.tf2jax.rst",
     # Exclude internal implementation modules from documentation
     "_autosummary/zea.func.tensor.rst",
@@ -86,6 +92,39 @@ extlinks = {
     "gh": ("https://github.com/tue-bmd/zea/pull/%s", "#%s"),
     "user": ("https://github.com/%s", "@%s"),
 }
+
+
+def _load_changelog_script():
+    """.github/scripts/changelog.py, which renders the changelog fragments for releases too."""
+    path = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "changelog.py"
+    spec = importlib.util.spec_from_file_location("zea_changelog_script", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ChangelogCurrent(Directive):
+    """Render the unreleased changelog fragments (docs/source/changes) as subsections.
+
+    Uses the same rendering as the release, so "Current" shows the entries exactly as
+    the next release will list them.
+    """
+
+    def run(self):
+        changelog = _load_changelog_script()
+        problems = changelog.all_fragment_problems()
+        if problems:
+            raise self.error("invalid changelog fragments:\n" + "\n".join(problems))
+        body = changelog.render_current() or "No changes since the last release yet."
+        # Like the include directive, so the subsection headings become sections.
+        self.state_machine.insert_input(body.splitlines(), str(changelog.CHANGES))
+        return []
+
+
+def _always_reread_changelog(app, env, added, changed, removed):
+    """Incremental builds do not notice new fragments, so always re-read the changelog."""
+    return ["changelog"]
+
 
 templates_path = ["_templates"]
 
@@ -274,3 +313,5 @@ linkcheck_anchors_ignore_for_url = [
 
 def setup(app):
     app.connect("autodoc-skip-member", _skip_reexported_members)
+    app.add_directive("changelog-current", ChangelogCurrent)
+    app.connect("env-get-outdated", _always_reread_changelog)
