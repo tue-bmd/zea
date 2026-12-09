@@ -200,6 +200,18 @@ def test_3d_grid_raises_on_partial_sizes():
         )
 
 
+def test_grid_raises_on_grid_size_y_without_y_extent():
+    """Test that asking for multiple y samples without a y extent raises error."""
+    with pytest.raises(ValueError, match="needs a y extent"):
+        cartesian_pixel_grid(
+            xlims=(-0.02, 0.02),
+            zlims=(0.0, 0.06),
+            grid_size_x=128,
+            grid_size_y=4,
+            grid_size_z=256,
+        )
+
+
 # --- Coordinate Ordering Tests ---
 
 

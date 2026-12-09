@@ -1,0 +1,1 @@
+- :func:`zea.beamform.pixelgrid.cartesian_pixel_grid` raises a ``ValueError`` when ``grid_size_y`` is larger than 1 but ``ylims`` has no extent, instead of silently returning a 2D grid (:gh:`752` by :user:`tristan-deep`)

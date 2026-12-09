@@ -536,7 +536,8 @@ def cartesian_pixel_grid(
         ylims (tuple): [ymin, ymax] — if ymax == ymin (within tol) treated as "no y extent"
         zlims (tuple): [zmin, zmax]
         grid_size_x, grid_size_y, grid_size_z (int): number of samples along each axis.
-            For 2D (no y extent) only grid_size_x and grid_size_z are required if using sizes.
+            For 2D (no y extent) only grid_size_x and grid_size_z are required if using sizes,
+            and grid_size_y, if given, must be 1.
         dx, dy, dz (float): spacings along axes.
             For 2D, only dx and dz are required if using spacings.
 
@@ -556,6 +557,11 @@ def cartesian_pixel_grid(
     else:
         sizes_provided = (grid_size_x is not None) and (grid_size_z is not None)
         spacings_provided = (dx is not None) and (dz is not None)
+        if grid_size_y is not None and grid_size_y > 1:
+            raise ValueError(
+                f"grid_size_y={grid_size_y} needs a y extent, but ylims={tuple(ylims)} has none. "
+                "Set ylims for a 3D grid, or grid_size_y=1 for a 2D grid."
+            )
         grid_size_y = 1  # Make grid 'flat' in the y direction for 2D case
 
     if sizes_provided == spacings_provided:
