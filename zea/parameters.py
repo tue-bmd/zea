@@ -114,6 +114,7 @@ from zea.beamform.pfield import compute_pfield
 from zea.beamform.pixelgrid import (
     cartesian_pixel_grid,
     check_for_aliasing,
+    eps,
     polar_pixel_grid,
     scanline_aligned_apodization,
     scanline_pixel_grid,
@@ -661,6 +662,9 @@ class Parameters(BaseParameters):
             return grid_size_y
 
         height = self.ylims[1] - self.ylims[0]
+        if abs(height) <= eps:  # same flatness check as cartesian_pixel_grid
+            return 1
+
         min_grid_size_y = int(np.ceil(height / (self.wavelength / self.pixels_per_wavelength))) + 1
         return max(min_grid_size_y, 1)
 
