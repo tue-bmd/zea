@@ -50,7 +50,7 @@ limits or ``image_polar/coordinates`` to relate files.
 
 .. note::
 
-   Reading the DICOMs needs pydicom: ``pip install pydicom``.
+   Reading the DICOMs needs pydicom: ``pip install 'zea[convert]'``.
 
 """
 
@@ -138,7 +138,7 @@ def _import_pydicom():
         import pydicom
     except ImportError as exc:
         raise ImportError(
-            "pydicom is not installed. Install it with `pip install pydicom` to convert the "
+            "pydicom is not installed. Install it with `pip install 'zea[convert]'` to convert the "
             "EchoNet 3D-echo dataset."
         ) from exc
     return pydicom
