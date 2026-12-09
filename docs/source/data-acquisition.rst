@@ -576,7 +576,7 @@ They are invoked as subcommands of ``zea convert``
 
     zea convert <dataset> <source> <destination>
 
-Some converters need extra packages; install them with ``pip install zea[convert]``.
+Some converters need extra packages; install them with ``pip install 'zea[convert]'``.
 
 **Supported datasets:**
 
