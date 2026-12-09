@@ -228,6 +228,21 @@ def test_parameters_grid_size_y_is_one_for_flat_ylims():
     assert parameters.grid.shape == (256, 128, 3)
 
 
+def test_parameters_grid_size_y_from_ylims_extent():
+    """Test that a y extent above the flatness tolerance gives a 3D grid."""
+    parameters = Parameters(
+        xlims=(-0.02, 0.02),
+        zlims=(0.0, 0.06),
+        ylims=(-0.01, 0.01),
+        grid_size_x=128,
+        grid_size_z=256,
+        center_frequency=5e6,
+    )
+    assert parameters.grid_size_y > 1
+    assert parameters.is_3d
+    assert parameters.grid.shape == (256, 128, parameters.grid_size_y, 3)
+
+
 # --- Coordinate Ordering Tests ---
 
 
