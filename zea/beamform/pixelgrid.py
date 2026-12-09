@@ -558,8 +558,9 @@ def cartesian_pixel_grid(
         sizes_provided = (grid_size_x is not None) and (grid_size_z is not None)
         spacings_provided = (dx is not None) and (dz is not None)
         if grid_size_y is not None and grid_size_y > 1:
+            ylims = tuple(float(y) for y in ylims)
             raise ValueError(
-                f"grid_size_y={grid_size_y} needs a y extent, but ylims={tuple(ylims)} has none. "
+                f"grid_size_y={grid_size_y} needs a y extent, but ylims={ylims} has none. "
                 "Set ylims for a 3D grid, or grid_size_y=1 for a 2D grid."
             )
         grid_size_y = 1  # Make grid 'flat' in the y direction for 2D case

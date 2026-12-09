@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from zea import Parameters
 from zea.beamform.pixelgrid import cartesian_pixel_grid, polar_pixel_grid
 
 # --- 2D Grid Tests ---
@@ -210,6 +211,21 @@ def test_grid_raises_on_grid_size_y_without_y_extent():
             grid_size_y=4,
             grid_size_z=256,
         )
+
+
+def test_parameters_grid_size_y_is_one_for_flat_ylims():
+    """Test that an extent below the flatness tolerance gives a 2D grid, not an error."""
+    parameters = Parameters(
+        xlims=(-0.02, 0.02),
+        zlims=(0.0, 0.06),
+        ylims=(0.0, 1e-11),
+        grid_size_x=128,
+        grid_size_z=256,
+        center_frequency=5e6,
+    )
+    assert parameters.grid_size_y == 1
+    assert not parameters.is_3d
+    assert parameters.grid.shape == (256, 128, 3)
 
 
 # --- Coordinate Ordering Tests ---
