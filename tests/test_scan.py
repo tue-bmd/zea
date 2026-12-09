@@ -1431,6 +1431,43 @@ def test_polar_grid_uses_the_fitted_apex():
     assert parameters.grid[0, 64, 2] == pytest.approx(0.005, abs=1e-6)
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"zlims": (0.0, 0.1)},
+        {"rlims": (0.0, 0.1)},
+        {"rlims": (0.0, 0.1), "probe_geometry": [(-1e-3, 0, 0), (1e-3, 0, 0)]},
+    ],
+    ids=["zlims", "rlims", "planar-probe"],
+)
+def test_scan_conversion_coordinates_with_partial_probe_metadata(metadata):
+    kwargs = {
+        "grid_size_z": 64,
+        "grid_size_x": 32,
+        "resolution": 3e-4,
+        "lateral_angle_limits": (-np.pi / 4, np.pi / 4),
+        **metadata,
+    }
+    parameters = Parameters(**kwargs)
+    expected = Parameters(**kwargs, grid_size_y=1)
+
+    assert parameters.ylims == (0.0, 0.0)
+    np.testing.assert_array_equal(parameters.coordinates, expected.coordinates)
+
+
+def test_grid_size_y_respects_elevation_limits_with_planar_probe():
+    parameters = Parameters(
+        probe_geometry=[(-1e-3, 0, 0), (1e-3, 0, 0)],
+        zlims=(0.0, 0.04),
+        elevation_angle_limits=(-0.1, 0.1),
+        center_frequency=5e6,
+        sound_speed=1500.0,
+        pixels_per_wavelength=2,
+    )
+    # The approximately 8 mm elevation span needs 55 samples at 0.15 mm spacing.
+    assert parameters.grid_size_y == 55
+
+
 def test_renamed_scan_conversion_parameters():
     """The former scan-conversion names map onto rlims, lateral_angle_limits and
     elevation_angle_limits."""
