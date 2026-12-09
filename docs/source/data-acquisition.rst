@@ -576,6 +576,8 @@ They are invoked as subcommands of ``zea convert``
 
     zea convert <dataset> <source> <destination>
 
+Some converters need extra packages; install them with ``pip install 'zea[convert]'``.
+
 **Supported datasets:**
 
 - :mod:`~zea.data.convert.echonet` — **EchoNet-Dynamic**: large-scale cardiac ultrasound video dataset.
