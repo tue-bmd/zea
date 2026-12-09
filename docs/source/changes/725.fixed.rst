@@ -1,0 +1,1 @@
+- :class:`zea.ops.Map` with ``jit_options=None`` and a batch dimension unrolled its patch loop on JAX, so memory grew with the number of patches (:gh:`725` by :user:`wesselvannierop`)
