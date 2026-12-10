@@ -92,7 +92,7 @@ def test_scan_convert_in_process_smoke():
     )
     assert np.asarray(out2d_novec).ndim == 2
 
-    # distance_to_apex only relabels z_lim, but keep the branch covered in-process too.
+    # distance_to_apex only relabels zlims, but keep the branch covered in-process too.
     _, params_apex = display.scan_convert_2d(
         img2d, rlims=(0.5, 1), lateral_angle_limits=(-0.5, 0.5), distance_to_apex=0.25
     )
@@ -255,7 +255,7 @@ def test_cartesian_to_polar_matrix_inverts_scan_convert_2d():
         polar, rlims, lateral_angle_limits, resolution=0.5, fill_value=np.nan
     )
     resolution = float(info["resolution"])
-    apex_column = -float(info["x_lim"][0]) / resolution
+    apex_column = -float(info["xlims"][0]) / resolution
     back = display.cartesian_to_polar_matrix(
         np.nan_to_num(np.asarray(cart)),
         tip=(apex_column, 0.0),
@@ -920,7 +920,7 @@ def test_histogram_match_invalid_arguments():
 
 
 @backend_equality_check(decimal=6)
-def test_scan_convert_2d_distance_to_apex_only_relabels_z_lim():
+def test_scan_convert_2d_distance_to_apex_only_relabels_zlims():
     """``distance_to_apex`` reports z as a depth below the transducer rather than from
     the apex rho is measured from. It must not touch the image itself."""
     from keras import ops
@@ -939,21 +939,21 @@ def test_scan_convert_2d_distance_to_apex_only_relabels_z_lim():
 
     np.testing.assert_array_equal(ops.convert_to_numpy(apex), ops.convert_to_numpy(shifted))
     np.testing.assert_allclose(
-        [ops.convert_to_numpy(value) for value in params_shifted["z_lim"]],
-        [ops.convert_to_numpy(value) - distance_to_apex for value in params_apex["z_lim"]],
+        [ops.convert_to_numpy(value) for value in params_shifted["zlims"]],
+        [ops.convert_to_numpy(value) - distance_to_apex for value in params_apex["zlims"]],
         atol=1e-9,
     )
     # Lateral position is shared by both frames: the apex sits directly below x = 0.
     np.testing.assert_array_equal(
-        [ops.convert_to_numpy(value) for value in params_shifted["x_lim"]],
-        [ops.convert_to_numpy(value) for value in params_apex["x_lim"]],
+        [ops.convert_to_numpy(value) for value in params_shifted["xlims"]],
+        [ops.convert_to_numpy(value) for value in params_apex["xlims"]],
     )
 
     # The reported extent is pure geometry, so every backend must agree on it exactly.
     return np.array(
         [
             ops.convert_to_numpy(value)
-            for value in (*params_shifted["z_lim"], *params_shifted["x_lim"])
+            for value in (*params_shifted["zlims"], *params_shifted["xlims"])
         ]
     )
 
