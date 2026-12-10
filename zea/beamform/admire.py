@@ -12,10 +12,10 @@ with cyclic coordinate descent.
 
 The implementation is split in two parts:
 
-- :func:`generate_admire_models` precomputes the models with NumPy. They depend
+- :func:`~zea.beamform.generate_admire_models` precomputes the models with NumPy. They depend
   only on the imaging geometry (axial sampling, sound speed, center frequency,
   element pitch and sub-aperture size), so they are computed once and reused.
-- :func:`apply_admire` fits the models to channel data and reconstructs the
+- :func:`~zea.beamform.apply_admire` fits the models to channel data and reconstructs the
   decluttered channel data with Keras ops, so it runs (and JIT compiles) on every
   backend.
 
@@ -200,7 +200,7 @@ class ADMIREConfig:
 
 @dataclass
 class ADMIREModels:
-    """Precomputed ADMIRE models, as made by :func:`generate_admire_models`.
+    """Precomputed ADMIRE models, as made by :func:`~zea.beamform.generate_admire_models`.
 
     There is one model per STFT window and selected frequency. Models are zero
     padded to a common number of rows (elements) and columns (predictors), which
@@ -894,7 +894,7 @@ def apply_admire(channel_data, models: ADMIREModels, window_batch_size: int | No
             ``(n_z, n_lines, n_elements, n_ch)``: for every image line, the
             sub-aperture centered on that line. ``n_ch`` is ``1`` for RF data and
             ``2`` for IQ data, matching ``models.analytic``.
-        models (ADMIREModels): Models from :func:`generate_admire_models`.
+        models (ADMIREModels): Models from :func:`~zea.beamform.generate_admire_models`.
         window_batch_size (int, optional): Number of STFT windows fitted at once,
             which bounds memory use. Defaults to all windows at once.
 

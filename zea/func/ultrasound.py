@@ -789,7 +789,7 @@ def apply_receive_apodization(data, apodization, with_batch_dim):
     receive-aperture apodization: it weights each receive element's
     contribution to a pixel before the receive-channel sum. This is the
     element-wise counterpart of the built-in f-number mask
-    (:func:`zea.beamform.beamformer.fnumber_mask`), and is orthogonal to
+    (:func:`zea.beamform.fnumber_mask`), and is orthogonal to
     :func:`apply_aligned_apodization`, which weights the *transmit* axis.
 
     Args:
@@ -1343,7 +1343,7 @@ def construct_acquisition_from_synthetic_aperture(
     """
     # Imported here rather than at module level: zea.beamform imports from zea.func
     # (see zea.beamform.pfield), so a top-level import would be circular.
-    from zea.beamform.delays import compute_t0_delays_focused, compute_t0_delays_planewave
+    from zea.beamform import compute_t0_delays_focused, compute_t0_delays_planewave
 
     if not np.isinf(focus_distance):
         t0_delays = compute_t0_delays_focused(

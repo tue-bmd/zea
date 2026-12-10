@@ -54,7 +54,7 @@ def compute_lens_corrected_travel_times(
         n_iter (int): The number of iterations to run the Newton-Raphson method.
         element_normals (ndarray, optional): Unit outward normal of each element of shape
             (n_el, 3), for curved or tilted arrays: the lens face is then normal to each
-            element instead of to z. See :func:`zea.beamform.geometry.compute_element_normals`.
+            element instead of to z. See :func:`zea.beamform.compute_element_normals`.
 
     Returns:
         ndarray: The travel times of shape (n_pixels, n_el).

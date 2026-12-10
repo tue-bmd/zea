@@ -5,14 +5,14 @@ import numpy as np
 import pytest
 from keras import ops
 
-from zea.beamform.beamformer import (
+from zea.beamform import (
+    cartesian_pixel_grid,
+    compute_element_normals,
     fnum_window_fn_hann,
     fnum_window_fn_rect,
     fnum_window_fn_tukey,
     fnumber_mask,
 )
-from zea.beamform.geometry import compute_element_normals
-from zea.beamform.pixelgrid import cartesian_pixel_grid
 
 
 def _convex_probe_geometry(n_el=64, radius=40e-3, half_angle=0.5):

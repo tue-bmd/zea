@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from zea.beamform.delays import compute_t0_delays_focused, compute_t0_delays_planewave
+from zea.beamform import compute_t0_delays_focused, compute_t0_delays_planewave
 from zea.probes import Probe
 from zea.parameters import Parameters
 

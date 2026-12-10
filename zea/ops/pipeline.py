@@ -1403,7 +1403,7 @@ class Beamform(Pipeline):
     so that each pixel's grid column is beamformed from its own owning transmit
     only, with every other transmit masked to zero by
     :class:`~zea.ops.AlignedApodization` (fed
-    :func:`zea.beamform.pixelgrid.scanline_aligned_apodization`) instead of
+    :func:`zea.beamform.scanline_aligned_apodization`) instead of
     compounding all transmits onto a shared grid.
     """  # noqa: E501
 
@@ -2162,7 +2162,7 @@ class ADMIRE(Operation):
     windows, frequency by frequency, and rebuilding the channel data from only the
     scatterers in a small region around each window. The decluttered channels are
     then summed as in :class:`DelayAndSum`. See :mod:`zea.beamform.admire` for the
-    method and :class:`~zea.beamform.admire.ADMIREConfig` for its settings.
+    method and :class:`~zea.beamform.ADMIREConfig` for its settings.
 
     ADMIRE models image *lines*: for every column of the beamforming ``grid`` it
     fits the ``n_elements`` neighbouring elements, centered as closely as the element
@@ -2189,7 +2189,7 @@ class ADMIRE(Operation):
     The models depend on the geometry only; they are generated (on the CPU, which
     takes seconds to minutes) the first time the operation sees a geometry, and
     cached in memory and on disk. Pass precomputed ``models`` (see
-    :func:`~zea.beamform.admire.generate_admire_models`) to skip generation. Because
+    :func:`~zea.beamform.generate_admire_models`) to skip generation. Because
     the models and the line layout are derived from concrete parameter values, the
     operation itself runs eagerly and cannot be traced as part of a compiled
     pipeline; the fit is JIT compiled on its own (when ``jit_compile`` is true,
@@ -2218,7 +2218,7 @@ class ADMIRE(Operation):
         window_batch_size=None,
         **kwargs,
     ):
-        from zea.beamform.admire import ADMIREConfig
+        from zea.beamform import ADMIREConfig
 
         if n_elements is not None and (not isinstance(n_elements, int) or n_elements < 2):
             raise ValueError(f"n_elements must be an integer of at least 2, got {n_elements!r}.")
@@ -2309,14 +2309,14 @@ class ADMIRE(Operation):
             raise ValueError(
                 "The precomputed ADMIRE models were generated for a different "
                 f"{', '.join(mismatches)} than the current inputs. Regenerate them with "
-                "zea.beamform.admire.generate_admire_models, or leave out `models`."
+                "zea.beamform.generate_admire_models, or leave out `models`."
             )
 
     def _get_models(
         self, depths, pitch, n_elements, sound_speed, center_frequency, f_number, analytic
     ):
         """Return the models for a geometry, generating them on first use."""
-        from zea.beamform.admire import ADMIREConfig, generate_admire_models
+        from zea.beamform import ADMIREConfig, generate_admire_models
 
         if self.models is not None:
             self._check_models(self.models, depths, pitch, sound_speed, center_frequency, f_number)
@@ -2464,7 +2464,7 @@ class ADMIRE(Operation):
 
     def _make_fit(self, models, indices, n_z, n_x, n_el, n_ch):
         """Build the function that beamforms aligned data with ADMIRE."""
-        from zea.beamform.admire import apply_admire
+        from zea.beamform import apply_admire
 
         n_lines, n_sub = indices.shape
         # Flat gather indices into (n_x * (n_el + 1)): each column with a zero channel

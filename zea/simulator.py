@@ -49,7 +49,7 @@ import numpy as np
 from keras import ops
 
 from zea import log
-from zea.beamform.lens_correction import compute_lens_corrected_travel_times
+from zea.beamform import compute_lens_corrected_travel_times
 from zea.func.ultrasound import directivity
 
 
