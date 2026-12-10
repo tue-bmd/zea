@@ -828,22 +828,31 @@ def write_vtk_polydata(path, voxels, triangles=None):
     path.write_text("\n".join(lines) + "\n")
 
 
-def write_stacom2011_test_case(src, case, file_name="IM_0001", ground_truth=True):
-    """Write ``<case>/3DUS/<file_name>`` with a sector-shaped sequence and, optionally, its
-    ground truth under ``cMAC/GT/3DUS/<case>``. Returns the volumes."""
+def write_stacom2011_test_case(
+    src,
+    case,
+    file_name="IM_0001",
+    ground_truth=True,
+    n_frames=STACOM_TEST_SHAPE[0],
+    n_landmark_frames=STACOM_TEST_LANDMARKS.shape[1],
+):
+    """Write ``<case>/3DUS/<file_name>`` with a sector-shaped sequence of ``n_frames`` and,
+    optionally, its ground truth under ``cMAC/GT/3DUS/<case>``, with ``n_landmark_frames``
+    landmark frames that repeat :data:`STACOM_TEST_LANDMARKS`. Returns the volumes."""
     rng = np.random.default_rng(DEFAULT_TEST_SEED)
-    sector = make_frustum_mask(
-        STACOM_TEST_SHAPE[1:], STACOM_TEST_APEX, (-0.6, 0.6), (-0.6, 0.6), 38
-    )
-    volumes = np.zeros(STACOM_TEST_SHAPE, dtype=np.uint8)
-    volumes[:, sector] = rng.integers(1, 200, (STACOM_TEST_SHAPE[0], sector.sum()))
+    shape = (n_frames, *STACOM_TEST_SHAPE[1:])
+    sector = make_frustum_mask(shape[1:], STACOM_TEST_APEX, (-0.6, 0.6), (-0.6, 0.6), 38)
+    volumes = np.zeros(shape, dtype=np.uint8)
+    volumes[:, sector] = rng.integers(1, 200, (n_frames, sector.sum()))
     write_philips_3d_dicom(src / case / "3DUS" / file_name, volumes)
     (src / case / "3DUS" / ".DS_Store").write_bytes(b"")  # hidden files are ignored
 
     if ground_truth:
         gt = src / "cMAC" / "GT" / "3DUS" / case
+        n_test_frames = STACOM_TEST_LANDMARKS.shape[1]
         for o, observer in enumerate(("obs1", "obs2")):
-            for t, voxels in enumerate(STACOM_TEST_LANDMARKS[o]):
+            for t in range(n_landmark_frames):
+                voxels = STACOM_TEST_LANDMARKS[o][t % n_test_frames]
                 name = f"{observer}_groundTruth{t:02d}.vtk"
                 write_vtk_polydata(gt / "LMKS" / "VTK_COORDINATES" / name, voxels)
         write_vtk_polydata(
@@ -3051,6 +3060,98 @@ def test_stacom2011_options_and_errors(tmp_path):
     (src / "v1" / "3DUS" / "IM_0002").write_bytes(b"")
     with pytest.raises(FileNotFoundError, match="Expected one 3DUS DICOM file"):
         find_us_dicom(src / "v1")
+
+
+def test_stacom2011_end_systole_and_excluded_landmarks(tmp_path):
+    """A sequence long enough to reach end-systole gets its ES label, the end-systolic
+    landmark frame is paired with the ES image frame, and the readme's excluded landmarks are
+    flagged. v7: ES is landmark frame 11 and image frame 6; landmark 1 of observer 2 is
+    excluded."""
+    from zea.data.convert.stacom2011 import convert_stacom2011
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_stacom2011_test_case(src, "v7", n_frames=8, n_landmark_frames=14)
+    convert_stacom2011(
+        types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    )
+
+    with File(dst / "v7.hdf5", "r") as f:
+        labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.metadata.annotations.label[:]
+        ]
+        assert labels == ["ED", "", "", "", "", "", "ES", ""]
+
+        # First, end-systolic and final landmark frames pair with an image frame, others not
+        expected_frames = np.full(14, -1)
+        expected_frames[[0, 11, 13]] = [0, 6, 7]
+        np.testing.assert_array_equal(f.custom.landmarks.image_frame.data, expected_frames)
+
+        expected_excluded = np.zeros((2, 3), dtype=bool)
+        expected_excluded[1, 1] = True
+        np.testing.assert_array_equal(f.custom.landmarks.excluded.data, expected_excluded)
+
+
+def test_stacom2011_missing_or_partial_ground_truth(tmp_path, attach_caplog):
+    """Missing ground truth never stops the images from being converted: without cMAC, for a
+    case missing from it, or with only the landmarks or only the mesh of a case. Ground truth
+    extracted as ``GT/3DUS`` instead of ``cMAC/GT/3DUS`` is found too."""
+    from zea.data.convert.stacom2011 import convert_stacom2011
+
+    # No ground truth at all: images only
+    src, dst = tmp_path / "no_gt", tmp_path / "no_gt_out"
+    write_stacom2011_test_case(src, "v1", ground_truth=False)
+    convert_stacom2011(
+        types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    )
+    with File(dst / "v1.hdf5", "r") as f:
+        assert "custom/landmarks" not in f and "custom/mesh" not in f
+    assert "No ground truth" in " ".join(r.getMessage() for r in attach_caplog.records)
+
+    # Partial ground truth, extracted without the cMAC folder
+    src, dst = tmp_path / "partial_gt", tmp_path / "partial_gt_out"
+    write_stacom2011_test_case(src, "v1")
+    write_stacom2011_test_case(src, "v2", ground_truth=False)
+    write_stacom2011_test_case(src, "v4")
+    shutil.move(src / "cMAC" / "GT", src / "GT")
+    shutil.rmtree(src / "GT" / "3DUS" / "v1" / "MESH")
+    shutil.rmtree(src / "GT" / "3DUS" / "v4" / "LMKS")
+    attach_caplog.clear()
+    convert_stacom2011(
+        types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    )
+
+    with File(dst / "v1.hdf5", "r") as f:
+        assert "custom/landmarks" in f and "custom/mesh" not in f
+    with File(dst / "v2.hdf5", "r") as f:
+        assert "custom/landmarks" not in f and "custom/mesh" not in f
+    with File(dst / "v4.hdf5", "r") as f:
+        assert "custom/landmarks" not in f and "custom/mesh" in f
+    messages = " ".join(r.getMessage() for r in attach_caplog.records)
+    assert "No ground truth" not in messages
+    for warning in (
+        "No 3DUS mesh for v1",
+        "No 3DUS ground truth for v2",
+        "No 3DUS landmarks for v4",
+    ):
+        assert warning in messages
+
+
+def test_stacom2011_conversion_reports_failed_cases(tmp_path):
+    """A case that fails is named in the error, which fails the run after the other cases are
+    written, so a rerun into the folder can complete the dataset."""
+    from zea.data.convert.stacom2011 import convert_stacom2011
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_stacom2011_test_case(src, "v1", ground_truth=False)
+    (src / "v2" / "3DUS").mkdir(parents=True)
+    (src / "v2" / "3DUS" / "IM_0001").write_bytes(b"not a DICOM file")
+
+    args = types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    with pytest.raises(RuntimeError, match=r"1 of 2 STACOM 2011 cases failed.*v2"):
+        convert_stacom2011(args)
+    assert (dst / "v1.hdf5").exists()
+    assert not (dst / "v2.hdf5").exists()
+    assert "zea_repo_id: local/stacom2011" in (dst / "README.md").read_text()
 
 
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
