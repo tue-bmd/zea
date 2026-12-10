@@ -1,12 +1,8 @@
-"""Convert the MVSeg2023 dataset to the zea format.
-
-`MVSeg2023 <https://huggingface.co/datasets/pcarnahan/MVSeg2023>`_ is a MICCAI 2023 challenge
-dataset of 175 single-frame 3-D transesophageal echocardiography (TEE) volumes at end-diastole
-(105 train, 30 validation, 40 test), acquired with Philips EPIQ systems at King's College
-Hospital and exported via Philips QLab. Each volume includes expert segmentations of the mitral
+"""Convert the `MVSeg2023 <https://huggingface.co/datasets/pcarnahan/MVSeg2023>`_ dataset to the zea format.
+Contains 175 single-frame 3-D transesophageal echocardiography (TEE) volumes at end-diastole
+(105 train, 30 validation, 40 test), acquired with Philips EPIQ systems.
+Each volume includes segmentations of the mitral
 valve leaflets (posterior and anterior).
-
-Each output file (``<dst>/<split>/<case_id>.hdf5``) holds:
 
 * the Cartesian B-mode volume as ``image`` in dB (``[-60, 0]`` dB) with physical
   ``[x, y, z]`` coordinates in metres,
@@ -19,15 +15,11 @@ Each output file (``<dst>/<split>/<case_id>.hdf5``) holds:
 .. admonition:: Orientation
 
    MVSeg2023 is acquired via **transesophageal echocardiography (TEE)** from a mid-esophageal
-   view, with the left atrium near the top of the volume and the left ventricle below — inverted
-   along depth relative to apical transthoracic (TTE) datasets such as
-   :mod:`~zea.data.convert.cetus`, :mod:`~zea.data.convert.mitea`, and
-   :mod:`~zea.data.convert.echo3d`. By default, the converter keeps this native probe-centric
+   view, with the left atrium near the top of the volume and the left ventricle below.
+   By default, the converter keeps this native probe-centric
    orientation so the scan-cone apex stays at the top and ``image_polar`` remains valid.
-
    Pass ``--tte-orientation`` to rotate ``image`` and ``segmentation`` 180 degrees to match
-   apical TTE orientation (left ventricle at the top, mitral valve and left atrium below); this
-   stores Cartesian-only volumes without ``image_polar``.
+    apical TTE orientation.
 
 .. admonition:: License
 
