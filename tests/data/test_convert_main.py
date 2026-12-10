@@ -141,7 +141,7 @@ def test_verasonics_defaults():
     args = parse_args(["verasonics", "src", "dst"])
     assert args.frames is None
     assert args.allow_accumulate is False
-    assert args.device == "cpu"
+    assert args.buffers is None
     assert args.upload is False
     assert args.revision is None
     assert args.hf_repo_id == ""
@@ -157,8 +157,9 @@ def test_verasonics_flags():
             "0-3",
             "7",
             "--allow-accumulate",
-            "--device",
-            "gpu:0",
+            "--buffers",
+            "0",
+            "1",
             "--upload",
             "--revision",
             "v1",
@@ -168,7 +169,7 @@ def test_verasonics_flags():
     )
     assert args.frames == ["0-3", "7"]
     assert args.allow_accumulate is True
-    assert args.device == "gpu:0"
+    assert args.buffers == [0, 1]
     assert args.hf_repo_id == "zeahub/test"
 
 
@@ -340,6 +341,8 @@ def test_echoxflow_run_sets_numpy_backend_and_hides_gpu(monkeypatch):
 
 def test_main_init_device_if_needed_calls_init_device_for_other_datasets(monkeypatch):
     """main(init_device_if_needed=True) initializes a device for non-EchoXFlow datasets."""
+    from zea.cli_args import DEFAULT_DEVICE
+
     monkeypatch.setattr("sys.argv", ["zea-convert", "camus", "src", "dst"])
 
     with (
@@ -350,7 +353,7 @@ def test_main_init_device_if_needed_calls_init_device_for_other_datasets(monkeyp
 
         main(init_device_if_needed=True)
 
-    mock_init_device.assert_called_once_with(allow_preallocate=False)
+    mock_init_device.assert_called_once_with(DEFAULT_DEVICE, allow_preallocate=False)
     assert mock_convert.call_count == 1
 
 
