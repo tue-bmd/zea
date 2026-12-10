@@ -3,11 +3,13 @@
 import csv
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import types
 import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -42,6 +44,7 @@ from zea.internal.preset_utils import _hf_resolve_path
 from zea.io_lib import _SUPPORTED_IMG_TYPES
 
 from .. import DEFAULT_TEST_SEED
+from ..tools.test_fit_scan_cone import make_frustum_mask
 
 
 def run_subprocess(cmd, **kwargs):
@@ -64,6 +67,9 @@ def run_subprocess(cmd, **kwargs):
         pytest.param("echonetlvh", marks=pytest.mark.jax),
         "camus",
         "cetus",
+        "mitea",
+        "mvseg2023",
+        "echo3d",
         "picmus",
         "verasonics",
         "us4us",
@@ -150,6 +156,12 @@ def create_test_data_for_dataset(dataset, src):
         extra_args = create_camus_test_data(src)
     elif dataset == "cetus":
         extra_args = create_cetus_test_data(src)
+    elif dataset == "mitea":
+        extra_args = create_mitea_test_data(src)
+    elif dataset == "mvseg2023":
+        extra_args = create_mvseg2023_test_data(src)
+    elif dataset == "echo3d":
+        extra_args = create_echo3d_test_data(src)
     elif dataset == "picmus":
         create_picmus_test_data(src)
     elif dataset == "verasonics":
@@ -181,6 +193,12 @@ def verify_converted_test_dataset(dataset, src, dst):
         verify_converted_camus_test_data(dst)
     elif dataset == "cetus":
         verify_converted_cetus_test_data(dst)
+    elif dataset == "mitea":
+        verify_converted_mitea_test_data(dst)
+    elif dataset == "mvseg2023":
+        verify_converted_mvseg2023_test_data(dst)
+    elif dataset == "echo3d":
+        verify_converted_echo3d_test_data(dst)
     elif dataset == "picmus":
         verify_converted_picmus_test_data(dst)
     elif dataset == "verasonics":
@@ -273,8 +291,8 @@ def create_echonetlvh_test_data(src):
     extra_args.extend(["--rejection_path", str(rejection_path)])
 
     # Common parameters for scan conversion
-    rho_range = (0.0, 60.0)  # mm
-    theta_range = (-np.pi / 4, np.pi / 4)  # radians
+    rlims = (0.0, 60.0)  # mm
+    lateral_angle_limits = (-np.pi / 4, np.pi / 4)  # radians
 
     # Padding to add around scan cone (should be cropped by conversion)
     pad_top = 10
@@ -313,8 +331,8 @@ def create_echonetlvh_test_data(src):
             ref_polar = np.ones(polar_shape, dtype=np.float32)
             ref_cartesian, _ = scan_convert_2d(
                 ref_polar,
-                rho_range=rho_range,
-                theta_range=theta_range,
+                rlims=rlims,
+                lateral_angle_limits=lateral_angle_limits,
                 resolution=1.0,
             )
             ref_cartesian = np.array(ref_cartesian)
@@ -367,7 +385,7 @@ def create_echonetlvh_test_data(src):
 
             # Scan convert to create Cartesian image with scan cone
             cartesian_img, _ = scan_convert_2d(
-                polar_img, rho_range=rho_range, theta_range=theta_range
+                polar_img, rlims=rlims, lateral_angle_limits=lateral_angle_limits
             )
             cartesian_img = np.array(cartesian_img)
 
@@ -480,6 +498,58 @@ def create_camus_test_data(src):
     return ["--no-hyperthreading"]  # for code coverage to hit
 
 
+# Synthetic CETUS volume: a scan frustum inside a (z, x, y) volume, with the apex just above it.
+CETUS_TEST_SHAPE = (44, 64, 60)
+CETUS_TEST_FRUSTUM = {
+    "apex": (-2.0, 32.0, 30.0),
+    "lateral_angle_limits": (-0.6, 0.6),
+    "elevation_angle_limits": (-0.55, 0.55),
+    "rho_max": 40.0,  # voxels
+}
+CETUS_TEST_SPACING = 0.0005763
+CETUS_TEST_POLAR_SHAPE = (32, 16, 16)
+
+
+def write_cetus_test_volume(path, rng):
+    """Write a CETUS-like B-mode NIfTI file and its ``_gt`` segmentation.
+
+    The B-mode volume holds random values inside a scan frustum and a constant background
+    padding value of 10 outside it, like the real CETUS volumes.
+    """
+    sector = make_frustum_mask(
+        CETUS_TEST_SHAPE,
+        CETUS_TEST_FRUSTUM["apex"],
+        CETUS_TEST_FRUSTUM["lateral_angle_limits"],
+        CETUS_TEST_FRUSTUM["elevation_angle_limits"],
+        CETUS_TEST_FRUSTUM["rho_max"],
+    )
+    vol = np.full(CETUS_TEST_SHAPE, 10.0, dtype=np.float32)
+    vol[sector] = rng.uniform(30, 255, sector.sum()).astype(np.float32)
+
+    # Ground truth: an ellipsoidal "ventricle" inside the sector
+    z, x, y = np.meshgrid(*[np.arange(n) for n in CETUS_TEST_SHAPE], indexing="ij")
+    gt = ((z - 22) / 9) ** 2 + ((x - 32) / 6) ** 2 + ((y - 30) / 6) ** 2 <= 1
+    gt = gt.astype(np.float32) * 255.0
+
+    for array, suffix in ((vol, ""), (gt, "_gt")):
+        image = sitk.GetImageFromArray(array)
+        image.SetSpacing((CETUS_TEST_SPACING,) * 3)
+        sitk.WriteImage(image, str(path).replace(".nii.gz", f"{suffix}.nii.gz"))
+
+
+def read_polar_geometry(f):
+    """``custom/polar_geometry`` of a converted file: numeric elements as float64 arrays, text
+    elements (such as ``sector_type``) as strings."""
+    geometry = {}
+    for element in f.custom["polar_geometry"]:
+        data = element.data
+        if isinstance(data, (bytes, str)) or np.asarray(data).dtype.kind in "OSU":
+            geometry[element.name] = data.decode() if isinstance(data, bytes) else str(data)
+        else:
+            geometry[element.name] = np.asarray(element.data, dtype=np.float64)
+    return geometry
+
+
 def create_cetus_test_data(src):
     """Create CETUS-like NIfTI test data.
 
@@ -494,22 +564,262 @@ def create_cetus_test_data(src):
         os.makedirs(patient_dir)
 
         for tp in ["ED", "ES"]:
-            # Small 3D volume with a background padding value (~10) and data region
-            vol = np.full((16, 16, 16), 10.0, dtype=np.float32)
-            vol[4:12, 4:12, 4:12] = rng.uniform(30, 255, (8, 8, 8)).astype(np.float32)
+            write_cetus_test_volume(patient_dir / f"{patient_name}_{tp}.nii.gz", rng)
 
-            image = sitk.GetImageFromArray(vol)
-            image.SetSpacing((0.0005763, 0.0005763, 0.0005763))
-            sitk.WriteImage(image, str(patient_dir / f"{patient_name}_{tp}.nii.gz"))
+    # --no-hyperthreading for code coverage to hit; a small polar grid keeps the test fast
+    return ["--no-hyperthreading", "--polar-shape", *map(str, CETUS_TEST_POLAR_SHAPE)]
 
-            # Ground truth segmentation
-            gt = np.zeros((16, 16, 16), dtype=np.float32)
-            gt[5:11, 5:11, 5:11] = 255.0
-            gt_image = sitk.GetImageFromArray(gt)
-            gt_image.SetSpacing((0.0005763, 0.0005763, 0.0005763))
-            sitk.WriteImage(gt_image, str(patient_dir / f"{patient_name}_{tp}_gt.nii.gz"))
 
-    return ["--no-hyperthreading"]  # for code coverage to hit
+# Synthetic MITEA volume: stored (x, y, depth) like the real volumes, with the apex at the top of
+# the depth axis, 1 mm voxels and zeros outside the sector.
+MITEA_TEST_SHAPE = (60, 56, 44)  # (x, y, depth) in NumPy order
+MITEA_TEST_FRUSTUM = {
+    "apex": (0.5, 30.0, 28.0),  # (z, x, y) after moving depth to the front
+    "lateral_angle_limits": (-0.6, 0.6),
+    "elevation_angle_limits": (-0.55, 0.55),
+    "r_max": 42.0,
+}
+MITEA_TEST_POLAR_SHAPE = (24, 12, 12)
+
+
+def write_mitea_test_volume(src, name, rng):
+    """Write a MITEA-like ``images/<name>.nii.gz`` and ``labels/<name>.nii.gz`` pair."""
+    zxy_shape = (MITEA_TEST_SHAPE[2], MITEA_TEST_SHAPE[0], MITEA_TEST_SHAPE[1])
+    sector = make_frustum_mask(
+        zxy_shape,
+        MITEA_TEST_FRUSTUM["apex"],
+        MITEA_TEST_FRUSTUM["lateral_angle_limits"],
+        MITEA_TEST_FRUSTUM["elevation_angle_limits"],
+        MITEA_TEST_FRUSTUM["r_max"],
+    )
+    vol = np.zeros(zxy_shape, dtype=np.uint8)
+    vol[sector] = rng.integers(1, 160, sector.sum())
+
+    # An ellipsoidal cavity (2) inside a myocardium shell (1)
+    z, x, y = np.meshgrid(*[np.arange(n) for n in zxy_shape], indexing="ij")
+    r = ((z - 24) / 10) ** 2 + ((x - 30) / 6) ** 2 + ((y - 28) / 6) ** 2
+    label = np.zeros(zxy_shape, dtype=np.uint8)
+    label[r <= 1.6] = 1
+    label[r <= 1] = 2
+
+    for array, folder in ((vol, "images"), (label, "labels")):
+        (src / folder).mkdir(parents=True, exist_ok=True)
+        # Back to the raw (x, y, depth) NumPy order
+        image = sitk.GetImageFromArray(np.transpose(array, (1, 2, 0)))
+        image.SetSpacing((1.0, 1.0, 1.0))
+        sitk.WriteImage(image, str(src / folder / f"{name}.nii.gz"))
+
+
+def create_mitea_test_data(src):
+    """Create MITEA-like test data: two subjects, two scans each, at ED and ES."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    for subject in ("MITEA_001", "MITEA_002"):
+        for scan in ("scan1", "scan2"):
+            for tp in ("ED", "ES"):
+                write_mitea_test_volume(src, f"{subject}_{scan}_{tp}", rng)
+    with open(src / "demographics.csv", "w") as f:
+        f.write("mitea_id,category,age,height_cm,weight_kg,sex,image_quality\n")
+        f.write("MITEA_001,healthy,47,175,86,M,Excellent\n")
+    # Only convert one subject, to cover --subjects
+    return [
+        "--no-hyperthreading",
+        "--subjects",
+        "MITEA_001",
+        "--polar-shape",
+        *map(str, MITEA_TEST_POLAR_SHAPE),
+    ]
+
+
+# Synthetic MVSeg2023 volume: stored depth-first (z, x, y) with anisotropic spacing in mm
+# and zeros outside the pyramidal 3-D TEE sector.
+MVSEG2023_TEST_SHAPE = (48, 36, 44)  # (z, x, y) in NumPy order
+MVSEG2023_TEST_SPACING_MM = (0.25, 0.55, 0.35)
+MVSEG2023_TEST_FRUSTUM = {
+    "apex": (-20.0, 18.0, 22.0),  # (z, x, y) voxel index
+    "lateral_angle_limits": (-0.4, 0.4),
+    "elevation_angle_limits": (-0.38, 0.38),
+    "r_max": 15.5,  # mm
+}
+MVSEG2023_TEST_POLAR_SHAPE = (24, 12, 12)
+
+
+def write_mvseg2023_test_volume(folder, case_id, rng, suffix=".nii.gz"):
+    """Write a synthetic MVSeg2023 ``<case_id>-US`` and ``<case_id>-label`` NIfTI pair."""
+    folder.mkdir(parents=True, exist_ok=True)
+    sector = make_frustum_mask(
+        MVSEG2023_TEST_SHAPE,
+        MVSEG2023_TEST_FRUSTUM["apex"],
+        MVSEG2023_TEST_FRUSTUM["lateral_angle_limits"],
+        MVSEG2023_TEST_FRUSTUM["elevation_angle_limits"],
+        MVSEG2023_TEST_FRUSTUM["r_max"],
+        spacing=MVSEG2023_TEST_SPACING_MM,
+    )
+    vol = np.zeros(MVSEG2023_TEST_SHAPE, dtype=np.uint8)
+    vol[sector] = rng.integers(1, 200, sector.sum(), dtype=np.uint8)
+
+    # Synthetic mitral valve leaflets: 1 = posterior, 2 = anterior
+    z, x, y = np.meshgrid(*[np.arange(n) for n in MVSEG2023_TEST_SHAPE], indexing="ij")
+    label = np.zeros(MVSEG2023_TEST_SHAPE, dtype=np.uint8)
+    band = (z >= 14) & (z <= 22) & (np.abs(y - 22) <= 6)
+    label[band & (x >= 10) & (x <= 16)] = 1
+    label[band & (x >= 19) & (x <= 26)] = 2
+
+    for array, tag in ((vol, "US"), (label, "label")):
+        image = sitk.GetImageFromArray(array)
+        # SimpleITK spacing is (x, y, z), the reverse of NumPy (z, x, y).
+        image.SetSpacing(MVSEG2023_TEST_SPACING_MM[::-1])
+        sitk.WriteImage(image, str(folder / f"{case_id}-{tag}{suffix}"))
+
+
+def create_mvseg2023_test_data(src):
+    """Create MVSeg2023-like test data with both an extracted split and a zip archive."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    write_mvseg2023_test_volume(src / "train", "train_001", rng)
+    write_mvseg2023_test_volume(src / "train", "train_002", rng)
+
+    # Package val split as val.zip (with top-level val/ directory, matching Hugging Face)
+    val_stage = src / "_val_stage"
+    write_mvseg2023_test_volume(val_stage / "val", "val_001", rng)
+    with zipfile.ZipFile(src / "val.zip", "w") as zf:
+        for file_path in sorted((val_stage / "val").iterdir()):
+            zf.write(file_path, arcname=f"val/{file_path.name}")
+    shutil.rmtree(val_stage)
+
+    return [
+        "--no-hyperthreading",
+        "--splits",
+        "train",
+        "val",
+        "--polar-shape",
+        *map(str, MVSEG2023_TEST_POLAR_SHAPE),
+    ]
+
+
+# Synthetic EchoNet 3D-echo DICOMs: the private-tag layout that
+# zea.data.convert.echo3d reads, with a small polar grid.
+ECHO3D_TEST_SOURCE_SHAPE = (40, 14, 10)  # (n_rho, n_phi, n_theta)
+# [rho (mm), phi (rad), theta (rad)] of the first and last samples
+ECHO3D_TEST_BOUNDS = ((1.0, 80.0), (-0.5, 0.5), (-0.35, 0.35))
+ECHO3D_TEST_POLAR_SHAPE = (24, 12, 10)
+
+
+def write_echo3d_test_volume(
+    path, n_frames=3, ecg=True, r_waves=(1,), compression="ZLib", corrupt_header=False
+):
+    """Write an EchoNet 3D-echo-like DICOM to ``path``, with the private tags that
+    zea.data.convert.echo3d reads.
+
+    The volumes are linear in the (rho, phi, theta, t) indices, so that linear interpolation
+    reproduces them exactly: ``4 * i_rho + 2 * i_phi + i_theta + 10 * t`` (uint8). Volume ``t``
+    is recorded at 5 s + 40 ms * t on the scanner clock; the ECG starts 20 ms before the first
+    volume.
+
+    Args:
+        path: Output path.
+        n_frames: Number of volumes.
+        ecg: Add a 1 kHz ECG block that starts before the first volume.
+        r_waves: ECG sample indices flagged as R-wave triggers.
+        compression: Value of the compression tag (only "ZLib" can be read).
+        corrupt_header: Make the frame header table disagree with the frames.
+    """
+    pydicom = pytest.importorskip("pydicom")
+    from pydicom.dataset import Dataset, FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+
+    t0_us, frame_step_us, ecg_lead_us = 5_000_000, 40_000, 20_000
+
+    def data_block(packets):
+        """Packet count, the packet offsets, then the packets."""
+        offsets = 8 + 4 * len(packets) + np.cumsum([0] + [len(p) for p in packets[:-1]])
+        return struct.pack(f"<II{len(packets)}I", 0, len(packets), *offsets) + b"".join(packets)
+
+    n_rho, n_phi, n_theta = ECHO3D_TEST_SOURCE_SHAPE
+    stride = (n_theta + 1, n_phi + 2, n_rho + 4)  # padded (theta, phi, rho), as in real files
+    i_rho, i_phi, i_theta = np.meshgrid(
+        np.arange(n_rho), np.arange(n_phi), np.arange(n_theta), indexing="ij"
+    )
+    headers, frames = [], []
+    for t in range(n_frames):
+        volume = (4 * i_rho + 2 * i_phi + i_theta + 10 * t).astype(np.uint8)
+        time_us = t0_us + t * frame_step_us
+        header = struct.pack("<I", time_us) + bytes(28)
+        padded = np.zeros(stride, np.uint8)
+        padded[:n_theta, :n_phi, :n_rho] = volume.transpose(2, 1, 0)
+        frames.append(header + zlib.compress(padded.tobytes()))
+        headers.append(header)
+    header_table = b"".join(headers)
+    if corrupt_header:
+        header_table = bytes(32) + header_table[32:]
+
+    def item(**elements):
+        ds = Dataset()
+        for element, (vr, value) in elements.items():
+            ds.add_new((0x200D, int(element[1:], 16)), vr, value)
+        return ds
+
+    volume_block = item(
+        x3CFA=("LO", compression),
+        x3CF3=("OB", data_block(frames)),
+        x3CFB=("OB", header_table),
+    )
+    blocks = [
+        item(x300D=("LO", "UDM_USD_DATATYPE_OTHER")),
+        item(x300D=("LO", "UDM_USD_DATATYPE_3D"), x3CF1=("SQ", Sequence([volume_block]))),
+    ]
+    if ecg:
+        duration_us = (n_frames - 1) * frame_step_us + 2 * ecg_lead_us
+        packets = []
+        for i in range(duration_us // 1000):
+            header = bytearray(32)
+            header[:4] = struct.pack("<I", t0_us - ecg_lead_us + 1000 * i)
+            header[14] = 192 if i in r_waves else 0
+            packets.append(bytes(header) + struct.pack("<h", 100 * i - 3000) * 16 + bytes(64))
+        physio_block = item(x3CF3=("OB", data_block(packets)))
+        blocks.append(
+            item(
+                x300D=("LO", "UDM_USD_DATATYPE_DIN_PHYSIO"),
+                x3CF1=("SQ", Sequence([physio_block])),
+            )
+        )
+
+    ds = Dataset()
+    ds.Manufacturer = "Philips Medical Systems"
+    ds.ManufacturerModelName = "EPIQ CVx"
+    ds.TransducerData = ["X5_1", "56522", ""]
+    ds.HeartRate = "61"
+    ds.add_new((0x200D, 0x3CF5), "SQ", Sequence(blocks))
+    key = 0x5A5A  # the shape tags are XOR-obfuscated with their last entry
+    for tag, (n_r, n_p, n_t) in ((0x3315, (n_rho, n_phi, n_theta)), (0x3316, stride[::-1])):
+        ds.add_new((0x200D, tag), "UL", [n_r ^ key, n_p ^ key, n_t ^ key, key])
+    flat_bounds = np.array(ECHO3D_TEST_BOUNDS, dtype=np.float64).ravel()
+    for tag, value in zip((0x3102, 0x3103, 0x3104, 0x3105, 0x3203, 0x3204), flat_bounds):
+        ds.add_new((0x200D, tag), "FD", float(value))
+
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.file_meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.3.1"
+    ds.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    pydicom.dcmwrite(path, ds, enforce_file_format=True)
+
+
+def create_echo3d_test_data(src):
+    """EchoNet 3D-echo-like test data as in dataset.zip: a dataset/ folder with recordings of
+    persons A and B, plus a macOS resource fork in __MACOSX that must be skipped."""
+    write_echo3d_test_volume(src / "dataset" / "A_0.dcm")
+    write_echo3d_test_volume(src / "dataset" / "A_1.dcm", n_frames=2, ecg=False)
+    write_echo3d_test_volume(src / "dataset" / "B_0.dcm")
+    (src / "__MACOSX" / "dataset").mkdir(parents=True)
+    (src / "__MACOSX" / "dataset" / "._A_0.dcm").write_bytes(b"not a dicom")
+    # Only convert person A, to cover --persons
+    return [
+        "--no-hyperthreading",
+        "--persons",
+        "A",
+        "--polar-shape",
+        *map(str, ECHO3D_TEST_POLAR_SHAPE),
+    ]
 
 
 def create_picmus_test_data(src):
@@ -852,9 +1162,196 @@ def verify_converted_cetus_test_data(dst):
         assert "metadata/subject" in f
         assert "metadata/credit" in f
 
+        polar = f.data.image_polar.values[:]
+        assert polar.shape == (1, *CETUS_TEST_POLAR_SHAPE)
+        assert f.data.image_polar.coordinates.shape == (*CETUS_TEST_POLAR_SHAPE, 3)
+        # The synthetic sector is a frustum that fits in the volume, so the polar grid is
+        # (nearly) all data.
+        assert np.mean(polar <= -60) < 0.05
+        geometry = read_polar_geometry(f)
+        assert set(geometry) == {
+            "rlims",
+            "lateral_angle_limits",
+            "elevation_angle_limits",
+            "apex",
+            "sector_type",
+        }
+        assert geometry["sector_type"] == "pyramid"
+        np.testing.assert_allclose(geometry["apex"], CETUS_TEST_FRUSTUM["apex"], atol=1.0)
+
     # Exercise the error branch of get_split (not reachable via normal conversion)
     with pytest.raises(ValueError):
         get_split(0)
+
+
+def verify_converted_mitea_test_data(dst):
+    """Verify the MITEA conversion: one folder per selected subject, depth-first volumes."""
+    files = sorted(f.name for f in dst.rglob("*.hdf5"))
+    assert files == [
+        f"MITEA_001_{scan}_{tp}.hdf5" for scan in ("scan1", "scan2") for tp in ("ED", "ES")
+    ]
+    assert all(f.parent.name == "MITEA_001" for f in dst.rglob("*.hdf5"))
+
+    with File(dst / "MITEA_001" / "MITEA_001_scan1_ED.hdf5", "r") as f:
+        f.validate()
+        image = f.data.image.values[:]
+        x_size, y_size, depth_size = MITEA_TEST_SHAPE
+        assert image.shape == (1, depth_size, x_size, y_size)
+        assert image.min() == -60.0
+
+        seg = f.data.segmentation.values[:]
+        assert seg.shape == (*image.shape, 2)
+        labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.data.segmentation.labels[:]
+        ]
+        assert labels == ["myocardium", "cavity"]
+        assert seg[..., 0].any() and seg[..., 1].any()
+        assert not (seg[..., 0] & seg[..., 1]).any()
+
+        # Coordinates are [x, y, z] in metres, 1 mm apart, with the apex at the origin.
+        coordinates = f.data.image.coordinates[:]
+        np.testing.assert_allclose(
+            coordinates[1, 0, 0] - coordinates[0, 0, 0], [0, 0, 1e-3], atol=1e-7
+        )
+        np.testing.assert_allclose(
+            coordinates[0, 1, 0] - coordinates[0, 0, 0], [1e-3, 0, 0], atol=1e-7
+        )
+
+        polar = f.data.image_polar.values[:]
+        assert polar.shape == (1, *MITEA_TEST_POLAR_SHAPE)
+        assert np.mean(polar <= -60) < 0.05
+        geometry = read_polar_geometry(f)
+        assert geometry["sector_type"] == "pyramid"
+        np.testing.assert_allclose(geometry["apex"], MITEA_TEST_FRUSTUM["apex"], atol=1.0)
+        np.testing.assert_allclose(
+            geometry["lateral_angle_limits"], MITEA_TEST_FRUSTUM["lateral_angle_limits"], atol=0.05
+        )
+
+        assert f.metadata.subject.id == "MITEA_001"
+        assert "healthy" in f.metadata.text_report
+
+
+def verify_converted_mvseg2023_test_data(dst):
+    """Verify MVSeg2023 conversion: split subfolders, anisotropic spacing, leaflets, and polar."""
+    train_files = sorted(f.name for f in (dst / "train").glob("*.hdf5"))
+    val_files = sorted(f.name for f in (dst / "val").glob("*.hdf5"))
+    assert train_files == ["train_001.hdf5", "train_002.hdf5"]
+    assert val_files == ["val_001.hdf5"]
+    assert "zea_repo_id: local/mvseg2023" in (dst / "README.md").read_text()
+
+    with File(dst / "val" / "val_001.hdf5", "r") as f:
+        f.validate()
+        image = f.data.image.values[:]
+        assert image.shape == (1, *MVSEG2023_TEST_SHAPE)
+        assert image.min() == -60.0
+
+        seg = f.data.segmentation.values[:]
+        assert seg.shape == (*image.shape, 2)
+        labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.data.segmentation.labels[:]
+        ]
+        assert labels == ["posterior_leaflet", "anterior_leaflet"]
+        assert seg[..., 0].any() and seg[..., 1].any()
+        assert not (seg[..., 0] & seg[..., 1]).any()
+
+        # Coordinates are [x, y, z] in metres with anisotropic spacing matching the NIfTI header.
+        coordinates = f.data.image.coordinates[:]
+        dz_m, dx_m, dy_m = [s * 1e-3 for s in MVSEG2023_TEST_SPACING_MM]
+        np.testing.assert_allclose(
+            coordinates[1, 0, 0] - coordinates[0, 0, 0], [0, 0, dz_m], atol=1e-7
+        )
+        np.testing.assert_allclose(
+            coordinates[0, 1, 0] - coordinates[0, 0, 0], [dx_m, 0, 0], atol=1e-7
+        )
+        np.testing.assert_allclose(
+            coordinates[0, 0, 1] - coordinates[0, 0, 0], [0, dy_m, 0], atol=1e-7
+        )
+
+        polar = f.data.image_polar.values[:]
+        assert polar.shape == (1, *MVSEG2023_TEST_POLAR_SHAPE)
+        assert np.mean(polar <= -60) < 0.05
+        geometry = read_polar_geometry(f)
+        assert geometry["sector_type"] == "pyramid"
+        # Anisotropic lateral spacing (0.55 mm vs 0.25 mm axial) discretizes the straight edge by
+        # ~0.5 lateral voxel, shifting the extrapolated z-apex by ~2.5 axial voxels (~0.6 mm).
+        np.testing.assert_allclose(geometry["apex"], MVSEG2023_TEST_FRUSTUM["apex"], atol=3.0)
+        np.testing.assert_allclose(
+            geometry["lateral_angle_limits"],
+            MVSEG2023_TEST_FRUSTUM["lateral_angle_limits"],
+            atol=0.05,
+        )
+
+        assert f.metadata.subject.id == "val_001"
+        assert f.metadata.annotations.anatomy == "heart"
+        assert f.metadata.annotations.view == "mid_esophageal_tee"
+        ann_labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.metadata.annotations.label[:]
+        ]
+        assert ann_labels == ["ED"]
+
+
+def echo3d_expected_db(coordinates, frame, scanner_orientation=True):
+    """dB values that the converter must store at ``coordinates`` for the volumes of
+    :func:`write_echo3d_test_volume`, and where the samples lie inside the sector, derived here
+    from the scanner's geometry rather than from the converter."""
+    x, y, z = np.moveaxis(coordinates.astype(np.float64), -1, 0)
+    if scanner_orientation:
+        x, y = -x, -y
+    rho = np.sqrt(x**2 + y**2 + z**2)
+    phi = np.arctan2(x, z)
+    # At the apex (rho = 0) the angles are undefined: the converter uses the central beam.
+    theta = np.arcsin(np.divide(y, rho, out=np.zeros_like(rho), where=rho > 0))
+    indices = []
+    valid = np.ones(rho.shape, bool)
+    for q, (lo, hi), n in zip(
+        (rho * 1e3, phi, theta), ECHO3D_TEST_BOUNDS, ECHO3D_TEST_SOURCE_SHAPE
+    ):
+        i = (q - lo) / (hi - lo) * (n - 1)
+        valid &= (i >= -0.5) & (i <= n - 0.5)
+        indices.append(np.clip(i, 0, n - 1))
+    value = 4 * indices[0] + 2 * indices[1] + indices[2] + 10 * frame
+    return np.where(valid, value * 60 / 255 - 60, -60.0), valid
+
+
+def verify_converted_echo3d_test_data(dst):
+    """Verify the EchoNet 3D-echo conversion: one folder per selected person, values that
+    follow the scanner's geometry, volume times, ECG and the dataset card."""
+    files = sorted(f.relative_to(dst).as_posix() for f in dst.rglob("*.hdf5"))
+    assert files == ["A/A_0.hdf5", "A/A_1.hdf5"]
+    assert "zea_repo_id: local/echo3d" in (dst / "README.md").read_text()
+
+    with File(dst / "A" / "A_0.hdf5", "r") as f:
+        f.validate()
+        values = f.data.image_polar.values[:]
+        assert values.shape == (3, *ECHO3D_TEST_POLAR_SHAPE)
+        coordinates = f.data.image_polar.coordinates[:]
+        for t in range(3):
+            expected, valid = echo3d_expected_db(coordinates, t)
+            np.testing.assert_allclose(values[t], expected, atol=1e-3)
+        np.testing.assert_array_equal(f["custom/polar_geometry/valid_mask"][:], valid)
+        assert 0.5 < valid.mean() < 1
+
+        # Volumes 40 ms apart; the ECG starts 20 ms before the first (write_echo3d_test_volume).
+        np.testing.assert_allclose(f.data.image_polar.timestamps[:], [0.0, 0.04, 0.08], atol=1e-6)
+        assert f.metadata.ecg.sampling_frequency[()] == 1000
+        np.testing.assert_allclose(f.metadata.ecg.start_time_offset[()], -0.02, atol=1e-6)
+        assert f.metadata.ecg.samples[:2].tolist() == [-3000, -2900]
+        np.testing.assert_allclose(f["custom/physio/ecg_r_wave_times"][:], [-0.019], atol=1e-6)
+
+        geometry = read_polar_geometry(f)
+        np.testing.assert_allclose(geometry["rlims"], [1e-3, 80e-3], rtol=1e-6)
+        np.testing.assert_allclose(geometry["lateral_angle_limits"], [-0.5, 0.5], atol=1e-6)
+        elevation = np.arctan(np.tan(0.35) / np.cos(0.5))  # widest at the lateral edges
+        np.testing.assert_allclose(
+            geometry["elevation_angle_limits"], [-elevation, elevation], atol=1e-5
+        )
+        assert f.metadata.subject.id == "A"
+        assert str(f.probe.name) == "X5_1"
+
+    with File(dst / "A" / "A_1.hdf5", "r") as f:
+        assert f.data.image_polar.values.shape[0] == 2
+        assert "metadata/ecg" not in f
+        assert "custom/physio" not in f
 
 
 def verify_converted_picmus_test_data(dst):
@@ -948,212 +1445,568 @@ def verify_converted_us4us_test_data(src, dst):
         assert f.probe.probe_geometry.shape[1] == 3
 
 
-def _install_fake_echoxflow(monkeypatch, src, recordings):
-    """Install a fake ``echoxflow`` module so convert_echoxflow can run end-to-end.
+def _write_zarr_v2_array(arr_dir: Path, arr: np.ndarray, chunks=None) -> None:
+    """Write a Zarr v2 array directory compressed with Blosc(zstd), matching EchoXFlow."""
+    import json
+    import math
+    import numcodecs
 
-    The real EchoXFlow reader is a separate, optional third-party package
-    (installed from GitHub, see ``zea.data.convert.echoxflow``) that parses a
-    ``croissant.json`` catalog into record/store/stream objects.  It is not a
-    dependency of zea, so to test the converter against data shaped like the
-    real dataset we replicate that small API surface with fakes backed by
-    synthetic numpy frames.
+    arr = np.ascontiguousarray(arr)
+    arr_dir.mkdir(parents=True, exist_ok=True)
+    if chunks is None:
+        chunks = tuple(max(1, s) for s in arr.shape)
+    codec = numcodecs.Blosc(cname="zstd", clevel=3, shuffle=numcodecs.Blosc.BITSHUFFLE)
+    meta = {
+        "zarr_format": 2,
+        "shape": list(arr.shape),
+        "chunks": list(chunks),
+        "dtype": arr.dtype.str,
+        "compressor": codec.get_config(),
+        "fill_value": None,
+        "order": "C",
+        "filters": None,
+    }
+    (arr_dir / ".zarray").write_text(json.dumps(meta))
 
-    Args:
-        monkeypatch: pytest monkeypatch fixture (used to inject ``sys.modules``).
-        src (Path): EchoXFlow data root; a ``croissant.json`` placeholder is
-            written here so the converter's default catalog path exists.
-        recordings (list[dict]): One dict per recording with keys ``exam_id``,
-            ``recording_id``, ``frames`` (uint8, shape (F, H, W)), ``fps``,
-            ``geometry`` (object or None) and ``ecg`` (1-D float array or None).
-    """
-    MODALITY = "2d_brightness_mode"
+    if arr.ndim == 0:
+        (arr_dir / "0").write_bytes(codec.encode(arr.tobytes()))
+        return
 
-    class FakeGeometry:
-        def __init__(self):
-            self.angle_start_rad = -np.pi / 4
-            self.angle_end_rad = np.pi / 4
-            self.depth_start_m = 0.0
-            self.depth_end_m = 0.08
-
-    class FakeStream:
-        def __init__(self, data, fps, geometry):
-            self.data = data
-            self.sample_rate_hz = fps
-            self.timestamps = np.arange(len(data), dtype=np.float32) / fps
-            self.metadata = types.SimpleNamespace(geometry=geometry)
-
-    class FakeEcg:
-        def __init__(self, samples, fps):
-            self.data = samples
-            self.sample_rate_hz = fps
-            self.timestamps = np.arange(len(samples), dtype=np.float32) / fps
-
-    class FakeStore:
-        def __init__(self, spec):
-            self._spec = spec
-
-        def load_stream(self, name):
-            if name == MODALITY:
-                return FakeStream(self._spec["frames"], self._spec["fps"], self._spec["geometry"])
-            if name == "ecg" and self._spec["ecg"] is not None:
-                return FakeEcg(self._spec["ecg"], self._spec["fps"])
-            raise KeyError(name)
-
-    class FakeRecord:
-        def __init__(self, spec):
-            self._spec = spec
-            self.exam_id = spec["exam_id"]
-            self.recording_id = spec["recording_id"]
-
-        def sample_rate_hz(self, _modality):
-            return self._spec["fps"]
-
-        def has_array_path(self, path):
-            return path == "data/ecg" and self._spec["ecg"] is not None
-
-    catalog = types.SimpleNamespace(recordings=[FakeRecord(r) for r in recordings])
-
-    def load_croissant(_path):
-        return catalog
-
-    def find_recordings(croissant, min_frame_counts, predicate, **_kwargs):
-        min_frames = min_frame_counts[MODALITY]
-        return [
-            rec
-            for rec in croissant.recordings
-            if len(rec._spec["frames"]) >= min_frames and predicate(rec)
-        ]
-
-    def open_recording(record, root):  # noqa: ARG001 - root unused by the fake
-        return FakeStore(record._spec)
-
-    fake_module = types.ModuleType("echoxflow")
-    fake_module.load_croissant = load_croissant
-    fake_module.find_recordings = find_recordings
-    fake_module.open_recording = open_recording
-    monkeypatch.setitem(sys.modules, "echoxflow", fake_module)
-
-    (src / "croissant.json").write_text("{}")
+    grid = [math.ceil(s / c) for s, c in zip(arr.shape, chunks)]
+    for idx in np.ndindex(*grid):
+        sl = tuple(slice(i * c, min((i + 1) * c, s)) for i, c, s in zip(idx, chunks, arr.shape))
+        sub = arr[sl]
+        if sub.shape != chunks:
+            padded = np.zeros(chunks, dtype=arr.dtype)
+            padded[tuple(slice(0, x) for x in sub.shape)] = sub
+            sub = padded
+        (arr_dir / ".".join(map(str, idx))).write_bytes(codec.encode(sub.tobytes()))
 
 
-def create_echoxflow_test_data(src, monkeypatch):
-    """Create EchoXFlow-like synthetic recordings and install the fake reader.
+def _write_zarr_store(
+    root: Path,
+    exam_id: str,
+    recording_id: str,
+    arrays: dict[str, np.ndarray],
+    manifest: dict,
+) -> tuple[str, dict[str, str]]:
+    """Create a synthetic Zarr v2 EchoXFlow recording store and return its zarr_path & SHA map."""
+    import hashlib
+    import json
 
-    Produces three recordings:
-    - two qualifying B-mode recordings (one with ECG + geometry, one without
-      either) that should be converted, and
-    - one short recording that falls below ``--min-frames`` and is filtered out
-      by ``find_recordings`` (so we also exercise the frame-count predicate).
+    zarr_rel = f"exams/{exam_id}/{recording_id}.zarr"
+    store_dir = root / zarr_rel
+    store_dir.mkdir(parents=True, exist_ok=True)
+    (store_dir / ".zgroup").write_text('{"zarr_format": 2}')
+    (store_dir / ".zattrs").write_text(json.dumps({"recording_manifest": manifest}))
+    shas = {}
+    for rel_path, arr in arrays.items():
+        _write_zarr_v2_array(store_dir / rel_path, arr)
+        shas[rel_path] = hashlib.sha256(np.ascontiguousarray(arr).tobytes()).hexdigest()
+    return zarr_rel, shas
 
-    Args:
-        src (Path): source directory (EchoXFlow data root).
-        monkeypatch: pytest monkeypatch fixture, forwarded to install the fake.
 
-    Returns:
-        dict: the expected ``{exam_id: [recording_id, ...]}`` of converted files.
-    """
+def create_echoxflow_test_data(src: Path):
+    """Build a synthetic multi-modality EchoXFlow Zarr v2 + croissant.json test dataset."""
+    import json
+
     rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    bmode_geom = {
+        "depth_start_m": 0.0,
+        "depth_end_m": 0.14,
+        "tilt_rad": 0.0,
+        "width_rad": 1.0,
+        "grid_size": [24, 16],
+        "origo": [0.0, -0.0008, 0.0, 3.0],
+    }
+    dop_geom = {
+        "depth_start_m": 0.04,
+        "depth_end_m": 0.12,
+        "tilt_rad": 0.05,
+        "width_rad": 0.5,
+        "grid_size": [12, 8],
+    }
 
-    class _Geometry:
-        angle_start_rad = -np.pi / 4
-        angle_end_rad = np.pi / 4
-        depth_start_m = 0.0
-        depth_end_m = 0.08
+    recs_data = []
+    arrs_data = []
+    links_data = []
 
-    recordings = [
+    def add_record(
+        exam_id,
+        rec_id,
+        modes,
+        content_types,
+        fc_map,
+        dt_map,
+        arrays,
+        manifest,
+        stitch=None,
+    ):
+        zarr_rel, shas = _write_zarr_store(src, exam_id, rec_id, arrays, manifest)
+        recs_data.append(
+            {
+                "recordings/exam_id": exam_id,
+                "recordings/recording_id": rec_id,
+                "recordings/zarr_path": zarr_rel,
+                "recordings/modes": modes,
+                "recordings/content_types": content_types,
+                "recordings/frame_counts_by_content_type": fc_map,
+                "recordings/median_delta_time_by_content_type": dt_map,
+                "recordings/array_paths": sorted(arrays.keys()),
+                "recordings/stitch_beat_count": stitch,
+            }
+        )
+        for ap, sha in shas.items():
+            arrs_data.append(
+                {
+                    "arrays/recording_id": rec_id,
+                    "arrays/array_path": ap,
+                    "arrays/data_sha256": sha,
+                }
+            )
+
+    # 1. 2D B-mode + ECG + caliper overlay (target of two linked LV strain records)
+    t0 = 10.0
+    add_record(
+        "exam_A",
+        "rec_2d",
+        ["2d"],
+        ["2d_brightness_mode"],
+        {"2d_brightness_mode": 12},
+        {"2d_brightness_mode": 0.02},
         {
-            "exam_id": "exam_A",
-            "recording_id": "rec_0",
-            "frames": rng.integers(0, 256, (12, 48, 32), dtype=np.uint8),
-            "fps": 50.0,
-            "geometry": _Geometry(),
-            "ecg": rng.normal(size=200).astype(np.float32),
+            "data/2d_brightness_mode": rng.integers(0, 256, (12, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode": t0 + np.arange(12, dtype=np.float64) * 0.02,
+            "data/ecg": rng.normal(size=100).astype(np.float32),
+            "timestamps/ecg": t0 + np.arange(100, dtype=np.float64) * 0.0025,
         },
         {
-            "exam_id": "exam_B",
-            "recording_id": "rec_1",
-            "frames": rng.integers(0, 256, (15, 40, 28), dtype=np.uint8),
-            "fps": 45.0,
-            "geometry": None,  # exercises the no-coordinates path
-            "ecg": None,  # exercises the no-ecg path
+            "metadata": {"heart_rate_bpm": 62.0},
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/2d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/2d_brightness_mode"},
+                    "geometry": bmode_geom,
+                }
+            ],
+            "ecg": {
+                "signal": {"zarr_path": "data/ecg"},
+                "timestamps": {"zarr_path": "timestamps/ecg"},
+                "qrs_trigger_times": [10.05, 10.95],
+            },
+            "overlays": {
+                "physical_points": [{"points": [[0.01, 0.05], [-0.01, 0.08]], "label": "LVOT"}]
+            },
+        },
+    )
+
+    # Two linked LV strain records targeting rec_2d
+    for s_idx, rec_s in enumerate(["rec_strain_0", "rec_strain_1"]):
+        add_record(
+            "exam_A",
+            rec_s,
+            ["2d", "aps"],
+            ["2d_left_ventricular_strain"],
+            {"2d_left_ventricular_strain": 6},
+            {"2d_left_ventricular_strain": 0.02},
+            {
+                "data/4ch_contour": rng.uniform(-0.02, 0.08, (6, 10, 2)).astype(np.float32),
+                "timestamps/4ch_contour": t0 + np.arange(6, dtype=np.float64) * 0.02,
+                "data/4ch_curve": np.linspace(0.0, -0.2, 6, dtype=np.float32),
+                "timestamps/4ch_curve": t0 + np.arange(6, dtype=np.float64) * 0.02,
+                "timestamps/4ch_ecg_qrs": np.array([10.05], dtype=np.float64),
+            },
+            {
+                "annotation_type": "left_ventricular_volume",
+                "output_timeline": {"output_fps": 50.0 + s_idx},
+            },
+        )
+        links_data.append(
+            {
+                "recording_links/source_recording_id": rec_s,
+                "recording_links/panel_role_id": "4ch",
+                "recording_links/linked_recording_id": "rec_2d",
+            }
+        )
+
+    # 2. 2D B-mode + Color Doppler (different n_frames -> multi-track)
+    add_record(
+        "exam_A",
+        "rec_color",
+        ["2d"],
+        ["2d_brightness_mode", "2d_color_doppler"],
+        {"2d_brightness_mode": 8, "2d_color_doppler": 14},
+        {"2d_brightness_mode": 0.04, "2d_color_doppler": 0.02},
+        {
+            "data/2d_brightness_mode": rng.integers(0, 256, (8, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode": 2.0 + np.arange(8, dtype=np.float64) * 0.04,
+            "data/2d_color_doppler_velocity": rng.uniform(-0.6, 0.6, (14, 12, 8)).astype(
+                np.float32
+            ),
+            "data/2d_color_doppler_power": rng.uniform(0.0, 1.0, (14, 12, 8)).astype(np.float32),
+            "timestamps/2d_color_doppler": 2.01 + np.arange(14, dtype=np.float64) * 0.02,
         },
         {
-            "exam_id": "exam_B",
-            "recording_id": "rec_too_short",
-            "frames": rng.integers(0, 256, (3, 40, 28), dtype=np.uint8),
-            "fps": 45.0,
-            "geometry": None,
-            "ecg": None,
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/2d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/2d_brightness_mode"},
+                    "geometry": bmode_geom,
+                },
+                {
+                    "semantic_id": "2d_color_doppler_velocity",
+                    "frames": {"zarr_path": "data/2d_color_doppler_velocity"},
+                    "timestamps": {"zarr_path": "timestamps/2d_color_doppler"},
+                    "geometry": dop_geom,
+                    "velocity_limit_mps": 0.6,
+                },
+                {
+                    "semantic_id": "2d_color_doppler_power",
+                    "frames": {"zarr_path": "data/2d_color_doppler_power"},
+                    "timestamps": {"zarr_path": "timestamps/2d_color_doppler"},
+                    "geometry": dop_geom,
+                    "velocity_limit_mps": 0.6,
+                },
+            ],
         },
-    ]
+    )
 
-    _install_fake_echoxflow(monkeypatch, src, recordings)
+    # 3. 2D B-mode + Tissue Doppler + PW Doppler + spectral trace
+    add_record(
+        "exam_B",
+        "rec_tdi_pw",
+        ["2d"],
+        ["1d_pulsed_wave_doppler", "2d_brightness_mode", "2d_color_doppler"],
+        {"1d_pulsed_wave_doppler": 40, "2d_brightness_mode": 6, "2d_color_doppler": 6},
+        {"1d_pulsed_wave_doppler": 0.002, "2d_brightness_mode": 0.03, "2d_color_doppler": 0.03},
+        {
+            "data/2d_brightness_mode": rng.integers(0, 256, (6, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode": 5.0 + np.arange(6, dtype=np.float64) * 0.03,
+            "data/tissue_doppler": np.array(
+                np.full((6, 12, 8), 255, dtype=np.uint8)
+            ),  # decodes to -0.2 m/s
+            "timestamps/tissue_doppler": 5.01 + np.arange(6, dtype=np.float64) * 0.03,
+            "data/1d_pulsed_wave_doppler": rng.uniform(0, 255, (40, 32)).astype(np.float32),
+            "timestamps/1d_pulsed_wave_doppler": 5.0 + np.arange(40, dtype=np.float64) * 0.002,
+        },
+        {
+            "sampling_gate_metadata": {
+                "gate_center_depth_m": 0.09,
+                "gate_tilt_rad": -0.2,
+                "gate_sample_volume_m": 0.005,
+            },
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/2d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/2d_brightness_mode"},
+                    "geometry": bmode_geom,
+                },
+                {
+                    "semantic_id": "tissue_doppler",
+                    "frames": {"zarr_path": "data/tissue_doppler"},
+                    "timestamps": {"zarr_path": "timestamps/tissue_doppler"},
+                    "geometry": dop_geom,
+                    "velocity_scale_mps": 0.2,
+                },
+            ],
+            "tracks": [
+                {
+                    "semantic_id": "pw_doppler",
+                    "data": {"zarr_path": "data/1d_pulsed_wave_doppler"},
+                    "timestamps": {"zarr_path": "timestamps/1d_pulsed_wave_doppler"},
+                    "nyquist_mps": 0.25,
+                    "baseline_frac": 0.5,
+                    "spectral_annotations": [
+                        {
+                            "label": "SD cursor",
+                            "coordinate_system": "spectral_time_velocity",
+                            "geometry_kind": "points",
+                            "points": [{"time_s": 5.04, "velocity_mps": -0.15}],
+                        }
+                    ],
+                },
+                {"semantic_id": "tissue_doppler_gate", "kind": "scatter"},
+            ],
+        },
+    )
 
-    # rec_too_short has only 3 frames (< default --min-frames=10) so it is filtered out.
-    return {"exam_A": ["rec_0"], "exam_B": ["rec_1"]}
+    # 4. 1-frame 2D B-mode + M-mode (tests min_frames=0 & y_range cm->m)
+    add_record(
+        "exam_B",
+        "rec_mmode",
+        ["2d"],
+        ["1d_motion_mode", "2d_brightness_mode"],
+        {"1d_motion_mode": 50, "2d_brightness_mode": 1},
+        {"1d_motion_mode": 0.002, "2d_brightness_mode": None},
+        {
+            "data/2d_brightness_mode": rng.integers(0, 256, (1, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode": np.array([3.5], dtype=np.float64),
+            "data/1d_motion_mode": rng.uniform(0, 255, (50, 24)).astype(np.float32),
+            "timestamps/1d_motion_mode": 2.5 + np.arange(50, dtype=np.float64) * 0.002,
+        },
+        {
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/2d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/2d_brightness_mode"},
+                    "geometry": bmode_geom,
+                }
+            ],
+            "tracks": [
+                {
+                    "semantic_id": "mmode",
+                    "data": {"zarr_path": "data/1d_motion_mode"},
+                    "timestamps": {"zarr_path": "timestamps/1d_motion_mode"},
+                    "y_range": [0.0, 14.0],
+                }
+            ],
+            "overlays": {
+                "physical_lines": [
+                    {"points": [[0.0, 0.0], [0.02, 0.12]], "label": "m_mode_cursor_line"}
+                ]
+            },
+        },
+    )
+
+    # 5. Triplane B-mode
+    add_record(
+        "exam_B",
+        "rec_triplane",
+        ["2d"],
+        ["2d_triplane_brightness_mode"],
+        {"2d_triplane_brightness_mode": 5},
+        {"2d_triplane_brightness_mode": 0.02},
+        {
+            "data/2d_brightness_mode_0": rng.integers(0, 256, (5, 24, 16), dtype=np.uint8),
+            "data/2d_brightness_mode_1": rng.integers(0, 256, (5, 24, 16), dtype=np.uint8),
+            "data/2d_brightness_mode_2": rng.integers(0, 256, (5, 24, 16), dtype=np.uint8),
+            "timestamps/2d_brightness_mode_0": 1.0 + np.arange(5, dtype=np.float64) * 0.02,
+            "timestamps/2d_brightness_mode_1": 1.005 + np.arange(5, dtype=np.float64) * 0.02,
+            "timestamps/2d_brightness_mode_2": 1.010 + np.arange(5, dtype=np.float64) * 0.02,
+        },
+        {
+            "sectors": [
+                {
+                    "semantic_id": f"bmode_{i}",
+                    "frames": {"zarr_path": f"data/2d_brightness_mode_{i}"},
+                    "timestamps": {"zarr_path": f"timestamps/2d_brightness_mode_{i}"},
+                    "geometry": bmode_geom,
+                }
+                for i in range(3)
+            ]
+        },
+    )
+
+    # 6. 3D B-mode + own LV mesh + duplicate linked mesh + distinct linked mesh
+    # Raw 3D shape: (n_frames=4, n_el=5, n_az=6, n_r=8) -> transposed+flipped: (4, 8, 6, 5)
+    raw_3d = np.arange(4 * 5 * 6 * 8, dtype=np.uint16).reshape(4, 5, 6, 8) % 256
+    raw_3d = raw_3d.astype(np.uint8)
+    own_pts = np.array([[0.01, 0.05, -0.02], [-0.01, 0.07, 0.02]], dtype=np.float32)
+    dup_pts = own_pts.copy()
+    dist_pts = np.array([[0.02, 0.06, 0.01], [0.0, 0.08, -0.01]], dtype=np.float32)
+    vol_origin = 29.5
+    add_record(
+        "exam_A",
+        "rec_3d",
+        ["3d"],
+        ["3d_brightness_mode"],
+        {"3d_brightness_mode": 4},
+        {"3d_brightness_mode": 0.04},
+        {
+            "data/3d_brightness_mode": raw_3d,
+            "timestamps/3d_brightness_mode": vol_origin + np.arange(4, dtype=np.float64) * 0.04,
+            "data/ecg": rng.normal(size=40).astype(np.float32),
+            "timestamps/ecg": np.arange(40, dtype=np.float64) * 0.004,  # volume_relative!
+            "data/3d_left_ventricle_mesh/point_values": own_pts,
+            "data/3d_left_ventricle_mesh/face_values": np.array([[0, 1, 0]], dtype=np.int32),
+            "data/3d_left_ventricle_mesh/point_frame_offsets": np.array([0, 2], dtype=np.int64),
+            "data/3d_left_ventricle_mesh/face_frame_offsets": np.array([0, 1], dtype=np.int64),
+            "data/3d_left_ventricle_mesh/point_component_offsets": np.array([0, 2], dtype=np.int64),
+            "data/3d_left_ventricle_mesh/face_component_offsets": np.array([0, 1], dtype=np.int64),
+            "data/3d_left_ventricle_mesh/component_names": np.array(["LV_Endo"]),
+            "timestamps/3d_left_ventricle_mesh": np.array([0.05], dtype=np.float64),
+        },
+        {
+            "metadata": {
+                "time_reference": {"basis": "relative_to_volume_origin", "origin_s": vol_origin},
+                "qrs_trigger_times": [0.02],
+            },
+            "sectors": [
+                {
+                    "semantic_id": "bmode",
+                    "frames": {"zarr_path": "data/3d_brightness_mode"},
+                    "timestamps": {"zarr_path": "timestamps/3d_brightness_mode"},
+                    "geometry": {
+                        "DepthStart": 0.02,
+                        "DepthEnd": 0.12,
+                        "Width": 1.0,
+                        "ElevationWidth": 0.8,
+                        "coordinate_system": "spherical_sector_3d",
+                    },
+                }
+            ],
+            "ecg": {
+                "signal": {"zarr_path": "data/ecg"},
+                "timestamps": {"zarr_path": "timestamps/ecg"},
+            },
+        },
+        stitch=4,
+    )
+    for rec_l, pts_l in [("rec_3d_link_dup", dup_pts), ("rec_3d_link_dist", dist_pts)]:
+        add_record(
+            "exam_A",
+            rec_l,
+            ["3d"],
+            ["3d_brightness_mode"],
+            {"3d_brightness_mode": 4},
+            {"3d_brightness_mode": 0.04},
+            {
+                "data/3d_left_ventricle_mesh/point_values": pts_l,
+                "data/3d_left_ventricle_mesh/face_values": np.array([[0, 1, 0]], dtype=np.int32),
+                "data/3d_left_ventricle_mesh/point_frame_offsets": np.array([0, 2], dtype=np.int64),
+                "data/3d_left_ventricle_mesh/face_frame_offsets": np.array([0, 1], dtype=np.int64),
+                "data/3d_left_ventricle_mesh/component_names": np.array(["LV_Endo"]),
+                "timestamps/3d_left_ventricle_mesh": np.array([0.06], dtype=np.float64),
+            },
+            {
+                "metadata": {
+                    "time_reference": {"basis": "relative_to_volume_origin", "origin_s": vol_origin}
+                }
+            },
+        )
+        links_data.append(
+            {
+                "recording_links/source_recording_id": rec_l,
+                "recording_links/panel_role_id": "3d_brightness_mode",
+                "recording_links/linked_recording_id": "rec_3d",
+            }
+        )
+
+    croissant = {
+        "recordSet": [
+            {"name": "recordings", "data": recs_data},
+            {"name": "arrays", "data": arrs_data},
+            {"name": "recording_links", "data": links_data},
+        ]
+    }
+    (src / "croissant.json").write_text(json.dumps(croissant))
+    (src / "splits.csv").write_text("exam_id,five_fold_split\nexam_A,0\nexam_B,2\n")
+
+    return {
+        "exam_A": ["rec_2d", "rec_color", "rec_3d"],
+        "exam_B": ["rec_tdi_pw", "rec_mmode", "rec_triplane"],
+    }
 
 
-def verify_converted_echoxflow_test_data(dst, expected):
-    """Verify EchoXFlow conversion produced valid per-recording HDF5 files.
-
-    Args:
-        dst (Path): destination directory of converted files.
-        expected (dict): ``{exam_id: [recording_id, ...]}`` of expected outputs.
-    """
+def verify_converted_echoxflow_test_data(dst: Path, expected: dict):
+    """Verify full multi-modality EchoXFlow conversion outputs and schema compliance."""
     produced = {p.name for p in dst.rglob("*.hdf5")}
     expected_names = {f"{rec}.hdf5" for recs in expected.values() for rec in recs}
-    assert produced == expected_names, (
-        f"Mismatch in converted hdf5 files. Expected {expected_names}, got {produced}"
-    )
+    assert produced == expected_names, f"Expected {expected_names}, got {produced}"
 
     for exam_id, recs in expected.items():
         for rec in recs:
             h5_file = dst / "data" / exam_id / f"{rec}.hdf5"
             assert h5_file.exists(), f"Missing converted file: {h5_file}"
             with File(h5_file, "r") as f:
-                assert "data/image" in f, f"Missing 'data/image' in {h5_file}"
-                image = f.data.image.values[:]
-                assert image.ndim == 3, f"Expected (F, H, W) image, got {image.shape}"
-                assert image.dtype == np.uint8, f"Expected uint8 image in {h5_file}"
-                # subject.id is mapped from exam_id (an exam, not a patient id).
-                assert "metadata/subject" in f, f"Missing 'metadata/subject' in {h5_file}"
+                assert "metadata/subject" in f
                 f.validate()
 
-    # exam_A/rec_0 has geometry + ecg -> coordinates and an ecg signal must be present.
-    with File(dst / "data" / "exam_A" / "rec_0.hdf5", "r") as f:
-        assert "coordinates" in f["data/image"], "Expected per-pixel coordinates for rec_0"
-        assert "metadata/ecg" in f, "Expected ecg metadata for rec_0"
+    # 1. Single-track 2D B-mode + ECG + overlay + 2 merged linked LV strain analyses
+    with File(dst / "data" / "exam_A" / "rec_2d.hdf5", "r") as f:
+        assert "data/image_polar" in f
+        assert "data/image" not in f["data"]
+        assert f.data.image_polar.values.shape == (12, 24, 16)
+        assert f.data.image_polar.values.dtype == np.uint8
+        assert "coordinates" in f["data/image_polar"]
+        assert "metadata/ecg" in f
+        assert float(f.custom.time_origin_s.data) == pytest.approx(10.0)
+        assert int(f.custom.five_fold_split.data) == 0
+        # 2D overlay [x, depth] -> [x, 0, z]
+        pts = f.custom.overlays.points_0.points.data[:]
+        assert pts.shape == (2, 3)
+        assert np.allclose(pts[:, 1], 0.0)
+        assert np.allclose(pts[0], [0.01, 0.0, 0.05])
+        # Two linked strain analyses merged
+        assert "analysis_0" in f["custom/strain"]
+        assert "analysis_1" in f["custom/strain"]
+        contour = f.custom.strain.analysis_0.contour.data[:]
+        assert contour.shape == (6, 10, 3)
+        assert np.allclose(contour[:, :, 1], 0.0)
 
-    # exam_B/rec_1 has neither -> no coordinates, no ecg.
-    with File(dst / "data" / "exam_B" / "rec_1.hdf5", "r") as f:
-        assert "coordinates" not in f["data/image"], "rec_1 should have no coordinates"
-        assert "metadata/ecg" not in f, "rec_1 should have no ecg metadata"
+    # 2. Multi-track B-mode + Color Doppler (different n_frames, m/s preserved)
+    with File(dst / "data" / "exam_A" / "rec_color.hdf5", "r") as f:
+        assert f.track_labels == ["bmode", "color_doppler"]
+        assert f.tracks[0].data.image_polar.values.shape == (8, 24, 16)
+        cd = f.tracks[1].data
+        assert cd.color_doppler.values.shape == (14, 12, 8)
+        assert cd.color_doppler.values.dtype == np.float32
+        assert cd.color_doppler_power.values.shape == (14, 12, 8)
 
-    # The conversion writes a dataset card stamped with the default zeahub repo id.
+    # 3. Tissue Doppler decoded to m/s + PW Doppler SignalND + spectral annotation
+    with File(dst / "data" / "exam_B" / "rec_tdi_pw.hdf5", "r") as f:
+        assert f.track_labels == ["bmode", "tissue_doppler"]
+        tdi_vals = f.tracks[1].data.tissue_doppler.values[:]
+        assert tdi_vals.dtype == np.float32
+        assert np.allclose(tdi_vals, -0.2, atol=1e-5)
+        assert "pulsed_wave_doppler" in f["metadata"]
+        assert f.metadata.pulsed_wave_doppler.samples.shape == (40, 32)
+        assert float(f.custom.pulsed_wave_doppler.nyquist_mps.data) == pytest.approx(0.25)
+        sp_pts = f.custom.spectral_annotations.item_0.points.data[:]
+        assert sp_pts[0, 0] == pytest.approx(0.04, abs=1e-5)
+        assert sp_pts[0, 1] == pytest.approx(-0.15, abs=1e-5)
+
+    # 4. 1-frame B-mode + M-mode (y_range cm -> m)
+    with File(dst / "data" / "exam_B" / "rec_mmode.hdf5", "r") as f:
+        assert f.data.image_polar.values.shape == (1, 24, 16)
+        assert "motion_mode" in f["metadata"]
+        assert f.metadata.motion_mode.samples.shape == (50, 24)
+        assert np.allclose(f.custom.motion_mode.y_range_m.data[:], [0.0, 0.14], atol=1e-6)
+
+    # 5. Triplane B-mode
+    with File(dst / "data" / "exam_B" / "rec_triplane.hdf5", "r") as f:
+        assert f.track_labels == ["bmode_0", "bmode_1", "bmode_2"]
+
+    # 6. 3D B-mode transposed + azimuth-flipped, relative_to_volume_origin ECG, deduplicated meshes
+    with File(dst / "data" / "exam_A" / "rec_3d.hdf5", "r") as f:
+        vol = f.data.image_polar.values[:]
+        coords = f.data.image_polar.coordinates[:]
+        assert vol.shape == (4, 8, 6, 5)
+        assert coords.shape == (8, 6, 5, 3)
+        # Raw (0, 0, 5, 7) is flipped to lateral idx 0 -> vol[0, 7, 0, 0]
+        raw_val_at_0_0_5_7 = (0 * 5 * 6 * 8 + 0 * 6 * 8 + 5 * 8 + 7) % 256
+        assert vol[0, 7, 0, 0] == raw_val_at_0_0_5_7
+        # Verify ECG start_time_offset is ~0.0 (not -29.5 s)
+        assert abs(float(f.metadata.ecg.start_time_offset)) < 1e-4
+        # Duplicate linked mesh deduplicated, distinct linked mesh kept -> 2 meshes total
+        assert "mesh_0" in f["custom/lv_mesh"]
+        assert "mesh_1" in f["custom/lv_mesh"]
+        assert "mesh_2" not in f["custom/lv_mesh"]
+        # Mesh vertices mapped [x, depth, el] -> [x, el, depth]
+        assert np.allclose(f.custom.lv_mesh.mesh_0.point_values.data[0], [0.01, -0.02, 0.05])
+
+    assert (dst / "splits.csv").exists()
+    assert (dst / "recordings.csv").exists()
+    with open(dst / "recordings.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 6
+
     readme = dst / "README.md"
-    assert readme.exists(), "Missing dataset card README.md"
+    assert readme.exists()
     card = readme.read_text()
-    assert "zea_repo_id: zeahub/echoxflow" in card, (
-        "Dataset card must declare the default zea_repo_id"
-    )
+    assert "zea_repo_id: zeahub/echoxflow" in card
     assert "license: cc-by-nc-sa-4.0" in card
-    assert "| **Recordings** | 2 single-plane" in card
     assert "@inproceedings{stenhede_2026_echoxflow," in card
-
-    # The upstream LICENSE (one level above the data root) is copied next to the data.
     assert (dst / "LICENSE").read_text() == "CC BY-NC-SA 4.0 test license"
 
 
 @pytest.mark.heavy
-def test_echoxflow_conversion_script(tmp_path_factory, monkeypatch):
-    """Convert EchoXFlow-like data end-to-end through convert_echoxflow.
-
-    EchoXFlow's reader is the optional third-party ``echoxflow`` package, which
-    is not installed in CI, so this case cannot use the subprocess CLI path used
-    by the other datasets.  Instead we inject a fake ``echoxflow`` module that
-    produces synthetic recordings shaped like the real dataset and call the
-    converter in-process.
-    """
+def test_echoxflow_conversion_script(tmp_path_factory):
+    """Convert synthetic multi-modality EchoXFlow Zarr v2 stores end-to-end."""
     from zea.data.convert.echoxflow import convert_echoxflow
 
     base = tmp_path_factory.mktemp("echoxflow_base")
@@ -1161,14 +2014,39 @@ def test_echoxflow_conversion_script(tmp_path_factory, monkeypatch):
     dst = base / "dst"
     src.mkdir()
 
-    expected = create_echoxflow_test_data(src, monkeypatch)
-    # Upstream keeps LICENSE one level above the data root.
+    expected = create_echoxflow_test_data(src)
     (base / "LICENSE").write_text("CC BY-NC-SA 4.0 test license")
 
-    args = tyro.cli(Dataset, args=["echoxflow", str(src), str(dst)])  # ty: ignore[no-matching-overload]
+    args = tyro.cli(Dataset, args=["echoxflow", str(src), str(dst), "--no-hyperthreading"])  # ty: ignore[no-matching-overload]
     convert_echoxflow(args)
 
     verify_converted_echoxflow_test_data(dst, expected)
+
+
+def test_echoxflow_filters(tmp_path):
+    """--min-frames and --modalities filter selected recordings cleanly."""
+    from zea.data.convert.echoxflow import convert_echoxflow
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    create_echoxflow_test_data(src)
+
+    args = tyro.cli(  # ty: ignore[no-matching-overload]
+        Dataset,
+        args=[
+            "echoxflow",
+            str(src),
+            str(dst),
+            "--min-frames",
+            "10",
+            "--modalities",
+            "2d_brightness_mode",
+            "--no-hyperthreading",
+        ],
+    )
+    convert_echoxflow(args)
+    produced = {p.stem for p in dst.rglob("*.hdf5")}
+    assert produced == {"rec_2d"}
 
 
 def test_echoxflow_upload_requires_license(tmp_path, monkeypatch):
@@ -1177,44 +2055,95 @@ def test_echoxflow_upload_requires_license(tmp_path, monkeypatch):
 
     src, dst = tmp_path / "src", tmp_path / "dst"
     src.mkdir()
-    create_echoxflow_test_data(src, monkeypatch)  # no LICENSE next to src
+    create_echoxflow_test_data(src)
     uploaded = []
     monkeypatch.setattr(echoxflow, "upload_echoxflow", lambda *a, **k: uploaded.append(a))
 
     args = tyro.cli(  # ty: ignore[no-matching-overload]
-        Dataset, args=["echoxflow", str(src), str(dst), "--upload", "--revision", "test"]
+        Dataset,
+        args=[
+            "echoxflow",
+            str(src),
+            str(dst),
+            "--limit",
+            "1",
+            "--no-hyperthreading",
+            "--upload",
+            "--revision",
+            "test",
+        ],
     )
     with pytest.raises(FileNotFoundError, match="LICENSE"):
         echoxflow.convert_echoxflow(args)
     assert not uploaded
 
 
-def test_echoxflow_rejects_legacy_layout(tmp_path, monkeypatch):
+def test_echoxflow_rejects_legacy_layout(tmp_path):
     """HDF5 files outside <dst>/data (old layout) must be rejected, not mixed in."""
     from zea.data.convert.echoxflow import convert_echoxflow
 
     src, dst = tmp_path / "src", tmp_path / "dst"
     src.mkdir()
-    create_echoxflow_test_data(src, monkeypatch)
+    create_echoxflow_test_data(src)
     (dst / "exam_A").mkdir(parents=True)
     (dst / "exam_A" / "rec_0.hdf5").touch()
     (dst / "README.md").write_text("---\nzea_repo_id: zeahub/echoxflow\n---\n")
 
-    args = tyro.cli(Dataset, args=["echoxflow", str(src), str(dst)])  # ty: ignore[no-matching-overload]
+    args = tyro.cli(Dataset, args=["echoxflow", str(src), str(dst), "--no-hyperthreading"])  # ty: ignore[no-matching-overload]
     with pytest.raises(RuntimeError, match="older converter layout"):
         convert_echoxflow(args)
 
 
-def test_echoxflow_missing_package_raises(monkeypatch):
-    """convert_echoxflow must raise a clear ImportError when echoxflow is absent."""
-    from zea.data.convert.echoxflow import convert_echoxflow
+def test_echoxflow_scope_task_context_and_workers(tmp_path):
+    """Task context is scoped per recording and parallel --workers conversion succeeds."""
+    from zea.data.convert.echoxflow import (
+        _MESH_POINT_PATH,
+        _scope_task_context,
+        convert_echoxflow,
+        load_croissant_catalog,
+        load_splits,
+    )
 
-    # Ensure importing echoxflow fails even if it ever gets installed.
-    monkeypatch.setitem(sys.modules, "echoxflow", None)
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    expected = create_echoxflow_test_data(src)
+    (tmp_path / "LICENSE").write_text("CC BY-NC-SA 4.0 test license")
 
-    args = tyro.cli(Dataset, args=["echoxflow", "/tmp/echoxflow_src", "/tmp/echoxflow_dst"])  # ty: ignore[no-matching-overload]
-    with pytest.raises(ImportError, match="Install it from GitHub"):
-        convert_echoxflow(args)
+    catalog = load_croissant_catalog(src / "croissant.json")
+    splits, _ = load_splits(src, src / "croissant.json")
+    rec_2d = catalog["recordings_by_id"]["rec_2d"]
+    scoped_recs, scoped_sha, scoped_links, scoped_splits = _scope_task_context(
+        rec_2d,
+        catalog["recordings_by_id"],
+        catalog["array_sha256"],
+        catalog["links_by_target"],
+        splits,
+    )
+    assert set(scoped_recs.keys()) == {"rec_strain_0", "rec_strain_1"}
+    assert scoped_sha == {}
+    assert set(scoped_links.keys()) == {"rec_2d"}
+    assert scoped_splits == {"exam_A": 0}
+
+    rec_3d = catalog["recordings_by_id"]["rec_3d"]
+    scoped_recs_3d, scoped_sha_3d, _, _ = _scope_task_context(
+        rec_3d,
+        catalog["recordings_by_id"],
+        catalog["array_sha256"],
+        catalog["links_by_target"],
+        splits,
+    )
+    assert set(scoped_recs_3d.keys()) == {"rec_3d_link_dup", "rec_3d_link_dist"}
+    assert set(scoped_sha_3d.keys()) == {
+        ("rec_3d", _MESH_POINT_PATH),
+        ("rec_3d_link_dup", _MESH_POINT_PATH),
+        ("rec_3d_link_dist", _MESH_POINT_PATH),
+    }
+
+    args = tyro.cli(  # ty: ignore[no-matching-overload]
+        Dataset, args=["echoxflow", str(src), str(dst), "--workers", "2"]
+    )
+    convert_echoxflow(args)
+    verify_converted_echoxflow_test_data(dst, expected)
 
 
 @pytest.mark.parametrize("image_type", _SUPPORTED_IMG_TYPES)
@@ -1758,21 +2687,784 @@ def test_cetus_process_writes_image_not_image_sc(tmp_path):
     """
     from zea.data.convert.cetus import process_cetus
 
-    vol = np.full((16, 16, 16), 10.0, dtype=np.float32)
-    vol[4:12, 4:12, 4:12] = 200.0
-    image = sitk.GetImageFromArray(vol)
-    image.SetSpacing((0.0005763, 0.0005763, 0.0005763))
-
     source = tmp_path / "patient01_ED.nii.gz"
-    sitk.WriteImage(image, str(source))
+    write_cetus_test_volume(source, np.random.default_rng(DEFAULT_TEST_SEED))
     output = tmp_path / "patient01_ED.hdf5"
 
-    process_cetus(source, output)
+    process_cetus(source, output, polar_shape=CETUS_TEST_POLAR_SHAPE)
 
     with File(output, "r") as f:
         assert "image" in f["data"], "missing 'image'"
         assert "image_sc" not in f["data"], "unexpected legacy 'image_sc'"
         assert f.data.image.values.ndim == 4, "volume should be stored as (1, D, H, W)"
+
+
+def test_cetus_polar_volume_matches_geometry(tmp_path):
+    """The polar CETUS volume recovers the synthetic frustum, in a shared coordinate frame.
+
+    - The stored ranges match the frustum the volume was made with.
+    - ``image`` and ``image_polar`` coordinates are ``[x, y, z]`` with the apex at the origin,
+      so sampling ``image`` at the polar coordinates reproduces ``image_polar``.
+    """
+    from scipy.ndimage import map_coordinates
+
+    from zea.data.convert.cetus import process_cetus
+
+    source = tmp_path / "patient01_ED.nii.gz"
+    write_cetus_test_volume(source, np.random.default_rng(DEFAULT_TEST_SEED))
+    output = tmp_path / "patient01_ED.hdf5"
+    process_cetus(source, output, polar_shape=CETUS_TEST_POLAR_SHAPE)
+
+    with File(output, "r") as f:
+        image = f.data.image.values[0]
+        image_coords = f.data.image.coordinates[:]
+        polar = f.data.image_polar.values[0]
+        polar_coords = f.data.image_polar.coordinates[:]
+        geometry = read_polar_geometry(f)
+
+    tol = np.radians(2)
+    for key in ("lateral_angle_limits", "elevation_angle_limits"):
+        np.testing.assert_allclose(geometry[key], CETUS_TEST_FRUSTUM[key], atol=tol)
+    rho_max = CETUS_TEST_FRUSTUM["rho_max"] * CETUS_TEST_SPACING
+    np.testing.assert_allclose(geometry["rlims"][1], rho_max, atol=2 * CETUS_TEST_SPACING)
+
+    # Image coordinates: x along the second axis, y along the third, z (depth) along the first,
+    # all zero at the apex.
+    apex = geometry["apex"]
+    spacing = CETUS_TEST_SPACING
+    np.testing.assert_allclose(image_coords[0, 0, 0], -apex[[1, 2, 0]] * spacing, rtol=1e-5)
+    np.testing.assert_allclose(
+        image_coords[1, 1, 1] - image_coords[0, 0, 0], [spacing] * 3, rtol=1e-5
+    )
+
+    # The polar coordinates point at the voxels the polar values were sampled from.
+    indices = apex[:, None, None, None] + np.moveaxis(polar_coords[..., [2, 0, 1]], -1, 0) / spacing
+    resampled = map_coordinates(image, indices, order=1, mode="constant", cval=-60.0)
+    np.testing.assert_allclose(resampled, polar, atol=1e-3)
+
+
+def test_cetus_zero_padding_planes(tmp_path):
+    """Raw CETUS volumes have zeros in the last plane along each axis, as well as the
+    background level. Where the sector is clipped by those borders, the zeros must not be
+    mistaken for data, or no sector edge can be found."""
+    from zea.data.convert.cetus import process_cetus
+
+    shape, apex = (48, 50, 46), (-2.0, 25.0, 23.0)
+    lateral, elevation = (-0.75, 0.75), (-0.7, 0.7)
+    # Wide and deep enough to be clipped by the lateral borders and the bottom of the volume
+    sector = make_frustum_mask(shape, apex, lateral, elevation, 60.0)
+    vol = np.full(shape, 10.0, dtype=np.float32)
+    vol[sector] = np.random.default_rng(DEFAULT_TEST_SEED).uniform(30, 255, sector.sum())
+    vol[-1] = vol[:, -1] = vol[:, :, -1] = 0.0
+
+    source = tmp_path / "patient01_ED.nii.gz"
+    image = sitk.GetImageFromArray(vol)
+    image.SetSpacing((CETUS_TEST_SPACING,) * 3)
+    sitk.WriteImage(image, str(source))
+    output = tmp_path / "patient01_ED.hdf5"
+    process_cetus(source, output, polar_shape=(24, 12, 12))
+
+    with File(output, "r") as f:
+        geometry = read_polar_geometry(f)
+    np.testing.assert_allclose(geometry["lateral_angle_limits"], lateral, atol=np.radians(2))
+    np.testing.assert_allclose(geometry["elevation_angle_limits"], elevation, atol=np.radians(2))
+    np.testing.assert_allclose(geometry["apex"], apex, atol=1.5)
+    # Clipping by the borders does not make the sector look like anything but a pyramid
+    assert geometry["sector_type"] == "pyramid"
+
+
+def test_cetus_fan_sector(tmp_path):
+    """A fan of 2-D sectors tilted in elevation is stored with sector_type "fan". Its polar
+    grid is the frustum that encloses the fan, so at zero elevation the lateral-angle edges of
+    the grid lie outside the sector, while the central lateral-angle plane is all data."""
+    from zea.data.convert.cetus import process_cetus
+
+    shape, apex = (60, 80, 64), (-2.0, 40.0, 32.0)
+    sector = make_frustum_mask(shape, apex, (-0.6, 0.6), (-0.5, 0.5), 60.0, fan_of_sectors=True)
+    vol = np.full(shape, 10.0, dtype=np.float32)
+    vol[sector] = np.random.default_rng(DEFAULT_TEST_SEED).uniform(30, 255, sector.sum())
+
+    source = tmp_path / "patient01_ED.nii.gz"
+    image = sitk.GetImageFromArray(vol)
+    image.SetSpacing((CETUS_TEST_SPACING,) * 3)
+    sitk.WriteImage(image, str(source))
+    output = tmp_path / "patient01_ED.hdf5"
+    process_cetus(source, output, polar_shape=(24, 16, 16))
+
+    with File(output, "r") as f:
+        geometry = read_polar_geometry(f)
+        polar = f.data.image_polar.values[0]
+    assert geometry["sector_type"] == "fan"
+
+    radii = slice(polar.shape[0] // 4, 3 * polar.shape[0] // 4)  # away from the apex and the cap
+    mid_elevation = polar.shape[2] // 2
+    assert np.all(polar[radii, [0, -1], mid_elevation] <= -60.0)
+    assert np.all(polar[radii, polar.shape[1] // 2, :] > -60.0)
+
+
+def test_cetus_no_polar(tmp_path):
+    """With no_polar (--no-polar), only the Cartesian volume is stored, with the same values
+    and apex-centred coordinates as when the polar volume is stored too. Such a conversion
+    cannot be uploaded, since the dataset on the Hub includes the polar volumes."""
+    from zea.data.convert.cetus import convert_cetus
+
+    src = tmp_path / "src"
+    (src / "patient01").mkdir(parents=True)
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    write_cetus_test_volume(src / "patient01" / "patient01_ED.nii.gz", rng)
+
+    def convert(dst, **kwargs):
+        args = types.SimpleNamespace(src=src, dst=dst, no_hyperthreading=True, **kwargs)
+        convert_cetus(args)
+        return dst / "train" / "patient01" / "patient01_ED.hdf5"
+
+    cartesian = convert(tmp_path / "cartesian", no_polar=True)
+    both = convert(tmp_path / "both", polar_shape=CETUS_TEST_POLAR_SHAPE)
+
+    with File(cartesian, "r") as f, File(both, "r") as g:
+        assert "image_polar" not in f["data"]
+        assert "image_polar" in g["data"]
+        assert len(f.custom) == 0
+        for key in ("data/image/values", "data/image/coordinates", "data/segmentation/values"):
+            np.testing.assert_array_equal(f.dataset(key)[()], g.dataset(key)[()])
+
+    with pytest.raises(ValueError, match="--no-polar cannot be combined with --upload"):
+        convert(tmp_path / "upload", no_polar=True, upload=True)
+
+
+def test_mitea_no_polar_missing_and_mismatched_labels(tmp_path, attach_caplog):
+    """--no-polar stores only the Cartesian volume, a volume without a label is converted
+    without a segmentation, and a label that does not match its volume fails that file."""
+    from zea.data.convert.mitea import convert_mitea
+
+    src = tmp_path / "mitea"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    for name in ("MITEA_001_scan1_ED", "MITEA_001_scan1_ES", "MITEA_002_scan1_ED"):
+        write_mitea_test_volume(src, name, rng)
+    (src / "labels" / "MITEA_001_scan1_ES.nii.gz").unlink()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "labels" / "MITEA_002_scan1_ED.nii.gz"),
+    )
+
+    args = types.SimpleNamespace(
+        src=src, dst=tmp_path / "dst", no_polar=True, no_hyperthreading=True
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 3 MITEA files failed.*MITEA_002_scan1_ED"):
+        convert_mitea(args)
+
+    with File(tmp_path / "dst" / "MITEA_001" / "MITEA_001_scan1_ED.hdf5", "r") as f:
+        assert "image_polar" not in f["data"] and "segmentation" in f["data"]
+        assert len(f.custom) == 0
+    with File(tmp_path / "dst" / "MITEA_001" / "MITEA_001_scan1_ES.hdf5", "r") as f:
+        assert "segmentation" not in f["data"]
+    assert any("No label for MITEA_001_scan1_ES" in r.getMessage() for r in attach_caplog.records)
+    # Marked as MITEA even after a partial run, so a rerun into this folder is allowed
+    assert "zea_repo_id: local/mitea" in (tmp_path / "dst" / "README.md").read_text()
+
+
+def test_mitea_output_folder_ownership_and_overwrite(tmp_path):
+    """MITEA refuses another dataset's folder, CETUS refuses to upload a MITEA folder, and a
+    failed overwrite keeps the existing file."""
+    from zea.data.convert.cetus import _HF_REPO_ID as CETUS_REPO_ID
+    from zea.data.convert.mitea import convert_mitea, process_mitea
+    from zea.data.convert.utils import require_output_dir_ownership
+
+    src = tmp_path / "mitea"
+    write_mitea_test_volume(src, "MITEA_001_scan1_ED", np.random.default_rng(DEFAULT_TEST_SEED))
+
+    cetus_dst = tmp_path / "cetus"
+    cetus_dst.mkdir()
+    (cetus_dst / "README.md").write_text(f"---\nzea_repo_id: {CETUS_REPO_ID}\n---\n")
+    with pytest.raises(FileExistsError, match="different dataset"):
+        convert_mitea(types.SimpleNamespace(src=src, dst=cetus_dst, no_polar=True))
+    assert not (cetus_dst / "MITEA_001").exists()
+
+    dst = tmp_path / "dst"
+    convert_mitea(types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True))
+    with pytest.raises(ValueError, match="does not declare"):
+        require_output_dir_ownership(dst, CETUS_REPO_ID)
+
+    output = dst / "MITEA_001" / "MITEA_001_scan1_ED.hdf5"
+    before = output.read_bytes()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "labels" / "MITEA_001_scan1_ED.nii.gz"),
+    )
+    with pytest.raises(ValueError):
+        process_mitea(src / "images" / "MITEA_001_scan1_ED.nii.gz", output, overwrite=True)
+    assert output.read_bytes() == before
+
+
+def test_mvseg2023_tte_orientation_rotates_volume_and_labels(tmp_path):
+    """--tte-orientation applies a 180-degree proper rotation around y to image, segmentation,
+    and coordinates, and stores Cartesian-only output without image_polar."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023, process_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+
+    native_dst = tmp_path / "native"
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=native_dst,
+            splits=["train"],
+            no_polar=True,
+            no_hyperthreading=True,
+        )
+    )
+
+    tte_dst = tmp_path / "tte"
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=tte_dst,
+            splits=["train"],
+            tte_orientation=True,
+            no_hyperthreading=True,
+        )
+    )
+
+    with (
+        File(native_dst / "train" / "train_001.hdf5", "r") as f_nat,
+        File(tte_dst / "train" / "train_001.hdf5", "r") as f_tte,
+    ):
+        f_tte.validate()
+        assert f_nat.metadata.annotations.view == "mid_esophageal_tee"
+        assert f_tte.metadata.annotations.view == "mid_esophageal_tee_tte_oriented"
+        assert "image_polar" not in f_tte["data"]
+        assert len(f_tte.custom) == 0
+
+        np.testing.assert_array_equal(
+            f_tte.data.image.values[:], f_nat.data.image.values[:][:, ::-1, ::-1, :]
+        )
+        np.testing.assert_array_equal(
+            f_tte.data.segmentation.values[:],
+            f_nat.data.segmentation.values[:][:, ::-1, ::-1, :, :],
+        )
+
+        coords_nat = f_nat.data.image.coordinates[:]
+        coords_tte = f_tte.data.image.coordinates[:]
+        np.testing.assert_allclose(coords_tte[..., 0], -coords_nat[::-1, ::-1, :, 0], atol=1e-6)
+        np.testing.assert_allclose(coords_tte[..., 1], coords_nat[::-1, ::-1, :, 1], atol=1e-6)
+        np.testing.assert_allclose(coords_tte[..., 2], -coords_nat[::-1, ::-1, :, 2], atol=1e-6)
+
+    # Same-orientation reruns skip cleanly; opposite-orientation reruns fail without overwriting.
+    native_bytes = (native_dst / "train" / "train_001.hdf5").read_bytes()
+    tte_bytes = (tte_dst / "train" / "train_001.hdf5").read_bytes()
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=native_dst, splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=tte_dst, splits=["train"], tte_orientation=True, no_hyperthreading=True
+        )
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 1 MVSeg2023 files failed"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src,
+                dst=native_dst,
+                splits=["train"],
+                tte_orientation=True,
+                no_hyperthreading=True,
+            )
+        )
+    with pytest.raises(RuntimeError, match=r"1 of 1 MVSeg2023 files failed"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src, dst=tte_dst, splits=["train"], no_polar=True, no_hyperthreading=True
+            )
+        )
+    assert (native_dst / "train" / "train_001.hdf5").read_bytes() == native_bytes
+    assert (tte_dst / "train" / "train_001.hdf5").read_bytes() == tte_bytes
+
+    with pytest.raises(
+        ValueError, match="tte_orientation=True cannot be combined with polar_shape"
+    ):
+        process_mvseg2023(
+            src / "train" / "train_001-US.nii.gz",
+            tmp_path / "bad.hdf5",
+            polar_shape=(16, 8, 8),
+            tte_orientation=True,
+        )
+
+
+def test_mvseg2023_no_polar_missing_and_mismatched_labels(tmp_path, attach_caplog):
+    """--no-polar stores only the Cartesian volume, a volume without a label is converted
+    without a segmentation, mismatched labels fail that file, and invalid splits raise."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    write_mvseg2023_test_volume(src / "train", "train_001", rng, suffix=".nii")
+    write_mvseg2023_test_volume(src / "train", "train_002", rng)
+    write_mvseg2023_test_volume(src / "train", "train_003", rng)
+
+    (src / "train" / "train_002-label.nii.gz").unlink()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "train" / "train_003-label.nii.gz"),
+    )
+
+    with pytest.raises(ValueError, match="Invalid split"):
+        convert_mvseg2023(types.SimpleNamespace(src=src, dst=tmp_path / "bad", splits=["dev"]))
+
+    args = types.SimpleNamespace(
+        src=src,
+        dst=tmp_path / "dst",
+        splits=["train"],
+        no_polar=True,
+        no_hyperthreading=True,
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 3 MVSeg2023 files failed.*train_003-US\.nii\.gz"):
+        convert_mvseg2023(args)
+
+    with File(tmp_path / "dst" / "train" / "train_001.hdf5", "r") as f:
+        assert "image_polar" not in f["data"] and "segmentation" in f["data"]
+        assert len(f.custom) == 0
+    with File(tmp_path / "dst" / "train" / "train_002.hdf5", "r") as f:
+        assert "segmentation" not in f["data"]
+    assert any("No label for train_002-US.nii.gz" in r.getMessage() for r in attach_caplog.records)
+    assert "zea_repo_id: local/mvseg2023" in (tmp_path / "dst" / "README.md").read_text()
+
+
+def test_mvseg2023_output_folder_ownership_and_overwrite(tmp_path):
+    """MVSeg2023 refuses another dataset's folder, CETUS refuses to upload an MVSeg2023 folder,
+    a failed overwrite keeps the existing file, and parse_name validates filenames."""
+    from zea.data.convert.cetus import _HF_REPO_ID as CETUS_REPO_ID
+    from zea.data.convert.mvseg2023 import convert_mvseg2023, parse_name, process_mvseg2023
+    from zea.data.convert.utils import require_output_dir_ownership
+
+    assert parse_name("train_001-US.nii.gz") == ("train_001", ".nii.gz")
+    assert parse_name("val_001-US.nii") == ("val_001", ".nii")
+    for bad_name in ("-US.nii.gz", "train_001-label.nii.gz", "train_001.nii.gz"):
+        with pytest.raises(ValueError):
+            parse_name(bad_name)
+
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+
+    cetus_dst = tmp_path / "cetus"
+    cetus_dst.mkdir()
+    (cetus_dst / "README.md").write_text(f"---\nzea_repo_id: {CETUS_REPO_ID}\n---\n")
+    with pytest.raises(FileExistsError, match="different dataset"):
+        convert_mvseg2023(types.SimpleNamespace(src=src, dst=cetus_dst, no_polar=True))
+    assert not (cetus_dst / "train").exists()
+
+    dst = tmp_path / "dst"
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=dst, splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    with pytest.raises(ValueError, match="does not declare"):
+        require_output_dir_ownership(dst, CETUS_REPO_ID)
+
+    output = dst / "train" / "train_001.hdf5"
+    before = output.read_bytes()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "train" / "train_001-label.nii.gz"),
+    )
+    with pytest.raises(ValueError):
+        process_mvseg2023(src / "train" / "train_001-US.nii.gz", output, overwrite=True)
+    assert output.read_bytes() == before
+
+
+def test_mvseg2023_rejects_partial_zip_extraction(tmp_path):
+    """When <split>.zip is present, a partial extracted folder without .fully_unzipped is
+    rejected rather than silently reused; manually extracted folders without a zip still work."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    stage = tmp_path / "stage"
+    write_mvseg2023_test_volume(stage / "train", "train_001", rng)
+    write_mvseg2023_test_volume(stage / "train", "train_002", rng)
+
+    src.mkdir()
+    with zipfile.ZipFile(src / "train.zip", "w") as zf:
+        for file_path in sorted((stage / "train").iterdir()):
+            zf.write(file_path, arcname=f"train/{file_path.name}")
+
+    # Simulate an interrupted unzip: only train_001 exists and no .fully_unzipped marker.
+    partial_dir = src / "train" / "train"
+    partial_dir.mkdir(parents=True)
+    for tag in ("US", "label"):
+        shutil.copy(stage / "train" / f"train_001-{tag}.nii.gz", partial_dir)
+
+    with pytest.raises(ValueError, match="fully_unzipped"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src,
+                dst=tmp_path / "dst",
+                splits=["train"],
+                no_polar=True,
+                no_hyperthreading=True,
+            )
+        )
+
+    # Without the zip archive, a manually extracted folder is still accepted.
+    (src / "train.zip").unlink()
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=tmp_path / "dst", splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    assert (tmp_path / "dst" / "train" / "train_001.hdf5").exists()
+
+
+def test_mvseg2023_polar_and_edge_cases(tmp_path, monkeypatch, attach_caplog):
+    """Cover light-test polar conversion, download hook, and input/existing-file edge cases."""
+    from zea.data.convert import mvseg2023
+
+    # Missing source directory and empty source directory both raise FileNotFoundError.
+    with pytest.raises(FileNotFoundError, match="Source folder does not exist"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=tmp_path / "missing", dst=tmp_path / "dst", no_polar=True)
+        )
+
+    empty_src = tmp_path / "empty_src"
+    empty_src.mkdir()
+    with pytest.raises(FileNotFoundError, match="No MVSeg2023 split folders"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=empty_src, dst=tmp_path / "dst", no_polar=True)
+        )
+
+    # Invalid polar_shape raises ValueError.
+    with pytest.raises(ValueError, match="polar_shape must be three sizes"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=empty_src, dst=tmp_path / "dst", polar_shape=(1, 8, 8))
+        )
+
+    # Split folder with only non-NIfTI *-US.nii* files logs and returns early.
+    bad_src = tmp_path / "bad_src"
+    (bad_src / "train").mkdir(parents=True)
+    (bad_src / "train" / "bad-US.nii.bak").touch()
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(src=bad_src, dst=tmp_path / "dst", splits=["train"], no_polar=True)
+    )
+    assert any("No MVSeg2023 files found" in r.getMessage() for r in attach_caplog.records)
+
+    # Polar conversion + missing split warning + --download dispatch.
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+    download_calls = []
+    monkeypatch.setattr(
+        mvseg2023,
+        "download_mvseg2023",
+        lambda dest, splits: download_calls.append((dest, splits)) or dest,
+    )
+    polar_dst = tmp_path / "polar_dst"
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=polar_dst,
+            download=True,
+            splits=["train", "val"],
+            polar_shape=MVSEG2023_TEST_POLAR_SHAPE,
+            no_hyperthreading=True,
+        )
+    )
+    assert download_calls == [(src, ("train", "val"))]
+    assert any("Split 'val' not found" in r.getMessage() for r in attach_caplog.records)
+    with File(polar_dst / "train" / "train_001.hdf5", "r") as f:
+        assert f.data.image_polar.values.shape == (1, *MVSEG2023_TEST_POLAR_SHAPE)
+
+    # tte_orientation with no_polar=True skips the auto-disable log and succeeds.
+    attach_caplog.clear()
+    tte_dst = tmp_path / "tte_dst"
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=tte_dst,
+            splits=["train"],
+            tte_orientation=True,
+            no_polar=True,
+            no_hyperthreading=True,
+        )
+    )
+    assert not any("--tte-orientation stores" in r.getMessage() for r in attach_caplog.records)
+
+    # Existing output without orientation metadata is rejected on rerun.
+    incomplete_h5 = tmp_path / "no_view.hdf5"
+    File.create(
+        path=incomplete_h5,
+        data={"image": {"values": np.zeros((1, 4, 4, 4), dtype=np.float32)}},
+        probe={"name": "generic"},
+    )
+    with pytest.raises(ValueError, match="incompatible"):
+        mvseg2023.process_mvseg2023(
+            src / "train" / "train_001-US.nii.gz", incomplete_h5, polar_shape=None
+        )
+
+
+def test_echo3d_native_orientation(tmp_path):
+    """--native-orientation keeps the DICOM's axes."""
+    from zea.data.convert.echo3d import process_echo3d
+
+    source = tmp_path / "A_0.dcm"
+    write_echo3d_test_volume(source)
+    native = tmp_path / "native.hdf5"
+    process_echo3d(source, native, (20, 10, 8), scanner_orientation=False)
+    with File(native, "r") as f:
+        expected, _ = echo3d_expected_db(
+            f.data.image_polar.coordinates[:], 0, scanner_orientation=False
+        )
+        np.testing.assert_allclose(f.data.image_polar.values[0], expected, atol=1e-3)
+        assert f["custom/polar_geometry/orientation"][()].decode() == "native"
+
+
+def test_echo3d_conversion_reports_failed_files(tmp_path, attach_caplog):
+    """Unreadable files fail by name after the others are written, and the folder is still
+    marked as EchoNet 3D-echo, so a rerun into it is allowed. A missing source or a bad polar
+    shape fails before any work."""
+    from zea.data.convert.echo3d import convert_echo3d
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_echo3d_test_volume(src / "A_0.dcm")
+    write_echo3d_test_volume(src / "B_0.dcm", corrupt_header=True)
+    write_echo3d_test_volume(src / "C_0.dcm", compression="JPEG")
+    (src / "notes.dcm").write_bytes(b"not an EchoNet 3D-echo file name")
+
+    args = types.SimpleNamespace(src=src, dst=dst, polar_shape=(12, 8, 6), no_hyperthreading=True)
+    with pytest.raises(RuntimeError, match=r"2 of 3 EchoNet 3D-echo files failed.*B_0.*C_0"):
+        convert_echo3d(args)
+    assert (dst / "A" / "A_0.hdf5").exists()
+    assert "zea_repo_id: local/echo3d" in (dst / "README.md").read_text()
+    messages = " ".join(r.getMessage() for r in attach_caplog.records)
+    assert "frame header mismatch" in messages and "only ZLib" in messages
+
+    with pytest.raises(FileNotFoundError, match="--download"):
+        convert_echo3d(types.SimpleNamespace(src=tmp_path / "empty", dst=tmp_path / "out"))
+    with pytest.raises(ValueError, match="polar_shape"):
+        convert_echo3d(types.SimpleNamespace(src=src, dst=tmp_path / "out", polar_shape=(1, 8, 6)))
+
+
+def test_echo3d_rejects_incompatible_existing_output(tmp_path, attach_caplog):
+    """A rerun with the same settings skips the existing file; an existing output written with
+    other settings is rejected instead of silently skipped."""
+    from zea.data.convert.echo3d import convert_echo3d
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_echo3d_test_volume(src / "A_0.dcm")
+    args = types.SimpleNamespace(src=src, dst=dst, polar_shape=(12, 8, 6), no_hyperthreading=True)
+    convert_echo3d(args)
+    convert_echo3d(args)
+    for changed in ({"polar_shape": (16, 8, 6)}, {"native_orientation": True}):
+        with pytest.raises(RuntimeError, match="1 of 1"):
+            convert_echo3d(types.SimpleNamespace(**{**vars(args), **changed}))
+    assert "is incompatible" in " ".join(r.getMessage() for r in attach_caplog.records)
+
+
+def test_echo3d_find_dicoms(tmp_path):
+    """DICOMs are sorted by person and index (A_2 before A_10), and two files with the same
+    name in different folders are an error."""
+    from zea.data.convert.echo3d import find_dicoms
+
+    for rel in ("dataset/A_10.dcm", "dataset/A_2.dcm", "dataset/B_0.dcm"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b"")
+    assert [p.name for p in find_dicoms(tmp_path)] == ["A_2.dcm", "A_10.dcm", "B_0.dcm"]
+    (tmp_path / "copy").mkdir()
+    (tmp_path / "copy" / "B_0.dcm").write_bytes(b"")
+    with pytest.raises(ValueError, match="B_0.dcm is in both"):
+        find_dicoms(tmp_path)
+
+
+@pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
+def test_cetus_conversion_reports_failed_files(tmp_path, attach_caplog, no_hyperthreading):
+    """A file that fails is logged by name, counted in the summary, and fails the run after
+    the other files are written, so an incomplete dataset is never uploaded."""
+    from zea.data.convert.cetus import convert_cetus
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / "patient01").mkdir(parents=True)
+    write_cetus_test_volume(src / "patient01" / "patient01_ED.nii.gz", np.random.default_rng(0))
+    # A box has no scan frustum, so its conversion fails
+    box = np.full((24, 24, 24), 10.0, dtype=np.float32)
+    box[2:20, 4:20, 4:20] = 200.0
+    sitk.WriteImage(sitk.GetImageFromArray(box), str(src / "patient01" / "patient01_ES.nii.gz"))
+
+    args = types.SimpleNamespace(
+        src=src,
+        dst=dst,
+        no_hyperthreading=no_hyperthreading,
+        polar_shape=CETUS_TEST_POLAR_SHAPE,
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 2 CETUS files failed.*patient01_ES\.nii\.gz"):
+        convert_cetus(args)
+
+    assert (dst / "train" / "patient01" / "patient01_ED.hdf5").exists()
+    assert not (dst / "train" / "patient01" / "patient01_ES.hdf5").exists()
+    assert (dst / "README.md").exists()
+    errors = [r.getMessage() for r in attach_caplog.records if r.levelname == "ERROR"]
+    assert any("patient01_ES.nii.gz" in message for message in errors), errors
+    assert any("1 of 2 files" in r.getMessage() for r in attach_caplog.records)
+
+
+@pytest.mark.parametrize("shape", [(9, 7, 5), (35, 7, 5)])
+def test_cetus_polar_grid_uses_zea_frustum_convention(shape):
+    """polar_grid places samples where zea.display.frustum_to_xyz does, so that
+    zea.display.scan_convert_3d inverts the polar resampling."""
+    from zea.data.convert.frustum import polar_grid
+    from zea.display import frustum_to_xyz
+
+    frustum = {
+        "apex": (-3.0, 40.0, 35.0),
+        "rlims": (0.002, 0.12),
+        "lateral_angle_limits": (-0.7, 0.6),
+        "elevation_angle_limits": (-0.5, 0.65),
+    }
+    spacing = np.array([0.5e-3, 0.6e-3, 0.7e-3])
+    indices, coordinates = polar_grid(frustum, shape, spacing)
+    assert indices.shape == (3, *shape)
+    assert coordinates.shape == (*shape, 3)
+
+    radius, lateral_angle, elevation_angle = np.meshgrid(
+        np.linspace(*frustum["rlims"], shape[0]),
+        np.linspace(*frustum["lateral_angle_limits"], shape[1]),
+        np.linspace(*frustum["elevation_angle_limits"], shape[2]),
+        indexing="ij",
+    )
+    x, y, z = (np.asarray(v) for v in frustum_to_xyz(radius, lateral_angle, elevation_angle))
+    np.testing.assert_allclose(coordinates, np.stack([x, y, z], axis=-1), rtol=1e-5, atol=1e-9)
+    expected_indices = (
+        np.asarray(frustum["apex"])[:, None, None, None]
+        + np.stack([z, x, y]) / (spacing[:, None, None, None])
+    )
+    np.testing.assert_allclose(indices, expected_indices, rtol=1e-6)
+
+
+def test_cetus_polar_sampling_in_slabs(monkeypatch):
+    """Chunked sampling keeps the dense-grid values, including slab seams and fill."""
+    from scipy import ndimage
+
+    from zea.data.convert.frustum import polar_grid, polar_volume
+
+    frustum = {
+        "apex": (-2.0, 12.0, 10.0),
+        "rlims": (0.0, 40.0),
+        "lateral_angle_limits": (-0.6, 0.5),
+        "elevation_angle_limits": (-0.4, 0.7),
+        "sector_type": "pyramid",
+    }
+    shape, spacing = (35, 7, 5), (1.0, 0.8, 1.2)
+    volume = np.random.default_rng(DEFAULT_TEST_SEED).uniform(-60, 0, (30, 24, 20))
+    indices, coordinates = polar_grid(frustum, shape, spacing)
+    expected = ndimage.map_coordinates(volume, indices, order=1, mode="constant", cval=-60.0)
+    sample = ndimage.map_coordinates
+    slab_sizes = []
+
+    def record_sampling(volume, indices, **kwargs):
+        slab_sizes.append(indices.shape[1])
+        return sample(volume, indices, **kwargs)
+
+    monkeypatch.setattr(ndimage, "map_coordinates", record_sampling)
+    image, _ = polar_volume(volume, frustum, shape, spacing, "synthetic")
+    assert len(slab_sizes) > 1
+    assert max(slab_sizes) <= 16
+    assert sum(slab_sizes) == shape[0]
+    assert image["values"].dtype == np.float32
+    np.testing.assert_allclose(image["values"][0], expected, atol=4e-6)
+    np.testing.assert_array_equal(image["coordinates"], coordinates)
+
+
+@pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
+@pytest.mark.parametrize(
+    "mismatch", ["missing_polar", "shape", "geometry", "coordinates", "unexpected_polar"]
+)
+def test_cetus_rejects_incompatible_existing_output(tmp_path, no_hyperthreading, mismatch):
+    """Stale outputs fail conversion before upload, without being overwritten."""
+    from zea.data.convert.cetus import convert_cetus
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    write_cetus_test_volume(src / "patient01_ED.nii.gz", np.random.default_rng(DEFAULT_TEST_SEED))
+    args = types.SimpleNamespace(
+        src=src,
+        dst=dst,
+        no_hyperthreading=no_hyperthreading,
+        no_polar=mismatch == "missing_polar",
+        polar_shape=CETUS_TEST_POLAR_SHAPE,
+        upload=False,
+    )
+    convert_cetus(args)
+    output = dst / "train" / "patient01" / "patient01_ED.hdf5"
+    if mismatch in ("geometry", "coordinates"):
+        with File(output, "r+") as f:
+            key = (
+                "custom/polar_geometry/apex"
+                if mismatch == "geometry"
+                else "tracks/track_0/data/image_polar/coordinates"
+            )
+            del f[key]
+    before = output.read_bytes()
+    args.no_polar = mismatch == "unexpected_polar"
+    if mismatch == "shape":
+        args.polar_shape = (33, 16, 16)
+    # Cartesian-only uploads are independently forbidden; all other cases must reach the
+    # existing-file check and fail before upload is called.
+    args.upload = not args.no_polar
+    with mock.patch("zea.data.convert.cetus.upload_cetus") as upload:
+        with pytest.raises(RuntimeError, match="1 of 1 CETUS files failed.*patient01_ED"):
+            convert_cetus(args)
+        upload.assert_not_called()
+    assert output.read_bytes() == before
+
+
+@pytest.mark.parametrize("polar_shape", [None, CETUS_TEST_POLAR_SHAPE])
+def test_cetus_skips_compatible_existing_output(tmp_path, polar_shape):
+    """Compatible files are still resumable without loading or rewriting the source."""
+    from zea.data.convert.cetus import process_cetus
+
+    source, output = tmp_path / "patient01_ED.nii.gz", tmp_path / "patient01_ED.hdf5"
+    write_cetus_test_volume(source, np.random.default_rng(DEFAULT_TEST_SEED))
+    process_cetus(source, output, polar_shape=polar_shape)
+    before = output.read_bytes()
+    with mock.patch("zea.data.convert.cetus.sitk_load", side_effect=AssertionError("not skipped")):
+        process_cetus(source, output, polar_shape=polar_shape)
+    assert output.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "platform, cpus, expected_workers",
+    [
+        ("win32", 64, 61),
+        ("linux", 64, 64),
+        ("win32", 4, 4),
+        ("linux", None, 1),
+        ("win32", 128, 61),
+        ("linux", 128, 90),
+    ],
+)
+def test_cetus_process_pool_worker_limits(tmp_path, monkeypatch, platform, cpus, expected_workers):
+    """A full 90-volume batch respects CPU, task-count and Windows process-pool limits."""
+    from zea.data.convert import cetus, utils
+
+    src = tmp_path / "src"
+    src.mkdir()
+    for patient in range(1, 46):
+        for time_point in ("ED", "ES"):
+            (src / f"patient{patient:02d}_{time_point}.nii.gz").touch()
+    monkeypatch.setattr(utils, "sys", types.SimpleNamespace(platform=platform))
+    monkeypatch.setattr(utils.os, "cpu_count", lambda: cpus)
+    # Inspect scheduling without spawning workers or reading synthetic placeholder files.
+    with mock.patch.object(utils, "ProcessPoolExecutor") as executor:
+        monkeypatch.setattr(utils, "as_completed", lambda futures: [])
+        cetus.convert_cetus(types.SimpleNamespace(src=src, dst=tmp_path / "dst"))
+        executor.assert_called_once_with(max_workers=expected_workers)
+        assert executor.return_value.__enter__.return_value.submit.call_count == 90
 
 
 def test_images_non_uint8_raises():

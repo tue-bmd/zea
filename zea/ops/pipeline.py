@@ -13,6 +13,7 @@ from keras import ops
 from zea import backend, log
 from zea.backend import func_on_device, jit
 from zea.config import Config
+from zea.func import tensor
 from zea.func.tensor import vmap
 from zea.internal.core import DataTypes, ZEADecoderJSON, ZEAEncoderJSON, dict_to_tensor
 from zea.internal.ops_list import OperationList
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
 
 @lru_cache(maxsize=1)
 def _valid_parameter_names() -> frozenset:
-    """Names recognized by :class:`~zea.Parameters`.
+    """Names recognized by :class:`~zea.Parameters`, including deprecated aliases.
 
     Used to tell two kinds of unused input apart. A name in this set is a real
     parameter, so it is reported as unused but never guessed at as a typo. A name
@@ -55,7 +56,7 @@ def _valid_parameter_names() -> frozenset:
     # Local import for the circular-import reason described above.
     from zea.parameters import Parameters
 
-    return frozenset(Parameters.VALID_PARAMS)
+    return frozenset(Parameters.VALID_PARAMS) | frozenset(Parameters._RENAMED_PARAMS)
 
 
 class PipelineError(RuntimeError):
@@ -136,7 +137,7 @@ class Pipeline:
                 - "ops": compiles each operation separately. This preserves python control flow and
                   caching functionality, but speeds up the operations.
 
-                - None: disables JIT compilation.
+                - None: disables JIT compilation, so the operations run eagerly.
 
                 Defaults to "ops".
 
@@ -1182,7 +1183,6 @@ class Map(Pipeline):
             chunks=self.chunks,
             batch_size=self.batch_size,
             fn_supports_batch=True,
-            disable_jit=not bool(self.jit_options) and not self._inside_outer_jit,
         )(*mapped_args)
 
         return out
@@ -1235,7 +1235,7 @@ class Map(Pipeline):
         """Process input data through the pipeline."""
         if self._with_batch_dim:
             input_data = inputs.pop(self.key)
-            output = ops.map(
+            output = tensor.map(
                 lambda x: self.call_item(**{self.key: x, **inputs}),
                 input_data,
             )
@@ -1722,7 +1722,7 @@ class DelayMultiplyAndSum(Operation):
             beamformed_data = self.process_image(data)
         else:
             # Apply process_image to each item in the batch
-            beamformed_data = ops.map(self.process_image, data)
+            beamformed_data = tensor.map(self.process_image, data)
 
         return {self.output_key: beamformed_data}
 
@@ -2045,7 +2045,7 @@ class MinimumVariance(Operation):
         )
 
         # One transmit at a time keeps only a single (n_pix, M, M) covariance in memory.
-        per_transmit = ops.map(
+        per_transmit = tensor.map(
             lambda transmit: self._beamform_transmit(transmit, subarray_length, axial_stride),
             data,
         )
@@ -2148,7 +2148,7 @@ class MinimumVariance(Operation):
         if not self.with_batch_dim:
             beamformed_data = self.process_image(data, stride)
         else:
-            beamformed_data = ops.map(lambda image: self.process_image(image, stride), data)
+            beamformed_data = tensor.map(lambda image: self.process_image(image, stride), data)
         return {self.output_key: beamformed_data}
 
 
@@ -2363,8 +2363,8 @@ class ADMIRE(Operation):
             sound_speed (float): Speed of sound in m/s.
             center_frequency (float): Transmit center frequency in Hz.
             demodulation_frequency (float): Demodulation frequency in Hz. For IQ
-                data, it stands in for a zero ``center_frequency``, which is what
-                :class:`~zea.ops.Demodulate` leaves behind.
+                data it is used instead of ``center_frequency``, since that is the
+                carrier the aligned IQ data carries.
             f_number (float): F-number of aperture growth.
 
         Returns:
@@ -2399,7 +2399,7 @@ class ADMIRE(Operation):
                 "itself is JIT compiled separately."
             ) from e
         sound_speed, center_frequency, demodulation_frequency, f_number = geometry
-        if n_ch == 2 and not center_frequency:
+        if n_ch == 2 and demodulation_frequency:
             # Aligned IQ data is analytic and carries the carrier again (see tof_correction)
             center_frequency = demodulation_frequency
         if not sound_speed or not center_frequency:
@@ -2482,7 +2482,7 @@ class ADMIRE(Operation):
 
         if not self.with_batch_dim:
             return process_image
-        return lambda data: ops.map(process_image, data)
+        return lambda data: tensor.map(process_image, data)
 
 
 @ops_registry("refocus")
@@ -2542,13 +2542,16 @@ class Refocus(Operation):
             - ``'tikhonov'``, ``'rsvd'``, ``'tsvd'``: Relative regularization
               strength. Defaults to ``1e-2`` when ``None``.
 
+        pad_fast_time (bool): Zero-pad fast time to ``2 * n_ax`` before the FFT
+            (cropped back after) to avoid circular wraparound. Defaults to ``True``.
+
         **kwargs: Additional arguments forwarded to
             :class:`~zea.ops.Operation`.
     """
 
     _VALID_METHODS = ("adjoint", "tikhonov", "rsvd", "tsvd")
 
-    def __init__(self, method="adjoint", param=None, **kwargs):
+    def __init__(self, method="adjoint", param=None, pad_fast_time=True, **kwargs):
         if method not in self._VALID_METHODS:
             raise ValueError(f"method must be one of {self._VALID_METHODS}, got '{method}'")
         # SVD is not supported by TF XLA, so SVD-based methods cannot be JIT-compiled
@@ -2566,6 +2569,7 @@ class Refocus(Operation):
         )
         self.method = method
         self.param = param
+        self.pad_fast_time = pad_fast_time
 
     def _get_hinv(self, delays, f_vec, apod):
         """Compute batched Hinv for all normalised frequencies at once.
@@ -2636,10 +2640,16 @@ class Refocus(Operation):
 
         if n_ch not in (1, 2):
             raise ValueError(f"Refocus supports RF (n_ch=1) or IQ (n_ch=2) data, got n_ch={n_ch}.")
+
+        # Pad so the delay shifts don't wrap around circularly.
+        n_fft = 2 * n_ax if self.pad_fast_time else n_ax
+        if n_fft != n_ax:
+            data = ops.pad(data, ((0, 0), (0, n_fft - n_ax), (0, 0), (0, 0)))
+
         # Refocus for RF
         if n_ch == 1:
             # --- FFT over all channels at once ---
-            # data: (n_tx, n_ax, n_el, n_ch) -> (n_ch, n_el, n_tx, n_ax)
+            # data: (n_tx, n_fft, n_el, n_ch) -> (n_ch, n_el, n_tx, n_fft)
             rf = ops.cast(ops.transpose(data, (3, 2, 0, 1)), "float32")
             # (n_ch, n_el_recv, n_tx, n_freq)
             RF_enc_r, RF_enc_i = ops.rfft(rf)
@@ -2653,7 +2663,7 @@ class Refocus(Operation):
             RF_enc = ops.reshape(RF_enc, (n_freq, n_tx, n_el * n_ch))
 
             # --- Batched inverse encoding matrices (skip DC at index 0) ---
-            frequency = ops.cast(ops.arange(n_freq), "float32") / n_ax
+            frequency = ops.cast(ops.arange(n_freq), "float32") / n_fft
             freq_noDC = frequency[1:]  # (n_freq - 1,)
             # Hinv: (n_freq - 1, n_elements, n_tx)
             Hinv = self._get_hinv(delays_samples, freq_noDC, apod)
@@ -2673,10 +2683,10 @@ class Refocus(Operation):
             # irfft acts on the last axis: move n_freq last
             # -> (n_elements, n_el_recv, n_ch, n_freq)
             RF_decoded = ops.transpose(RF_decoded, (1, 2, 3, 0))
-            # -> (n_elements, n_el_recv, n_ch, n_ax)
-            rf_decoded = ops.irfft((ops.real(RF_decoded), ops.imag(RF_decoded)), fft_length=n_ax)
-            # -> (n_elements, n_ax, n_el_recv, n_ch)
-            rf_decoded = ops.transpose(rf_decoded, (0, 3, 1, 2))
+            # -> (n_elements, n_el_recv, n_ch, n_fft)
+            rf_decoded = ops.irfft((ops.real(RF_decoded), ops.imag(RF_decoded)), fft_length=n_fft)
+            # -> (n_elements, n_fft, n_el_recv, n_ch), cropped back to the record
+            rf_decoded = ops.transpose(rf_decoded, (0, 3, 1, 2))[:, :n_ax]
 
             return ops.cast(rf_decoded, "float32")
         # Refocus for IQ
@@ -2700,13 +2710,13 @@ class Refocus(Operation):
             IQ_enc = ops.transpose(IQ_enc, (2, 1, 0))
             # --- Batched inverse encoding matrices ---
             # FFT frequencies contain positive and negative frequencies for IQ.
-            # For even n_ax the Nyquist bin (k == n_ax // 2) is the negative
+            # For even n_fft the Nyquist bin (k == n_fft // 2) is the negative
             # frequency -0.5, not +0.5 (matches numpy.fft.fftfreq convention).
-            k = ops.arange(n_ax)
+            k = ops.arange(n_fft)
             frequency = ops.where(
-                k < (n_ax + 1) // 2,
-                ops.cast(k, "float32") / n_ax,
-                ops.cast(k - n_ax, "float32") / n_ax,
+                k < (n_fft + 1) // 2,
+                ops.cast(k, "float32") / n_fft,
+                ops.cast(k - n_fft, "float32") / n_fft,
             )
             frequency = (
                 frequency + demodulation_frequency / sampling_frequency
@@ -2740,8 +2750,8 @@ class Refocus(Operation):
             # -> (n_elements, n_el_recv, n_ax, n_ch)
             iq_decoded = ops.stack((iq_decoded_r, iq_decoded_i), axis=-1)
 
-            # -> (n_elements, n_ax, n_el_recv, n_ch)
-            iq_decoded = ops.transpose(iq_decoded, (0, 2, 1, 3))
+            # -> (n_elements, n_fft, n_el_recv, n_ch), cropped back to the record
+            iq_decoded = ops.transpose(iq_decoded, (0, 2, 1, 3))[:, :n_ax]
             return ops.cast(iq_decoded, "float32")
 
     # ------------------------------------------------------------------

@@ -8,29 +8,22 @@ Changelog
 This changelog is for the ``main`` branch. It lists the changes in each release, with the pull request and author of each change. Changes merged since the last release are listed under **Current**; to add one, see :ref:`changelog-entry` in the contributing guide. Older releases are also on `GitHub Releases <https://github.com/tue-bmd/zea/releases>`_.
 
 ..
-   To add an entry, follow the "Log your changes" step in contributing.rst: one bullet
-   under the matching subsection of "Current", ending with (:gh:`681` by :user:`your-handle`).
+   Do not add entries to this file. Follow the "Log your changes" step in
+   contributing.rst instead: add a fragment, docs/source/changes/<PR>.<type>.rst, with
+   one bullet ending with (:gh:`681` by :user:`your-handle`). The changelog-current
+   directive below renders the fragments as "Current" (see docs/source/conf.py).
 
-   The "Release PR" workflow moves "Current" under a new version heading. It uses
-   .github/scripts/changelog.py, which relies on the heading layout below: keep the
-   "Current" and "vX.Y.Z (YYYY-MM-DD)" headings underlined with "-", and the
-   subsections underlined with "^".
+   The "Release PR" workflow writes the fragments into this file under a new version
+   heading and deletes them. It uses .github/scripts/changelog.py, which relies on the
+   heading layout below: keep the "Current" and "vX.Y.Z (YYYY-MM-DD)" headings
+   underlined with "-", and the subsections underlined with "^". Released sections
+   can be edited here as before.
 
 
 Current
 -------
 
-New Features
-^^^^^^^^^^^^
-
-Changed
-^^^^^^^
-- :meth:`zea.Pipeline.from_default` no longer starts with :class:`zea.ops.ApplyWindow`. :class:`zea.ops.Demodulate` pads fast time by default, which already prevents the wraparound artifact at depth that the window suppressed, and the window also attenuated real data at both ends of the record. Add ``ApplyWindow()`` before ``Demodulate`` yourself to keep the previous behavior (:gh:`711` by :user:`wesselvannierop`)
-
-Fixed
-^^^^^
-- Logging a character the console can't encode (e.g. ``→`` on a redirected Windows stdout) printed a ``--- Logging error ---`` traceback instead of the message; such characters are now escaped (:gh:`721` by :user:`wesselvannierop`)
-- :class:`zea.metrics.Metrics` gave wrong LPIPS and UltraPIPS values when ``image_range`` was not ``(0, 255)``: the images were translated twice (:gh:`715` by :user:`tristan-deep`)
+.. changelog-current::
 
 
 v0.1.9 (2026-11-10)

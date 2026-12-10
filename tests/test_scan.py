@@ -1417,7 +1417,7 @@ def test_polar_grid_uses_the_fitted_apex():
     parameters = Parameters(
         probe_geometry=create_curved_probe_geometry(n_el=128, pitch=0.508e-3, radius=radius),
         grid_type="polar",
-        polar_limits=(-0.3, 0.3),
+        lateral_angle_limits=(-0.3, 0.3),
         zlims=(0.005, 0.07),
         grid_size_z=256,
         grid_size_x=128,
@@ -1426,6 +1426,149 @@ def test_polar_grid_uses_the_fitted_apex():
         n_ax=4096,
     )
     assert parameters.distance_to_apex == pytest.approx(radius, rel=1e-5)
-    assert parameters.rho_range[0] == pytest.approx(0.005 + radius, rel=1e-5)
+    assert parameters.rlims[0] == pytest.approx(0.005 + radius, rel=1e-5)
     # Centre ray starts at zlims[0] below the transducer, not at the apex.
     assert parameters.grid[0, 64, 2] == pytest.approx(0.005, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"zlims": (0.0, 0.1)},
+        {"rlims": (0.0, 0.1)},
+        {"rlims": (0.0, 0.1), "probe_geometry": [(-1e-3, 0, 0), (1e-3, 0, 0)]},
+    ],
+    ids=["zlims", "rlims", "planar-probe"],
+)
+def test_scan_conversion_coordinates_with_partial_probe_metadata(metadata):
+    kwargs = {
+        "grid_size_z": 64,
+        "grid_size_x": 32,
+        "resolution": 3e-4,
+        "lateral_angle_limits": (-np.pi / 4, np.pi / 4),
+        **metadata,
+    }
+    parameters = Parameters(**kwargs)
+    expected = Parameters(**kwargs, grid_size_y=1)
+
+    assert parameters.ylims == (0.0, 0.0)
+    np.testing.assert_array_equal(parameters.coordinates, expected.coordinates)
+
+
+def test_grid_size_y_respects_elevation_limits_with_planar_probe():
+    parameters = Parameters(
+        probe_geometry=[(-1e-3, 0, 0), (1e-3, 0, 0)],
+        zlims=(0.0, 0.04),
+        elevation_angle_limits=(-0.1, 0.1),
+        center_frequency=5e6,
+        sound_speed=1500.0,
+        pixels_per_wavelength=2,
+    )
+    # The approximately 8 mm elevation span needs 55 samples at 0.15 mm spacing.
+    assert parameters.grid_size_y == 55
+
+
+def test_renamed_scan_conversion_parameters():
+    """The former scan-conversion names map onto rlims, lateral_angle_limits and
+    elevation_angle_limits."""
+    parameters = Parameters(rho_range=(0.0, 0.1), theta_range=(-0.5, 0.5))
+    np.testing.assert_allclose(parameters.rlims, (0.0, 0.1))
+    np.testing.assert_allclose(parameters.lateral_angle_limits, (-0.5, 0.5))
+    np.testing.assert_allclose(parameters.rho_range, parameters.rlims)
+    np.testing.assert_allclose(parameters.theta_range, parameters.lateral_angle_limits)
+
+    parameters.update(phi_range=(-0.2, 0.2))
+    np.testing.assert_allclose(parameters.elevation_angle_limits, (-0.2, 0.2))
+    parameters.phi_range = (-0.3, 0.3)
+    np.testing.assert_allclose(parameters.elevation_angle_limits, (-0.3, 0.3))
+    parameters["rho_range"] = (0.0, 0.2)
+    np.testing.assert_allclose(parameters["rlims"], (0.0, 0.2))
+    assert not {"rho_range", "theta_range", "phi_range"} & set(parameters._custom_params)
+
+    parameters = Parameters.safe_initialize(rho_range=(0.01, 0.1), theta_range=(-0.3, 0.3))
+    np.testing.assert_allclose(parameters.rlims, (0.01, 0.1))
+    np.testing.assert_allclose(parameters.lateral_angle_limits, (-0.3, 0.3))
+
+
+def test_azimuth_limits_is_a_deprecated_alias_of_elevation_limits():
+    """``azimuth_limits`` set ylims as an elevation angle, so it now maps onto
+    elevation_angle_limits."""
+    parameters = Parameters(azimuth_limits=(-0.2, 0.2))
+    np.testing.assert_allclose(parameters.elevation_angle_limits, (-0.2, 0.2))
+    np.testing.assert_allclose(parameters.azimuth_limits, parameters.elevation_angle_limits)
+    assert "azimuth_limits" not in parameters._custom_params
+
+
+def test_polar_limits_is_a_deprecated_alias_of_lateral_angle_limits():
+    """``polar_limits`` was renamed to ``lateral_angle_limits``, so it no longer reads like
+    the spherical ``polar_angles`` of the transmits."""
+    parameters = Parameters(polar_limits=(-0.2, 0.2))
+    np.testing.assert_allclose(parameters.lateral_angle_limits, (-0.2, 0.2))
+    np.testing.assert_allclose(parameters.polar_limits, parameters.lateral_angle_limits)
+    assert "polar_limits" not in parameters._custom_params
+
+
+@pytest.mark.parametrize(
+    "init",
+    [
+        lambda: Parameters(lateral_angle_limits=(-0.1, 0.1), theta_range=(-0.5, 0.5)),
+        lambda: Parameters(lateral_angle_limits=(-0.1, 0.1), polar_limits=(-0.5, 0.5)),
+        lambda: Parameters(theta_range=(-0.5, 0.5), lateral_angle_limits=(-0.1, 0.1)),
+        lambda: Parameters.safe_initialize(rlims=(0.0, 0.1), rho_range=(0.0, 0.2)),
+        lambda: Parameters().update({"elevation_angle_limits": (-0.1, 0.1)}, phi_range=(-0.2, 0.2)),
+    ],
+)
+def test_renamed_parameter_and_its_alias_raise(init):
+    """Giving a parameter under both its current and deprecated name is an error."""
+    with pytest.raises(TypeError, match="deprecated alias"):
+        init()
+
+
+def test_default_angle_limits_project_the_transmit_directions():
+    """Matrix-probe transmits tilted at most 10 deg give limits of about +-10 deg, not the
+    range of azimuth_angles."""
+    theta = np.deg2rad(np.repeat([-10.0, -5.0, 5.0, 10.0], 6))
+    phi = np.deg2rad(np.tile([-60.0, -30.0, 0.0, 30.0, 60.0, 90.0], 4))
+    parameters = Parameters(polar_angles=theta, azimuth_angles=phi, n_tx=len(theta))
+
+    elevation = np.arctan(np.tan(theta) * np.sin(phi))
+    polar = np.arctan(np.tan(theta) * np.cos(phi))
+    for limits, angles in (
+        (parameters.elevation_angle_limits, elevation),
+        (parameters.lateral_angle_limits, polar),
+    ):
+        margin = 0.15 * (angles.max() - angles.min())
+        np.testing.assert_allclose(limits, (angles.min() - margin, angles.max() + margin))
+        assert np.all(np.abs(limits) < np.deg2rad(13.5))
+
+    # 2D: phi = 0, so lateral_angle_limits is the range of theta and there is no elevation
+    parameters.azimuth_angles = np.zeros_like(theta)
+    np.testing.assert_allclose(
+        parameters.lateral_angle_limits, np.deg2rad((-13.0, 13.0)), rtol=1e-6
+    )
+    np.testing.assert_allclose(parameters.elevation_angle_limits, (0.0, 0.0))
+
+
+def test_elevation_limits_follow_a_later_azimuth_angles():
+    """Setting azimuth_angles after elevation_angle_limits was read recomputes it."""
+    parameters = Parameters(n_tx=2, polar_angles=np.array([-0.3, 0.3]))
+    assert parameters.elevation_angle_limits is None
+
+    parameters.azimuth_angles = np.full(2, np.pi / 2)
+    np.testing.assert_allclose(parameters.elevation_angle_limits, (-0.3 * 1.3, 0.3 * 1.3))
+
+
+def test_default_polar_limits_of_elevation_only_steering():
+    """Transmits steered only in elevation (azimuth +-90 deg) span no polar sector."""
+    parameters = Parameters(
+        polar_angles=np.radians([10.0, 10.0]), azimuth_angles=np.radians([90.0, -90.0])
+    )
+    np.testing.assert_allclose(parameters.lateral_angle_limits, (0.0, 0.0), atol=1e-7)
+
+
+def test_default_elevation_limits_without_polar_angles():
+    """Azimuth angles alone don't give an elevation range: with the polar angles missing,
+    elevation_angle_limits is None rather than a zero-width (0, 0)."""
+    parameters = Parameters(azimuth_angles=np.radians([90.0, -90.0]))
+    assert parameters.polar_angles is None
+    assert parameters.elevation_angle_limits is None

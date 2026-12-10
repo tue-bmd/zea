@@ -8,6 +8,7 @@ from keras import ops
 from zea import log
 from zea.beamform.beamformer import tof_correction
 from zea.display import scan_convert
+from zea.func import tensor
 from zea.func.tensor import (
     apply_along_axis,
     correlate,
@@ -150,7 +151,7 @@ class Simulate(Operation):
             # A stateless seed inside `map` repeats the same noise for every item, so instead, first
             # simulate everything and then apply TGC and nosie.
             mapped_kwargs = {**simulate_kwargs, "noise_level_db": None, "tgc_max_db": 0.0}
-            simulated_rf = ops.map(
+            simulated_rf = tensor.map(
                 lambda inputs: simulate(
                     scatterer_positions=inputs["positions"],
                     scatterer_magnitudes=inputs["magnitudes"],
@@ -279,7 +280,7 @@ class TOFCorrection(Operation):
         if not self.with_batch_dim:
             tof_corrected = tof_correction(raw_data, **tof_kwargs)
         else:
-            tof_corrected = ops.map(
+            tof_corrected = tensor.map(
                 lambda data: tof_correction(data, **tof_kwargs),
                 raw_data,
             )
@@ -421,12 +422,12 @@ class ScanConvert(Operation):
         "x_lim",
         "y_lim",
         "z_lim",
-        "rho_range",
-        "theta_range",
-        "phi_range",
-        "d_rho",
-        "d_theta",
-        "d_phi",
+        "rlims",
+        "lateral_angle_limits",
+        "elevation_angle_limits",
+        "dr",
+        "d_lateral_angle",
+        "d_elevation_angle",
     ]
 
     def __init__(self, order=1, **kwargs):
@@ -454,9 +455,9 @@ class ScanConvert(Operation):
 
     def call(
         self,
-        rho_range=None,
-        theta_range=None,
-        phi_range=None,
+        rlims=None,
+        lateral_angle_limits=None,
+        elevation_angle_limits=None,
         resolution=None,
         coordinates=None,
         fill_value=None,
@@ -466,16 +467,16 @@ class ScanConvert(Operation):
         """Scan convert images to cartesian coordinates.
 
         Args:
-            rho_range (Tuple): Range of the rho axis in the polar coordinate system.
-                Defined in meters.
-            theta_range (Tuple): Range of the theta axis in the polar coordinate system.
-                Defined in radians.
-            phi_range (Tuple): Range of the phi axis in the polar coordinate system.
-                Defined in radians.
+            rlims (Tuple): Radius of the first and last row of the polar image, measured
+                from the apex of the polar grid. Defined in meters.
+            lateral_angle_limits (Tuple): Lateral angle ``atan(x / z)`` of the first and last column
+                of the polar image (2D) or frustum (3D). Defined in radians.
+            elevation_angle_limits (Tuple): Elevation angle ``atan(y / z)`` of the first and last
+                sample of a 3D frustum. Defined in radians.
             resolution (float): Resolution of the output image in meters per pixel.
                 if None, the resolution is computed based on the input data.
             coordinates (Tensor): Coordinates for scan convertion. If None, will be computed
-                based on rho_range, theta_range, phi_range and resolution. If provided, this
+                based on the limits above and resolution. If provided, this
                 operation can be jitted.
             fill_value (float): Value to fill the image with outside the defined region.
             distance_to_apex (float): Distance from the apex of the polar grid to the
@@ -497,11 +498,27 @@ class ScanConvert(Operation):
                 "Pre-compute coordinates and pass them explicitly, or disable JIT."
             )
 
+        # Deprecated names (old configs) override the derived ones.
+        limits = {
+            "rlims": rlims,
+            "lateral_angle_limits": lateral_angle_limits,
+            "elevation_angle_limits": elevation_angle_limits,
+        }
+        for old, new in (
+            ("rho_range", "rlims"),
+            ("theta_range", "lateral_angle_limits"),
+            ("polar_limits", "lateral_angle_limits"),
+            ("phi_range", "elevation_angle_limits"),
+        ):
+            if kwargs.get(old) is not None:
+                log.deprecated(f"ScanConvert input `{old}` is deprecated, use `{new}` instead.")
+                limits[new] = kwargs[old]
+
         data_out, parameters = scan_convert(
             data,
-            rho_range,
-            theta_range,
-            phi_range,
+            limits["rlims"],
+            limits["lateral_angle_limits"],
+            limits["elevation_angle_limits"],
             resolution,
             coordinates,
             fill_value,
@@ -519,7 +536,7 @@ class Demodulate(Operation):
     is removed (0 Hz) and the data is in IQ format stored in two real valued channels.
     """
 
-    ADD_OUTPUT_KEYS = ["center_frequency", "n_ch"]
+    ADD_OUTPUT_KEYS = ["n_ch"]
 
     def __init__(self, axis=-3, pad_fast_time=True, **kwargs):
         """
@@ -553,7 +570,6 @@ class Demodulate(Operation):
 
         return {
             self.output_key: iq_data_two_channel,
-            "center_frequency": 0.0,
             "n_ch": 2,
         }
 
@@ -654,6 +670,8 @@ class LowPassFilterIQ(FirFilter):
     operations. The :class:`LowPassFilterIQ` operation itself is not jittable and is provided
     for convenience only.
 
+    The input is assumed to be baseband, so the passband is centered at 0 Hz.
+
     Uses :func:`get_low_pass_iq_filter` to compute the filter taps. The call-time
     ``bandwidth`` (in Hz) defaults to :attr:`~zea.Parameters.bandwidth` when the parameters are
     prepared with :meth:`~zea.Pipeline.prepare_parameters`.
@@ -692,17 +710,16 @@ class LowPassFilterIQ(FirFilter):
         )
         self.num_taps = num_taps
 
-    def call(self, bandwidth, sampling_frequency, center_frequency, **kwargs):
+    def call(self, bandwidth, sampling_frequency, **kwargs):
         _check_scalar_filter_inputs(
             "LowPassFilterIQ",
             bandwidth=bandwidth,
             sampling_frequency=sampling_frequency,
-            center_frequency=center_frequency,
         )
         lpf = get_low_pass_iq_filter(
             self.num_taps,
             ops.convert_to_numpy(sampling_frequency).item(),
-            ops.convert_to_numpy(center_frequency).item(),
+            0.0,
             ops.convert_to_numpy(bandwidth).item(),
         )
         kwargs[self.filter_key] = lpf
@@ -1186,17 +1203,27 @@ class EnvelopeDetect(Operation):
 
 @ops_registry("upmix")
 class UpMix(Operation):
-    """Upmix IQ data to RF data."""
+    """Upmix IQ data to RF data. See :func:`zea.func.ultrasound.upmix`."""
 
     def __init__(
         self,
         upsampling_rate=1,
+        method="fft",
         **kwargs,
     ):
+        """
+        Args:
+            upsampling_rate (int): Integer factor to upsample the IQ data by before mixing.
+                Defaults to 1.
+            method (str): How to upsample, ``"fft"`` (default, slower, but more accurate)
+                or ``"linear"`` (faster, but less accurate). See
+                :func:`zea.func.ultrasound.upmix`.
+        """
         super().__init__(
             **kwargs,
         )
         self.upsampling_rate = upsampling_rate
+        self.method = method
 
     def call(self, sampling_frequency=None, demodulation_frequency=None, **kwargs):
         data = kwargs[self.key]
@@ -1207,7 +1234,13 @@ class UpMix(Operation):
         elif data.shape[-1] == 2:
             data = ops.view_as_complex(data)
 
-        data = upmix(data, sampling_frequency, demodulation_frequency, self.upsampling_rate)
+        data = upmix(
+            data,
+            sampling_frequency,
+            demodulation_frequency,
+            self.upsampling_rate,
+            method=self.method,
+        )
         data = ops.expand_dims(data, axis=-1)
         return {self.output_key: data}
 
@@ -1451,7 +1484,7 @@ class CommonMidpointPhaseError(Operation):
         if not self.with_batch_dim:
             pemap = self.process_phase_map(data)
         else:
-            pemap = ops.map(
+            pemap = tensor.map(
                 lambda d: self.process_phase_map(d),
                 data,
             )

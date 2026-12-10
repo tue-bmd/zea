@@ -1,25 +1,30 @@
-"""Cut a release from the changelog and render its release notes.
+"""Cut a release from the changelog fragments and render its release notes.
 
-Used by the release workflows; see the comment at the top of the changelog for
-the layout it relies on.
+Each pull request adds its entries as a fragment, `docs/source/changes/<PR>.<type>.rst`
+with type `feature`, `changed` or `fixed`, instead of editing `changelog.rst`, so
+pull requests never conflict over the changelog. The unreleased fragments are the
+"Current" section: the docs render them there (see `docs/source/conf.py`), and a
+release moves them into `changelog.rst`. See the comment at the top of the changelog
+for the layout this relies on.
 
-    # Move the "Current" section under a new "v0.1.9 (YYYY-MM-DD)" heading and
-    # start a fresh, empty "Current" section. Pre-releases (0.2.0rc1) leave the
-    # file untouched: their changes stay under "Current" until the final release.
+    # Write the fragments into `changelog.rst` under a new "v0.1.9 (YYYY-MM-DD)"
+    # heading and delete them. Pre-releases (0.2.0rc1) change nothing: their
+    # fragments stay until the final release.
     python .github/scripts/changelog.py release 0.1.9
 
     # Print the changes of a version as Markdown, for a PR or release body. A
-    # version that has no section yet (a pre-release) prints "Current". API
+    # version that has no section yet (a pre-release) prints the fragments. API
     # references link to the docs of `--docs-version` (default: v0.1.9).
     python .github/scripts/changelog.py notes 0.1.9 [--docs-version latest]
 
-    # Check that "Current" has an entry that the changelog of the base branch
-    # (here saved to base.rst) does not have, ending with its PR and author.
-    # Used by the Changelog workflow.
-    python .github/scripts/changelog.py check base.rst
+    # Check that pull request 727 adds a fragment. Fragments are deleted at each
+    # release, so one named after the pull request can only come from it. Used by
+    # the Changelog workflow.
+    python .github/scripts/changelog.py check 727
 
-    # Check that every entry in the changelog, old or new, ends with its PR and
-    # author. Used by the Changelog workflow, also on PRs that need no new entry.
+    # Check that every entry, released or in a fragment, ends with its PR and
+    # author, and that every fragment is well formed. Used by the Changelog
+    # workflow, also on PRs that need no new entry.
     python .github/scripts/changelog.py lint
 """
 
@@ -32,7 +37,12 @@ import urllib.request
 import zlib
 
 CHANGELOG = pathlib.Path(__file__).resolve().parents[2] / "docs" / "source" / "changelog.rst"
-SUBSECTIONS = ("New Features", "Changed", "Fixed")
+CHANGES = CHANGELOG.parent / "changes"
+# Fragment type -> the subsection it goes in, in the order the subsections appear.
+TYPES = {"feature": "New Features", "changed": "Changed", "fixed": "Fixed"}
+FRAGMENT = re.compile(rf"(?P<pr>\d+)\.(?P<type>{'|'.join(TYPES)})\.rst")
+# Files in CHANGES that are not fragments.
+NOT_FRAGMENTS = ("README.md",)
 CURRENT = "Current"
 
 DOCS_URL = "https://zea.readthedocs.io/en/{version}/"
@@ -156,29 +166,96 @@ def entries(body):
     return found
 
 
-def release(version, date):
-    text = CHANGELOG.read_text()
-    preamble, sections = split_sections(text)
+def fragments():
+    """The fragments as (path, PR number, type), and the names of other files in CHANGES.
 
+    Sorted as they appear in the changelog: by subsection, then by PR number.
+    """
+    found, unknown = [], []
+    if CHANGES.is_dir():
+        for path in sorted(CHANGES.iterdir()):
+            if path.name in NOT_FRAGMENTS:
+                continue
+            match = FRAGMENT.fullmatch(path.name)
+            if match:
+                found.append((path, int(match.group("pr")), match.group("type")))
+            else:
+                unknown.append(path.name)
+    order = list(TYPES)
+    found.sort(key=lambda fragment: (order.index(fragment[2]), fragment[1]))
+    return found, unknown
+
+
+def fragment_problems(path, pr):
+    """What is wrong with the fragment at `path` of pull request `pr`, as messages."""
+    name = f"{CHANGES.name}/{path.name}"
+    text = strip_comments(path.read_text())
+    problems = []
+    if HEADING.search(text):
+        problems.append(f"{name}: has a heading; the release adds the subsection headings")
+    for line in text.splitlines():
+        if line and not line[0].isspace() and not line.startswith("- "):
+            problems.append(f"{name}: not a bullet or an indented continuation of one: {line}")
+    found = entries(text)
+    if not found:
+        problems.append(f"{name}: has no entries; write each as a bullet, '- ...'")
+    for entry in found:
+        attribution = ATTRIBUTION.search(entry)
+        if not attribution:
+            problems.append(
+                f"{name}: end the entry with (:gh:`{pr}` by :user:`<GitHub handle>`): {entry}"
+            )
+        elif f":gh:`{pr}`" not in attribution.group(0):
+            problems.append(f"{name}: the entry does not cite its own pull request, :gh:`{pr}`")
+    return problems
+
+
+def all_fragment_problems():
+    found, unknown = fragments()
+    problems = [
+        f"{CHANGES.name}/{name}: not a fragment; name it <PR number>.<{'|'.join(TYPES)}>.rst"
+        for name in unknown
+    ]
+    for path, pr, _ in found:
+        problems += fragment_problems(path, pr)
+    return problems
+
+
+def render_current():
+    """The fragments as the body of a changelog section, with a subsection per type."""
+    by_type = {}
+    for path, _, kind in fragments()[0]:
+        by_type.setdefault(kind, []).append(strip_comments(path.read_text()).strip("\n"))
+    return "\n\n".join(
+        heading(TYPES[kind], "^") + "\n".join(by_type[kind]) for kind in TYPES if kind in by_type
+    )
+
+
+def release(version, date):
     if PRE_RELEASE.fullmatch(version):
-        print(f"{version} is a pre-release; leaving {CHANGELOG.name} unchanged")
+        print(f"{version} is a pre-release; leaving {CHANGELOG.name} and its fragments unchanged")
         return
+
+    preamble, sections = split_sections(CHANGELOG.read_text())
     if find_version(sections, version) is not None:
         sys.exit(f"{CHANGELOG.name} already has a section for v{version}")
-    index, body = find_section(sections, CURRENT)
+    index, _ = find_section(sections, CURRENT)
     if index is None:
         sys.exit(f"{CHANGELOG.name} has no {CURRENT!r} section")
-    body = strip_comments(body)
+    problems = all_fragment_problems()
+    if problems:
+        sys.exit("fix the changelog fragments first:\n" + "\n".join(f"  {p}" for p in problems))
+    body = render_current()
     if not entries(body):
-        sys.exit(f"the {CURRENT!r} section of {CHANGELOG.name} has no entries to release")
+        sys.exit(f"no changelog fragments in {CHANGES} to release")
 
-    empty_current = "\n".join(heading(title, "^") for title in SUBSECTIONS).rstrip("\n")
-    sections[index : index + 1] = [
-        (CURRENT, empty_current),
-        (f"v{version} ({date})", drop_empty_subsections(body)),
-    ]
+    # "Current" stays as it is: it renders whatever fragments the next PRs add.
+    sections.insert(index + 1, (f"v{version} ({date})", body))
     CHANGELOG.write_text(join_sections(preamble, sections))
-    print(f"moved {CURRENT!r} under v{version} ({date}) in {CHANGELOG.name}")
+    found, _ = fragments()
+    for path, _, _ in found:
+        path.unlink()
+    print(f"moved {len(found)} fragments under v{version} ({date}) in {CHANGELOG.name}")
 
 
 def load_inventory(url=INVENTORY_URL):
@@ -269,51 +346,51 @@ def notes(version, docs_version):
     if body is None:
         if not PRE_RELEASE.fullmatch(version):
             sys.exit(f"{CHANGELOG.name} has no section for v{version}")
-        _, body = find_section(sections, CURRENT)
-    body = strip_comments(body or "")
+        body = render_current()
+    body = strip_comments(body)
     if not entries(body):
         sys.exit(f"no changelog entries for v{version}")
     docs_url = DOCS_URL.format(version=docs_version or f"v{version}")
     sys.stdout.write(rst_to_markdown(body, load_inventory(), docs_url))
 
 
-def check(base_path):
-    """Exit with an error unless "Current" gained an entry compared to `base_path`."""
-    _, sections = split_sections(CHANGELOG.read_text())
-    _, current = find_section(sections, CURRENT)
-    base = pathlib.Path(base_path).read_text() if pathlib.Path(base_path).is_file() else ""
-    _, base_current = (
-        find_section(split_sections(base)[1], CURRENT) if base.strip() else (None, None)
-    )
+def check(pr):
+    """Exit with an error unless pull request `pr` has a well-formed fragment.
 
-    current_entries = entries(current or "")
-    base_entries = entries(base_current or "")
-    added = set(current_entries) - set(base_entries)
-    # Rewording an existing entry is not a new one, so the count has to go up too.
-    if not added or len(current_entries) <= len(base_entries):
-        sys.exit(f"no new entry under {CURRENT!r} in {CHANGELOG.name}")
-    unattributed = sorted(entry for entry in added if not ATTRIBUTION.search(entry))
-    if unattributed:
-        sys.exit(
-            "end each new entry with (:gh:`<PR number>` by :user:`<GitHub handle>`):\n"
-            + "\n".join(f"  {entry}" for entry in unattributed)
-        )
-    print(f"new entries under {CURRENT!r}:")
-    for entry in sorted(added):
-        print(f"  {entry}")
+    Releases delete the fragments, so a fragment named after the pull request can
+    only have been added by it.
+    """
+    own = [path for path, number, _ in fragments()[0] if number == pr]
+    if not own:
+        sys.exit(f"no fragment {CHANGES.name}/{pr}.<{'|'.join(TYPES)}>.rst")
+    problems = [problem for path in own for problem in fragment_problems(path, pr)]
+    if problems:
+        sys.exit("\n".join(problems))
+    print(f"entries of #{pr}:")
+    for path in own:
+        for entry in entries(strip_comments(path.read_text())):
+            print(f"  {path.name}: {entry}")
 
 
 def lint():
-    """Exit with an error unless every entry in the changelog ends with its PR and author."""
+    """Exit with an error unless every entry ends with its PR and author, and every
+    fragment is well formed."""
     _, sections = split_sections(CHANGELOG.read_text())
-    unattributed = [
-        entry for _, body in sections for entry in entries(body) if not ATTRIBUTION.search(entry)
+    problems = [
+        f"{CHANGELOG.name}: end the entry with (:gh:`<PR number>` by :user:`<GitHub handle>`): "
+        + entry
+        for _, body in sections
+        for entry in entries(body)
+        if not ATTRIBUTION.search(entry)
     ]
-    if unattributed:
-        sys.exit(
-            "end each entry with (:gh:`<PR number>` by :user:`<GitHub handle>`):\n"
-            + "\n".join(f"  {entry}" for entry in unattributed)
-        )
+    _, current = find_section(sections, CURRENT)
+    problems += [
+        f"{CHANGELOG.name}: move this entry under {CURRENT!r} into a fragment: {entry}"
+        for entry in entries(current or "")
+    ]
+    problems += all_fragment_problems()
+    if problems:
+        sys.exit("\n".join(problems))
 
 
 def main():
@@ -322,7 +399,7 @@ def main():
     )
     commands = parser.add_subparsers(dest="command", required=True)
     release_parser = commands.add_parser(
-        "release", help="move 'Current' under a new version heading"
+        "release", help="move the fragments into the changelog under a new version heading"
     )
     release_parser.add_argument("version", help="version without the leading v, e.g. 0.1.9")
     release_parser.add_argument(
@@ -334,15 +411,15 @@ def main():
         "--docs-version",
         help="Read the Docs version API references link to (default: the released version, vX.Y.Z)",
     )
-    check_parser = commands.add_parser(
-        "check", help="check that 'Current' has a new entry compared to a base changelog"
+    check_parser = commands.add_parser("check", help="check that a pull request adds a fragment")
+    check_parser.add_argument("pr", type=int, help="the pull request number, e.g. 727")
+    commands.add_parser(
+        "lint", help="check that every entry ends with its PR and author, and the fragments"
     )
-    check_parser.add_argument("base", help="the changelog of the base branch")
-    commands.add_parser("lint", help="check that every entry ends with its PR and author")
     args = parser.parse_args()
 
     if args.command == "check":
-        check(args.base)
+        check(args.pr)
         return
     if args.command == "lint":
         lint()
