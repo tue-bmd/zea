@@ -1,9 +1,11 @@
 """Convert the `MVSeg2023 <https://huggingface.co/datasets/pcarnahan/MVSeg2023>`_ dataset to the
 zea format.
+
 Contains 175 single-frame 3-D transesophageal echocardiography (TEE) volumes at end-diastole
-(105 train, 30 validation, 40 test), acquired with Philips EPIQ systems.
-Each volume includes segmentations of the mitral
-valve leaflets (posterior and anterior).
+(105 train, 30 validation, 40 test), acquired with Philips EPIQ systems. Each volume includes
+segmentations of the mitral valve leaflets (posterior and anterior).
+
+Each converted file stores:
 
 * the Cartesian B-mode volume as ``image`` in dB (``[-60, 0]`` dB) with physical
   ``[x, y, z]`` coordinates in metres,
@@ -20,7 +22,7 @@ valve leaflets (posterior and anterior).
    By default, the converter keeps this native probe-centric
    orientation so the scan-cone apex stays at the top and ``image_polar`` remains valid.
    Pass ``--tte-orientation`` to rotate ``image`` and ``segmentation`` 180 degrees to match
-    apical TTE orientation.
+   apical TTE orientation.
 
 .. admonition:: License
 
