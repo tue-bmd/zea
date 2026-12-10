@@ -1,4 +1,5 @@
-"""Convert the `MVSeg2023 <https://huggingface.co/datasets/pcarnahan/MVSeg2023>`_ dataset to the zea format.
+"""Convert the `MVSeg2023 <https://huggingface.co/datasets/pcarnahan/MVSeg2023>`_ dataset to the
+zea format.
 Contains 175 single-frame 3-D transesophageal echocardiography (TEE) volumes at end-diastole
 (105 train, 30 validation, 40 test), acquired with Philips EPIQ systems.
 Each volume includes segmentations of the mitral
