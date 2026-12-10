@@ -1,1 +1,0 @@
-- Beamforming functions and classes can be imported from :mod:`zea.beamform` directly, e.g. ``from zea.beamform import tof_correction``, and the docs use these names. The submodule import paths keep working (:gh:`PR` by :user:`tristan-deep`)
