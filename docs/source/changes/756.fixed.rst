@@ -1,1 +1,0 @@
-- zea logged its backend once more in every worker process on macOS and Windows, e.g. once per CPU in ``zea convert``; it now logs it only in the main process (:gh:`756` by :user:`tristan-deep`)
