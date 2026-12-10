@@ -1,1 +1,1 @@
-- ``zea convert echo3d`` converts the `EchoNet 3D-echo <https://github.com/echonet/3d-echo>`_ dataset: 3-D+t volumes read before scan conversion and resampled onto zea's polar grid as ``image_polar``, with the ECG in ``metadata/ecg`` and the volume times from the frame headers (:gh:`742` by :user:`Noor254390`)
+- New conversion script for the EchoNet 3D-echo dataset (:gh:`742` by :user:`Noor254390`)
