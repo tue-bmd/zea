@@ -462,7 +462,7 @@ def compute_scan_convert_2d_coordinates(
     The polar image has one row per radius and one column per lateral angle. The radius is
     measured from the apex of the polar grid, and the lateral angle is ``atan(x / z)``, from
     the z-axis in the x-z plane, positive towards +x. ``distance_to_apex`` says how far
-    the transducer sits in front of that apex, and is used only to report ``z_lim`` as a
+    the transducer sits in front of that apex, and is used only to report ``zlims`` as a
     depth below the transducer (matching :attr:`~zea.Parameters.extent`). It must not
     enter the sampling grid: the returned coordinates index the polar image, so they stay
     in the apex frame.
@@ -480,8 +480,8 @@ def compute_scan_convert_2d_coordinates(
         theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``.
 
     Returns:
-        tuple: The sampling coordinates and a dict with ``resolution``, ``x_lim``,
-        ``z_lim``, ``rlims``, ``lateral_angle_limits``, ``dr`` and ``d_lateral_angle`` (the
+        tuple: The sampling coordinates and a dict with ``resolution``, ``xlims``,
+        ``zlims``, ``rlims``, ``lateral_angle_limits``, ``dr`` and ``d_lateral_angle`` (the
         radius and angle steps between rows and columns).
     """
     caller = "compute_scan_convert_2d_coordinates"
@@ -522,8 +522,8 @@ def compute_scan_convert_2d_coordinates(
     coordinates = _polar_sampling_coordinates(x_vec, z_vec, rho, theta)
     parameters = {
         "resolution": resolution,
-        "x_lim": x_lim,
-        "z_lim": [z_lim[0] - distance_to_apex, z_lim[1] - distance_to_apex],
+        "xlims": x_lim,
+        "zlims": [z_lim[0] - distance_to_apex, z_lim[1] - distance_to_apex],
         "rlims": rlims,
         "lateral_angle_limits": lateral_angle_limits,
         "dr": d_rho,
@@ -568,7 +568,7 @@ def scan_convert_2d(
             no interpolation at the edges will happen.
         order (int, optional): The order of the spline interpolation. Defaults to 1.
         distance_to_apex (float, optional): Distance from the apex ``rlims`` is measured
-            from to the transducer surface. Only shifts the reported ``z_lim`` so it
+            from to the transducer surface. Only shifts the reported ``zlims`` so it
             reads as a depth below the transducer; the image itself is unchanged.
             Defaults to 0.0.
         rho_range (tuple, optional): Deprecated, use ``rlims``.
@@ -577,9 +577,10 @@ def scan_convert_2d(
     Returns:
         ndarray: The scan-converted 2D ultrasound image in Cartesian coordinates.
             Has dimensions (grid_size_z, grid_size_x). Coordinates outside the input image
-            ranges are filled with NaNs.
+            ranges are set to ``fill_value``.
         parameters (dict): A dictionary containing information about the scan conversion.
-            Contains the resolution, x and z limits, ``rlims`` and ``lateral_angle_limits``.
+            Contains ``resolution``, ``xlims``, ``zlims``, ``rlims`` and
+            ``lateral_angle_limits``.
 
     Note:
         Polar grid is inferred from the input image shape and the supplied
@@ -725,9 +726,9 @@ def compute_scan_convert_3d_coordinates(
     coordinates = ops.stack([rho_idx, theta_idx, phi_idx], axis=0)
     parameters = {
         "resolution": resolution,
-        "x_lim": x_lim,
-        "y_lim": y_lim,
-        "z_lim": z_lim,
+        "xlims": x_lim,
+        "ylims": y_lim,
+        "zlims": z_lim,
         "rlims": rlims,
         "lateral_angle_limits": lateral_angle_limits,
         "elevation_angle_limits": elevation_angle_limits,
@@ -769,7 +770,7 @@ def scan_convert_3d(
         resolution (float, optional): The resolution for the Cartesian grid.
             If None, it is calculated based on the input image. In units of ``rlims``
             per pixel.
-        coodinates (ndarray, optional): Precomputed coordinates for scan conversion.
+        coordinates (ndarray, optional): Precomputed coordinates for scan conversion.
             If provided, it will be used instead of computing new coordinates based on
             the input image shape and ranges.
         fill_value (float, optional): The value to fill in for coordinates
@@ -783,10 +784,10 @@ def scan_convert_3d(
     Returns:
         ndarray: The scan-converted 3D ultrasound image in Cartesian coordinates.
             Has dimensions (grid_size_z, grid_size_x, n_y). Coordinates outside the input image
-            ranges are filled with NaNs.
+            ranges are set to ``fill_value``.
         parameters (dict): A dictionary containing information about the scan conversion.
-            Contains the resolution, x, y and z limits, ``rlims``, ``lateral_angle_limits`` and
-            ``elevation_angle_limits``.
+            Contains ``resolution``, ``xlims``, ``ylims``, ``zlims``, ``rlims``,
+            ``lateral_angle_limits`` and ``elevation_angle_limits``.
 
     Note:
         Frustum grid is inferred from the input image shape and the supplied limits.
