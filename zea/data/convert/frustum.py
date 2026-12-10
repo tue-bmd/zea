@@ -1,6 +1,7 @@
 """Resample scan-converted 3-D volumes onto the polar grid of their scan frustum.
 
-Shared by the 3-D converters (:mod:`~zea.data.convert.cetus`, :mod:`~zea.data.convert.mitea`).
+Shared by the 3-D converters (:mod:`~zea.data.convert.cetus`, :mod:`~zea.data.convert.mitea`,
+:mod:`~zea.data.convert.mvseg2023`).
 The scan frustum comes from :func:`zea.tools.fit_scan_cone.detect_frustum_parameters`, and the
 polar grid follows the frustum convention of :func:`zea.display.frustum_to_xyz`, so a
 polar volume can be scan converted back with :func:`zea.display.scan_convert_3d`.
