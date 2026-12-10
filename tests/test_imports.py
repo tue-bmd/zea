@@ -346,6 +346,35 @@ def test_help_flag_does_not_disable_backend_selection(flag):
     )
 
 
+def test_worker_processes_do_not_repeat_backend_log(tmp_path):
+    """Spawned workers re-import zea, but only the parent should log the backend."""
+    script = tmp_path / "pool.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+
+            import zea  # noqa: F401
+
+            if __name__ == "__main__":
+                ctx = multiprocessing.get_context("spawn")
+                with ProcessPoolExecutor(max_workers=2, mp_context=ctx) as exe:
+                    list(exe.map(abs, [-1, -2]))
+            """
+        )
+    )
+    env = {**os.environ, "KERAS_BACKEND": TEST_BACKEND}
+    result = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, env=env, timeout=300
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert output.count("Using backend") == 1, (
+        f"Only the parent process should log the backend.\n{output}"
+    )
+
+
 def test_keras_json_backend_is_not_overridden(tmp_path):
     """A backend set in ``keras.json`` is a user choice, so automatic selection must not win.
 
