@@ -124,16 +124,19 @@ class DiffusionModel(DeepGenerativeModel):
         else:
             raise ValueError("Invalid network name provided.")
 
-        # Also initialize the exponential moving average network
+        # Also initialize the exponential moving average network. `clone_model`
+        # creates fresh (random) weights, so copy them over from the network.
         self.ema_network = keras.models.clone_model(self.network)
+        self.ema_network.set_weights(self.network.get_weights())
         self.ema_network.trainable = False
 
         self.image_loss_tracker = LossTrackerWrapper("i_loss")
         self.noise_loss_tracker = LossTrackerWrapper("n_loss")
 
-        # Seeds the training noise under JAX, where the jitted step cannot use
-        # unseeded random ops. Its state is a non-trainable variable, so it advances
-        # with the training state; layers do not save it, so checkpoints are unchanged.
+        # Seeds the noise and diffusion times of the train and test steps, on every
+        # backend (a jitted JAX step cannot use unseeded random ops). Its state is a
+        # non-trainable variable, so it advances with the training state; layers do
+        # not save it, so checkpoints are unchanged.
         self.train_seed_generator = keras.random.SeedGenerator()
 
         # for storing intermediate results (i.e. diffusion trajectory)
@@ -231,7 +234,9 @@ class DiffusionModel(DeepGenerativeModel):
         if network is None:
             network = self.network if training else self.ema_network
 
-        return network(inputs, training=training, **kwargs)
+        # Under mixed precision the network computes in float16, but the diffusion
+        # maths around it (and the loss) must run in the variable dtype (float32).
+        return ops.cast(network(inputs, training=training, **kwargs), self.variable_dtype)
 
     def sample(self, n_samples=1, n_steps=20, seed=None, **kwargs):
         """Sample from the model.
@@ -442,12 +447,26 @@ class DiffusionModel(DeepGenerativeModel):
             return self._test_step_jax(*args)
         return self._test_step_tf(*args)
 
-    def _train_step_tf(self, data):
-        with tf.GradientTape() as tape:
-            losses = self._training_losses(data, training=True)
+    def _loss_to_train_on(self, losses):
+        """The first of ``losses``, plus the losses of ``add_loss`` and regularizers.
 
-        gradients = tape.gradient(losses[0], self.network.trainable_weights)
-        self.optimizer.apply_gradients(zip(gradients, self.network.trainable_weights))
+        Must be called right after :meth:`_training_losses`, in the same scope,
+        since ``self.losses`` holds the losses of the latest call of the model.
+        """
+        loss = losses[0]
+        for extra_loss in self.losses:
+            loss = loss + ops.cast(extra_loss, loss.dtype)
+        return loss
+
+    def _train_step_tf(self, data):
+        trainable_variables = self.trainable_variables
+        with tf.GradientTape() as tape:
+            losses = self._training_losses(data, training=True, seed=self.train_seed_generator)
+            # Scaled for mixed precision; `apply_gradients` unscales the gradients.
+            loss = self.optimizer.scale_loss(self._loss_to_train_on(losses))
+
+        gradients = tape.gradient(loss, trainable_variables)
+        self.optimizer.apply_gradients(zip(gradients, trainable_variables))
 
         for tracker, loss in zip(self._loss_trackers, losses):
             tracker.update_state(loss)
@@ -460,28 +479,38 @@ class DiffusionModel(DeepGenerativeModel):
         return {m.name: m.result() for m in self.metrics}
 
     def _test_step_tf(self, data):
-        losses = self._training_losses(data, training=False)
+        losses = self._training_losses(data, training=False, seed=self.train_seed_generator)
         for tracker, loss in zip(self._loss_trackers, losses):
             tracker.update_state(loss)
         return {m.name: m.result() for m in self.metrics}
 
-    def _stateless_losses(self, trainable_values, non_trainable_values, data, training):
+    def _stateless_losses(
+        self, trainable_values, non_trainable_values, optimizer_values, data, training
+    ):
         """Run :meth:`_training_losses` on explicit variable values (JAX).
 
-        Returns the first loss, and as auxiliary output all losses with the
-        non-trainable values after the call (the seed generator advances).
+        Returns the loss to train on (see :meth:`_loss_to_train_on`), scaled for
+        mixed precision when ``optimizer_values`` is given, and as auxiliary output
+        all losses with the non-trainable values after the call (the seed
+        generator advances).
         """
         state_mapping = [
             *zip(self.trainable_variables, trainable_values),
             *zip(self.non_trainable_variables, non_trainable_values),
         ]
-        with keras.StatelessScope(state_mapping=state_mapping) as scope:
+        with keras.StatelessScope(state_mapping=state_mapping, collect_losses=True) as scope:
             losses = self._training_losses(data, training, seed=self.train_seed_generator)
+            loss = self._loss_to_train_on(losses)
         non_trainable_values = [
             _current_value(scope, v, value)
             for v, value in zip(self.non_trainable_variables, non_trainable_values)
         ]
-        return losses[0], (losses, non_trainable_values)
+        if optimizer_values is not None:
+            # The loss scale is an optimizer variable; `stateless_apply` unscales.
+            mapping = list(zip(self.optimizer.variables, optimizer_values))
+            with keras.StatelessScope(state_mapping=mapping):
+                loss = self.optimizer.scale_loss(loss)
+        return loss, (losses, non_trainable_values)
 
     def _update_loss_trackers(self, metrics_values, losses):
         """Update the loss trackers on explicit metric values (JAX)."""
@@ -502,7 +531,7 @@ class DiffusionModel(DeepGenerativeModel):
         trainable_values, non_trainable_values, optimizer_values, metrics_values = state
         grad_fn = jax.value_and_grad(self._stateless_losses, has_aux=True)
         (_, (losses, non_trainable_values)), grads = grad_fn(
-            trainable_values, non_trainable_values, data, True
+            trainable_values, non_trainable_values, optimizer_values, data, True
         )
         trainable_values, optimizer_values = self.optimizer.stateless_apply(
             optimizer_values, grads, trainable_values
@@ -529,7 +558,7 @@ class DiffusionModel(DeepGenerativeModel):
     def _test_step_jax(self, state, data):
         trainable_values, non_trainable_values, metrics_values = state
         _, (losses, non_trainable_values) = self._stateless_losses(
-            trainable_values, non_trainable_values, data, False
+            trainable_values, non_trainable_values, None, data, False
         )
         logs, metrics_values = self._update_loss_trackers(metrics_values, losses)
         return logs, (trainable_values, non_trainable_values, metrics_values)
