@@ -38,7 +38,6 @@ from zea.cli_args import (
     _Verasonics,
 )
 from zea.cli_args import ConvertDataset as Dataset
-from zea.internal.device import init_device
 
 __all__ = [
     "ConvertArgs",
@@ -57,12 +56,15 @@ __all__ = [
 ]
 
 
-def main():
+def main(init_device_if_needed: bool = False):
     """Parse command-line arguments and dispatch to the selected dataset conversion routine."""
     args = tyro.cli(Dataset)
+    if init_device_if_needed and not isinstance(args, _EchoXFlow):
+        from zea.internal.device import init_device
+
+        init_device(allow_preallocate=False)
     args.run()
 
 
 if __name__ == "__main__":
-    init_device(allow_preallocate=False)
-    main()
+    main(init_device_if_needed=True)

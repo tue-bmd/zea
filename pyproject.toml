@@ -66,6 +66,8 @@ display-headless = ["opencv-python-headless>=4"]
 # but some do, so we list them here
 models = ["onnxruntime>=1.15"]
 app = ["gradio>=6.0"]
+# dataset converters (`zea convert`)
+convert = ["simpleitk>=2.2.1"]
 # Unpinned extras for `pip install zea[backends]`; development uses the pinned
 # jax-*/torch-*/tf-* dependency-groups below instead.
 # TensorFlow only ships Keras 3 from 2.16.1 onwards; older versions pin keras <3.
@@ -91,11 +93,10 @@ tests = [
     "papermill>=2.4",
     "ipykernel>=6.29.5",
     "cloudpickle>=3.1.1",
-    "simpleitk>=2.2.1",
     "ipywidgets",
     "pre-commit",
     "pytest-cov",
-    "zea[app]",
+    "zea[app,convert]",
 ]
 docs = [
     "sphinx",
@@ -324,6 +325,8 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 # Dump stacks for any test still running after 5 minutes; nothing here is that slow.
 faulthandler_timeout = 300
+# anyio's plugin is unused here and warns on import under newer pytest.
+addopts = ["-p", "no:anyio"]
 markers = [
     "performance: marks tests as performance (deselect with '-m \"not performance\"')",
     "heavy: marks tests as heavy (deselect with '-m \"not heavy\"')",
@@ -350,6 +353,8 @@ concurrency = ["multiprocessing", "thread"]
 sigterm = true
 omit = [
     "/tmp/__autograph_generated_file*.py",
+    # Notebook cells compiled by the Jupyter kernel; deleted before the report.
+    "*/ipykernel_*/*",
     # CI syncs the environment into the workspace, so it would otherwise be measured.
     "*/.venv/*",
     # Synthetic module compiled in-memory by tests/test_log.py; never on disk.

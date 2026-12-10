@@ -576,6 +576,8 @@ They are invoked as subcommands of ``zea convert``
 
     zea convert <dataset> <source> <destination>
 
+Some converters need extra packages; install them with ``pip install 'zea[convert]'``.
+
 **Supported datasets:**
 
 - :mod:`~zea.data.convert.echonet` — **EchoNet-Dynamic**: large-scale cardiac ultrasound video dataset.
@@ -585,7 +587,7 @@ They are invoked as subcommands of ``zea convert``
 - :mod:`~zea.data.convert.mitea` — **MITEA**: 3-D echocardiography with left-ventricle labels derived from cardiac MRI, by default with each volume also resampled onto a polar grid. Access must be requested from the Cardiac Atlas Project.
 - :mod:`~zea.data.convert.mvseg2023` — **MVSeg2023**: 3-D transesophageal echocardiography (TEE) with mitral valve posterior and anterior leaflet segmentations, requires accepting gated access terms on Hugging Face for download option.
 - :mod:`~zea.data.convert.picmus` — **PICMUS**: Plane-wave Imaging Challenge in Medical Ultrasound.
-- :mod:`~zea.data.convert.echoxflow` — **EchoXFlow**: large-scale echocardiography dataset from Oslo University Hospital.
+- :mod:`~zea.data.convert.echoxflow` — **EchoXFlow**: large-scale multi-modality echocardiography dataset from Akershus University Hospital.
 - :mod:`~zea.data.convert.images` — **Custom images**: convert any folder of images or image sequences.
 - **Custom** — any dataset can be converted by following the layout described in the :ref:`data format reference <data-spec>`.
 
