@@ -1,11 +1,11 @@
-"""Convert the STACOM 2011 motion tracking dataset to the zea format.
+"""Convert the 3-D ultrasound of the STACOM 2011 motion tracking challenge to the zea format.
 
 The `STACOM 2011 motion tracking challenge
 <https://www.cardiacatlas.org/motion-tracking-2011-challenge/>`_ (MICCAI 2011) provides
-cardiac MRI and 3-D ultrasound of a dynamic phantom and 15 healthy volunteers, with ground
-truth for myocardial motion tracking. The ultrasound was recorded with a Philips iE33 and
-an X3-1 matrix array as apical full volumes, each stitched from sub-volumes over several
-heartbeats during a breath-hold.
+cardiac MRI and 3-D ultrasound of a dynamic phantom and 15 healthy volunteers, with
+MRI-derived landmarks for myocardial motion tracking. The ultrasound was recorded with a
+Philips iE33 and an X3-1 matrix array as apical full volumes, each stitched from sub-volumes
+over several heartbeats during a breath-hold.
 
 This converter only takes the **3-D ultrasound**, one heartbeat per case, and writes each
 case to its own zea HDF5 file. Each file holds:
