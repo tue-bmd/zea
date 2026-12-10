@@ -1,0 +1,1 @@
+- (Breaking) The scan conversion functions and :class:`zea.ops.ScanConvert` return ``xlims`` / ``ylims`` / ``zlims`` instead of ``x_lim`` / ``y_lim`` / ``z_lim``, matching the rest of zea (:gh:`757` by :user:`tristan-deep`)
