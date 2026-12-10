@@ -3,6 +3,7 @@
 import importlib
 import importlib.util
 import json
+import multiprocessing
 import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
@@ -201,8 +202,13 @@ def _bootstrap_backend():
 
     backend, origin, source = _select_backend()
 
-    # No printing when using --help flag
-    silence_help = "-h" in sys.argv[1:] or "--help" in sys.argv[1:]
+    # No printing with --help, or in worker processes, which re-import zea when spawned
+    # (macOS, Windows). Checks the name: parent_process() is not yet set at import time.
+    silence_help = (
+        "-h" in sys.argv[1:]
+        or "--help" in sys.argv[1:]
+        or multiprocessing.current_process().name != "MainProcess"
+    )
 
     # Keras was first: it already resolved its backend, so zea must defer to it. What zea
     # selected can no longer take effect, so validate the backend that is actually running
