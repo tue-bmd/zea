@@ -25,11 +25,12 @@ from zea.cli_args import (
     DataPathsArgs,
     ProcessArgs,
     ToolsArgs,
+    _EchoXFlow,
     resolve_device,
 )
 
 # subcommands that don't require a device
-_NO_DEVICE_FNS = [DataArgs, DataPathsArgs, ToolsArgs]
+_NO_DEVICE_FNS = [DataArgs, DataPathsArgs, ToolsArgs, _EchoXFlow]
 
 
 @dataclass
