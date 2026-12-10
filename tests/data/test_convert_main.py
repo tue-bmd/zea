@@ -13,6 +13,7 @@ from zea.data.convert.__main__ import (
     _Camus,
     _Cetus,
     _Mitea,
+    _Mvseg2023,
     _Echonet,
     _Echo3D,
     _EchonetLVH,
@@ -38,6 +39,7 @@ def parse_args(argv):
         ("camus", _Camus),
         ("cetus", _Cetus),
         ("mitea", _Mitea),
+        ("mvseg2023", _Mvseg2023),
         ("echo3d", _Echo3D),
         ("picmus", _Picmus),
         ("verasonics", _Verasonics),
@@ -220,6 +222,46 @@ def test_echoxflow_flags():
     assert args.overwrite is True
 
 
+# ── mvseg2023 ────────────────────────────────────────────────────────────────
+
+
+def test_mvseg2023_defaults():
+    args = parse_args(["mvseg2023", "src", "dst"])
+    assert args.download is False
+    assert args.splits is None
+    assert args.no_hyperthreading is False
+    assert args.polar_shape == (208, 128, 128)
+    assert args.no_polar is False
+    assert args.tte_orientation is False
+
+
+def test_mvseg2023_flags():
+    args = parse_args(
+        [
+            "mvseg2023",
+            "src",
+            "dst",
+            "--download",
+            "--splits",
+            "train",
+            "val",
+            "--no-hyperthreading",
+            "--polar-shape",
+            "64",
+            "32",
+            "32",
+            "--no-polar",
+            "--tte-orientation",
+        ]
+    )
+    assert args.download is True
+    assert args.splits == ["train", "val"]
+    assert args.no_hyperthreading is True
+    assert args.polar_shape == (64, 32, 32)
+    assert args.no_polar is True
+    assert args.tte_orientation is True
+
+
 # ── dispatch (.run() forwards the parsed args to the right converter) ──────────
 
 
@@ -230,6 +272,7 @@ def test_echoxflow_flags():
         ("camus", "zea.data.convert.camus.convert_camus", _Camus),
         ("cetus", "zea.data.convert.cetus.convert_cetus", _Cetus),
         ("mitea", "zea.data.convert.mitea.convert_mitea", _Mitea),
+        ("mvseg2023", "zea.data.convert.mvseg2023.convert_mvseg2023", _Mvseg2023),
         ("echo3d", "zea.data.convert.echo3d.convert_echo3d", _Echo3D),
         ("picmus", "zea.data.convert.picmus.convert_picmus", _Picmus),
         ("verasonics", "zea.data.convert.verasonics.convert_verasonics", _Verasonics),

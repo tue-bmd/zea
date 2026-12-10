@@ -813,6 +813,37 @@ class _Mitea:
 
 
 @dataclass
+class _Mvseg2023:
+    """Convert MVSeg2023 dataset (3-D TEE mitral valve segmentation)."""
+
+    src: tyro.conf.Positional[Path]
+    """Folder holding extracted train/val/test subfolders and/or zip archives, or the download
+    target directory when --download is set."""
+    dst: tyro.conf.Positional[Path]
+    """Destination folder path."""
+    download: bool = False
+    """Download train.zip, val.zip, and test.zip from Hugging Face (pcarnahan/MVSeg2023).
+    Requires accepting the dataset's gated terms and logging in with `hf auth login`."""
+    splits: list[str] | None = None
+    """Subset of splits to convert (e.g. train val). Defaults to all (train, val, test)."""
+    no_hyperthreading: bool = False
+    """Disable hyperthreading for multiprocessing."""
+    polar_shape: tuple[int, int, int] = (208, 128, 128)
+    """Shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes stored as
+    image_polar."""
+    no_polar: bool = False
+    """Store only the Cartesian volumes, without the polar volumes (image_polar)."""
+    tte_orientation: bool = False
+    """Rotate Cartesian image and segmentation 180 degrees around the y axis so the heart
+    matches apical TTE orientation (automatically disables image_polar)."""
+
+    def run(self):
+        from zea.data.convert.mvseg2023 import convert_mvseg2023
+
+        convert_mvseg2023(self)
+
+
+@dataclass
 class _Echo3D:
     """Convert EchoNet 3D-echo dataset (3-D+t echocardiography DICOMs with ECG)."""
 
@@ -982,6 +1013,7 @@ ConvertDataset = Union[
     Annotated[_Camus, tyro.conf.subcommand("camus")],
     Annotated[_Cetus, tyro.conf.subcommand("cetus")],
     Annotated[_Mitea, tyro.conf.subcommand("mitea")],
+    Annotated[_Mvseg2023, tyro.conf.subcommand("mvseg2023")],
     Annotated[_Echo3D, tyro.conf.subcommand("echo3d")],
     Annotated[_Picmus, tyro.conf.subcommand("picmus")],
     Annotated[_Verasonics, tyro.conf.subcommand("verasonics")],
