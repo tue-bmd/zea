@@ -67,7 +67,7 @@ display-headless = ["opencv-python-headless>=4"]
 models = ["onnxruntime>=1.15"]
 app = ["gradio>=6.0"]
 # dataset converters (`zea convert`)
-convert = ["simpleitk>=2.2.1"]
+convert = ["simpleitk>=2.2.1", "pydicom>=3.0"]
 # Unpinned extras for `pip install zea[backends]`; development uses the pinned
 # jax-*/torch-*/tf-* dependency-groups below instead.
 # TensorFlow only ships Keras 3 from 2.16.1 onwards; older versions pin keras <3.
@@ -87,7 +87,7 @@ zea = "zea.__main__:main"
 # uv installs `dev` by default; lean envs opt out with --no-default-groups /
 # --only-group (readthedocs: UV_NO_DEFAULT_GROUPS, set in its dashboard).
 [dependency-groups]
-lint = ["ruff==0.17.6", "ty==0.0.113"]
+lint = ["ruff==0.17.6", "ty==1.2.0"]
 tests = [
     "pytest>=9.0.3",
     "papermill>=2.4",

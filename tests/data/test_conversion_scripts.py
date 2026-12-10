@@ -3,11 +3,13 @@
 import csv
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import types
 import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -66,6 +68,8 @@ def run_subprocess(cmd, **kwargs):
         "camus",
         "cetus",
         "mitea",
+        "mvseg2023",
+        "echo3d",
         "picmus",
         "verasonics",
         "us4us",
@@ -154,6 +158,10 @@ def create_test_data_for_dataset(dataset, src):
         extra_args = create_cetus_test_data(src)
     elif dataset == "mitea":
         extra_args = create_mitea_test_data(src)
+    elif dataset == "mvseg2023":
+        extra_args = create_mvseg2023_test_data(src)
+    elif dataset == "echo3d":
+        extra_args = create_echo3d_test_data(src)
     elif dataset == "picmus":
         create_picmus_test_data(src)
     elif dataset == "verasonics":
@@ -187,6 +195,10 @@ def verify_converted_test_dataset(dataset, src, dst):
         verify_converted_cetus_test_data(dst)
     elif dataset == "mitea":
         verify_converted_mitea_test_data(dst)
+    elif dataset == "mvseg2023":
+        verify_converted_mvseg2023_test_data(dst)
+    elif dataset == "echo3d":
+        verify_converted_echo3d_test_data(dst)
     elif dataset == "picmus":
         verify_converted_picmus_test_data(dst)
     elif dataset == "verasonics":
@@ -526,12 +538,12 @@ def write_cetus_test_volume(path, rng):
 
 
 def read_polar_geometry(f):
-    """``custom/polar_geometry`` of a converted CETUS file: the ranges and apex as float64
-    arrays, and ``sector_type`` as a string."""
+    """``custom/polar_geometry`` of a converted file: numeric elements as float64 arrays, text
+    elements (such as ``sector_type``) as strings."""
     geometry = {}
     for element in f.custom["polar_geometry"]:
-        if element.name == "sector_type":
-            data = element.data
+        data = element.data
+        if isinstance(data, (bytes, str)) or np.asarray(data).dtype.kind in "OSU":
             geometry[element.name] = data.decode() if isinstance(data, bytes) else str(data)
         else:
             geometry[element.name] = np.asarray(element.data, dtype=np.float64)
@@ -615,6 +627,198 @@ def create_mitea_test_data(src):
         "MITEA_001",
         "--polar-shape",
         *map(str, MITEA_TEST_POLAR_SHAPE),
+    ]
+
+
+# Synthetic MVSeg2023 volume: stored depth-first (z, x, y) with anisotropic spacing in mm
+# and zeros outside the pyramidal 3-D TEE sector.
+MVSEG2023_TEST_SHAPE = (48, 36, 44)  # (z, x, y) in NumPy order
+MVSEG2023_TEST_SPACING_MM = (0.25, 0.55, 0.35)
+MVSEG2023_TEST_FRUSTUM = {
+    "apex": (-20.0, 18.0, 22.0),  # (z, x, y) voxel index
+    "lateral_angle_limits": (-0.4, 0.4),
+    "elevation_angle_limits": (-0.38, 0.38),
+    "r_max": 15.5,  # mm
+}
+MVSEG2023_TEST_POLAR_SHAPE = (24, 12, 12)
+
+
+def write_mvseg2023_test_volume(folder, case_id, rng, suffix=".nii.gz"):
+    """Write a synthetic MVSeg2023 ``<case_id>-US`` and ``<case_id>-label`` NIfTI pair."""
+    folder.mkdir(parents=True, exist_ok=True)
+    sector = make_frustum_mask(
+        MVSEG2023_TEST_SHAPE,
+        MVSEG2023_TEST_FRUSTUM["apex"],
+        MVSEG2023_TEST_FRUSTUM["lateral_angle_limits"],
+        MVSEG2023_TEST_FRUSTUM["elevation_angle_limits"],
+        MVSEG2023_TEST_FRUSTUM["r_max"],
+        spacing=MVSEG2023_TEST_SPACING_MM,
+    )
+    vol = np.zeros(MVSEG2023_TEST_SHAPE, dtype=np.uint8)
+    vol[sector] = rng.integers(1, 200, sector.sum(), dtype=np.uint8)
+
+    # Synthetic mitral valve leaflets: 1 = posterior, 2 = anterior
+    z, x, y = np.meshgrid(*[np.arange(n) for n in MVSEG2023_TEST_SHAPE], indexing="ij")
+    label = np.zeros(MVSEG2023_TEST_SHAPE, dtype=np.uint8)
+    band = (z >= 14) & (z <= 22) & (np.abs(y - 22) <= 6)
+    label[band & (x >= 10) & (x <= 16)] = 1
+    label[band & (x >= 19) & (x <= 26)] = 2
+
+    for array, tag in ((vol, "US"), (label, "label")):
+        image = sitk.GetImageFromArray(array)
+        # SimpleITK spacing is (x, y, z), the reverse of NumPy (z, x, y).
+        image.SetSpacing(MVSEG2023_TEST_SPACING_MM[::-1])
+        sitk.WriteImage(image, str(folder / f"{case_id}-{tag}{suffix}"))
+
+
+def create_mvseg2023_test_data(src):
+    """Create MVSeg2023-like test data with both an extracted split and a zip archive."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    write_mvseg2023_test_volume(src / "train", "train_001", rng)
+    write_mvseg2023_test_volume(src / "train", "train_002", rng)
+
+    # Package val split as val.zip (with top-level val/ directory, matching Hugging Face)
+    val_stage = src / "_val_stage"
+    write_mvseg2023_test_volume(val_stage / "val", "val_001", rng)
+    with zipfile.ZipFile(src / "val.zip", "w") as zf:
+        for file_path in sorted((val_stage / "val").iterdir()):
+            zf.write(file_path, arcname=f"val/{file_path.name}")
+    shutil.rmtree(val_stage)
+
+    return [
+        "--no-hyperthreading",
+        "--splits",
+        "train",
+        "val",
+        "--polar-shape",
+        *map(str, MVSEG2023_TEST_POLAR_SHAPE),
+    ]
+
+
+# Synthetic EchoNet 3D-echo DICOMs: the private-tag layout that
+# zea.data.convert.echo3d reads, with a small polar grid.
+ECHO3D_TEST_SOURCE_SHAPE = (40, 14, 10)  # (n_rho, n_phi, n_theta)
+# [rho (mm), phi (rad), theta (rad)] of the first and last samples
+ECHO3D_TEST_BOUNDS = ((1.0, 80.0), (-0.5, 0.5), (-0.35, 0.35))
+ECHO3D_TEST_POLAR_SHAPE = (24, 12, 10)
+
+
+def write_echo3d_test_volume(
+    path, n_frames=3, ecg=True, r_waves=(1,), compression="ZLib", corrupt_header=False
+):
+    """Write an EchoNet 3D-echo-like DICOM to ``path``, with the private tags that
+    zea.data.convert.echo3d reads.
+
+    The volumes are linear in the (rho, phi, theta, t) indices, so that linear interpolation
+    reproduces them exactly: ``4 * i_rho + 2 * i_phi + i_theta + 10 * t`` (uint8). Volume ``t``
+    is recorded at 5 s + 40 ms * t on the scanner clock; the ECG starts 20 ms before the first
+    volume.
+
+    Args:
+        path: Output path.
+        n_frames: Number of volumes.
+        ecg: Add a 1 kHz ECG block that starts before the first volume.
+        r_waves: ECG sample indices flagged as R-wave triggers.
+        compression: Value of the compression tag (only "ZLib" can be read).
+        corrupt_header: Make the frame header table disagree with the frames.
+    """
+    pydicom = pytest.importorskip("pydicom")
+    from pydicom.dataset import Dataset, FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+
+    t0_us, frame_step_us, ecg_lead_us = 5_000_000, 40_000, 20_000
+
+    def data_block(packets):
+        """Packet count, the packet offsets, then the packets."""
+        offsets = 8 + 4 * len(packets) + np.cumsum([0] + [len(p) for p in packets[:-1]])
+        return struct.pack(f"<II{len(packets)}I", 0, len(packets), *offsets) + b"".join(packets)
+
+    n_rho, n_phi, n_theta = ECHO3D_TEST_SOURCE_SHAPE
+    stride = (n_theta + 1, n_phi + 2, n_rho + 4)  # padded (theta, phi, rho), as in real files
+    i_rho, i_phi, i_theta = np.meshgrid(
+        np.arange(n_rho), np.arange(n_phi), np.arange(n_theta), indexing="ij"
+    )
+    headers, frames = [], []
+    for t in range(n_frames):
+        volume = (4 * i_rho + 2 * i_phi + i_theta + 10 * t).astype(np.uint8)
+        time_us = t0_us + t * frame_step_us
+        header = struct.pack("<I", time_us) + bytes(28)
+        padded = np.zeros(stride, np.uint8)
+        padded[:n_theta, :n_phi, :n_rho] = volume.transpose(2, 1, 0)
+        frames.append(header + zlib.compress(padded.tobytes()))
+        headers.append(header)
+    header_table = b"".join(headers)
+    if corrupt_header:
+        header_table = bytes(32) + header_table[32:]
+
+    def item(**elements):
+        ds = Dataset()
+        for element, (vr, value) in elements.items():
+            ds.add_new((0x200D, int(element[1:], 16)), vr, value)
+        return ds
+
+    volume_block = item(
+        x3CFA=("LO", compression),
+        x3CF3=("OB", data_block(frames)),
+        x3CFB=("OB", header_table),
+    )
+    blocks = [
+        item(x300D=("LO", "UDM_USD_DATATYPE_OTHER")),
+        item(x300D=("LO", "UDM_USD_DATATYPE_3D"), x3CF1=("SQ", Sequence([volume_block]))),
+    ]
+    if ecg:
+        duration_us = (n_frames - 1) * frame_step_us + 2 * ecg_lead_us
+        packets = []
+        for i in range(duration_us // 1000):
+            header = bytearray(32)
+            header[:4] = struct.pack("<I", t0_us - ecg_lead_us + 1000 * i)
+            header[14] = 192 if i in r_waves else 0
+            packets.append(bytes(header) + struct.pack("<h", 100 * i - 3000) * 16 + bytes(64))
+        physio_block = item(x3CF3=("OB", data_block(packets)))
+        blocks.append(
+            item(
+                x300D=("LO", "UDM_USD_DATATYPE_DIN_PHYSIO"),
+                x3CF1=("SQ", Sequence([physio_block])),
+            )
+        )
+
+    ds = Dataset()
+    ds.Manufacturer = "Philips Medical Systems"
+    ds.ManufacturerModelName = "EPIQ CVx"
+    ds.TransducerData = ["X5_1", "56522", ""]
+    ds.HeartRate = "61"
+    ds.add_new((0x200D, 0x3CF5), "SQ", Sequence(blocks))
+    key = 0x5A5A  # the shape tags are XOR-obfuscated with their last entry
+    for tag, (n_r, n_p, n_t) in ((0x3315, (n_rho, n_phi, n_theta)), (0x3316, stride[::-1])):
+        ds.add_new((0x200D, tag), "UL", [n_r ^ key, n_p ^ key, n_t ^ key, key])
+    flat_bounds = np.array(ECHO3D_TEST_BOUNDS, dtype=np.float64).ravel()
+    for tag, value in zip((0x3102, 0x3103, 0x3104, 0x3105, 0x3203, 0x3204), flat_bounds):
+        ds.add_new((0x200D, tag), "FD", float(value))
+
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.file_meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.3.1"
+    ds.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    pydicom.dcmwrite(path, ds, enforce_file_format=True)
+
+
+def create_echo3d_test_data(src):
+    """EchoNet 3D-echo-like test data as in dataset.zip: a dataset/ folder with recordings of
+    persons A and B, plus a macOS resource fork in __MACOSX that must be skipped."""
+    write_echo3d_test_volume(src / "dataset" / "A_0.dcm")
+    write_echo3d_test_volume(src / "dataset" / "A_1.dcm", n_frames=2, ecg=False)
+    write_echo3d_test_volume(src / "dataset" / "B_0.dcm")
+    (src / "__MACOSX" / "dataset").mkdir(parents=True)
+    (src / "__MACOSX" / "dataset" / "._A_0.dcm").write_bytes(b"not a dicom")
+    # Only convert person A, to cover --persons
+    return [
+        "--no-hyperthreading",
+        "--persons",
+        "A",
+        "--polar-shape",
+        *map(str, ECHO3D_TEST_POLAR_SHAPE),
     ]
 
 
@@ -1025,6 +1229,129 @@ def verify_converted_mitea_test_data(dst):
 
         assert f.metadata.subject.id == "MITEA_001"
         assert "healthy" in f.metadata.text_report
+
+
+def verify_converted_mvseg2023_test_data(dst):
+    """Verify MVSeg2023 conversion: split subfolders, anisotropic spacing, leaflets, and polar."""
+    train_files = sorted(f.name for f in (dst / "train").glob("*.hdf5"))
+    val_files = sorted(f.name for f in (dst / "val").glob("*.hdf5"))
+    assert train_files == ["train_001.hdf5", "train_002.hdf5"]
+    assert val_files == ["val_001.hdf5"]
+    assert "zea_repo_id: local/mvseg2023" in (dst / "README.md").read_text()
+
+    with File(dst / "val" / "val_001.hdf5", "r") as f:
+        f.validate()
+        image = f.data.image.values[:]
+        assert image.shape == (1, *MVSEG2023_TEST_SHAPE)
+        assert image.min() == -60.0
+
+        seg = f.data.segmentation.values[:]
+        assert seg.shape == (*image.shape, 2)
+        labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.data.segmentation.labels[:]
+        ]
+        assert labels == ["posterior_leaflet", "anterior_leaflet"]
+        assert seg[..., 0].any() and seg[..., 1].any()
+        assert not (seg[..., 0] & seg[..., 1]).any()
+
+        # Coordinates are [x, y, z] in metres with anisotropic spacing matching the NIfTI header.
+        coordinates = f.data.image.coordinates[:]
+        dz_m, dx_m, dy_m = [s * 1e-3 for s in MVSEG2023_TEST_SPACING_MM]
+        np.testing.assert_allclose(
+            coordinates[1, 0, 0] - coordinates[0, 0, 0], [0, 0, dz_m], atol=1e-7
+        )
+        np.testing.assert_allclose(
+            coordinates[0, 1, 0] - coordinates[0, 0, 0], [dx_m, 0, 0], atol=1e-7
+        )
+        np.testing.assert_allclose(
+            coordinates[0, 0, 1] - coordinates[0, 0, 0], [0, dy_m, 0], atol=1e-7
+        )
+
+        polar = f.data.image_polar.values[:]
+        assert polar.shape == (1, *MVSEG2023_TEST_POLAR_SHAPE)
+        assert np.mean(polar <= -60) < 0.05
+        geometry = read_polar_geometry(f)
+        assert geometry["sector_type"] == "pyramid"
+        # Anisotropic lateral spacing (0.55 mm vs 0.25 mm axial) discretizes the straight edge by
+        # ~0.5 lateral voxel, shifting the extrapolated z-apex by ~2.5 axial voxels (~0.6 mm).
+        np.testing.assert_allclose(geometry["apex"], MVSEG2023_TEST_FRUSTUM["apex"], atol=3.0)
+        np.testing.assert_allclose(
+            geometry["lateral_angle_limits"],
+            MVSEG2023_TEST_FRUSTUM["lateral_angle_limits"],
+            atol=0.05,
+        )
+
+        assert f.metadata.subject.id == "val_001"
+        assert f.metadata.annotations.anatomy == "heart"
+        assert f.metadata.annotations.view == "mid_esophageal_tee"
+        ann_labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.metadata.annotations.label[:]
+        ]
+        assert ann_labels == ["ED"]
+
+
+def echo3d_expected_db(coordinates, frame, scanner_orientation=True):
+    """dB values that the converter must store at ``coordinates`` for the volumes of
+    :func:`write_echo3d_test_volume`, and where the samples lie inside the sector, derived here
+    from the scanner's geometry rather than from the converter."""
+    x, y, z = np.moveaxis(coordinates.astype(np.float64), -1, 0)
+    if scanner_orientation:
+        x, y = -x, -y
+    rho = np.sqrt(x**2 + y**2 + z**2)
+    phi = np.arctan2(x, z)
+    # At the apex (rho = 0) the angles are undefined: the converter uses the central beam.
+    theta = np.arcsin(np.divide(y, rho, out=np.zeros_like(rho), where=rho > 0))
+    indices = []
+    valid = np.ones(rho.shape, bool)
+    for q, (lo, hi), n in zip(
+        (rho * 1e3, phi, theta), ECHO3D_TEST_BOUNDS, ECHO3D_TEST_SOURCE_SHAPE
+    ):
+        i = (q - lo) / (hi - lo) * (n - 1)
+        valid &= (i >= -0.5) & (i <= n - 0.5)
+        indices.append(np.clip(i, 0, n - 1))
+    value = 4 * indices[0] + 2 * indices[1] + indices[2] + 10 * frame
+    return np.where(valid, value * 60 / 255 - 60, -60.0), valid
+
+
+def verify_converted_echo3d_test_data(dst):
+    """Verify the EchoNet 3D-echo conversion: one folder per selected person, values that
+    follow the scanner's geometry, volume times, ECG and the dataset card."""
+    files = sorted(f.relative_to(dst).as_posix() for f in dst.rglob("*.hdf5"))
+    assert files == ["A/A_0.hdf5", "A/A_1.hdf5"]
+    assert "zea_repo_id: local/echo3d" in (dst / "README.md").read_text()
+
+    with File(dst / "A" / "A_0.hdf5", "r") as f:
+        f.validate()
+        values = f.data.image_polar.values[:]
+        assert values.shape == (3, *ECHO3D_TEST_POLAR_SHAPE)
+        coordinates = f.data.image_polar.coordinates[:]
+        for t in range(3):
+            expected, valid = echo3d_expected_db(coordinates, t)
+            np.testing.assert_allclose(values[t], expected, atol=1e-3)
+        np.testing.assert_array_equal(f["custom/polar_geometry/valid_mask"][:], valid)
+        assert 0.5 < valid.mean() < 1
+
+        # Volumes 40 ms apart; the ECG starts 20 ms before the first (write_echo3d_test_volume).
+        np.testing.assert_allclose(f.data.image_polar.timestamps[:], [0.0, 0.04, 0.08], atol=1e-6)
+        assert f.metadata.ecg.sampling_frequency[()] == 1000
+        np.testing.assert_allclose(f.metadata.ecg.start_time_offset[()], -0.02, atol=1e-6)
+        assert f.metadata.ecg.samples[:2].tolist() == [-3000, -2900]
+        np.testing.assert_allclose(f["custom/physio/ecg_r_wave_times"][:], [-0.019], atol=1e-6)
+
+        geometry = read_polar_geometry(f)
+        np.testing.assert_allclose(geometry["rlims"], [1e-3, 80e-3], rtol=1e-6)
+        np.testing.assert_allclose(geometry["lateral_angle_limits"], [-0.5, 0.5], atol=1e-6)
+        elevation = np.arctan(np.tan(0.35) / np.cos(0.5))  # widest at the lateral edges
+        np.testing.assert_allclose(
+            geometry["elevation_angle_limits"], [-elevation, elevation], atol=1e-5
+        )
+        assert f.metadata.subject.id == "A"
+        assert str(f.probe.name) == "X5_1"
+
+    with File(dst / "A" / "A_1.hdf5", "r") as f:
+        assert f.data.image_polar.values.shape[0] == 2
+        assert "metadata/ecg" not in f
+        assert "custom/physio" not in f
 
 
 def verify_converted_picmus_test_data(dst):
@@ -2567,6 +2894,392 @@ def test_mitea_output_folder_ownership_and_overwrite(tmp_path):
     with pytest.raises(ValueError):
         process_mitea(src / "images" / "MITEA_001_scan1_ED.nii.gz", output, overwrite=True)
     assert output.read_bytes() == before
+
+
+def test_mvseg2023_tte_orientation_rotates_volume_and_labels(tmp_path):
+    """--tte-orientation applies a 180-degree proper rotation around y to image, segmentation,
+    and coordinates, and stores Cartesian-only output without image_polar."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023, process_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+
+    native_dst = tmp_path / "native"
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=native_dst,
+            splits=["train"],
+            no_polar=True,
+            no_hyperthreading=True,
+        )
+    )
+
+    tte_dst = tmp_path / "tte"
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=tte_dst,
+            splits=["train"],
+            tte_orientation=True,
+            no_hyperthreading=True,
+        )
+    )
+
+    with (
+        File(native_dst / "train" / "train_001.hdf5", "r") as f_nat,
+        File(tte_dst / "train" / "train_001.hdf5", "r") as f_tte,
+    ):
+        f_tte.validate()
+        assert f_nat.metadata.annotations.view == "mid_esophageal_tee"
+        assert f_tte.metadata.annotations.view == "mid_esophageal_tee_tte_oriented"
+        assert "image_polar" not in f_tte["data"]
+        assert len(f_tte.custom) == 0
+
+        np.testing.assert_array_equal(
+            f_tte.data.image.values[:], f_nat.data.image.values[:][:, ::-1, ::-1, :]
+        )
+        np.testing.assert_array_equal(
+            f_tte.data.segmentation.values[:],
+            f_nat.data.segmentation.values[:][:, ::-1, ::-1, :, :],
+        )
+
+        coords_nat = f_nat.data.image.coordinates[:]
+        coords_tte = f_tte.data.image.coordinates[:]
+        np.testing.assert_allclose(coords_tte[..., 0], -coords_nat[::-1, ::-1, :, 0], atol=1e-6)
+        np.testing.assert_allclose(coords_tte[..., 1], coords_nat[::-1, ::-1, :, 1], atol=1e-6)
+        np.testing.assert_allclose(coords_tte[..., 2], -coords_nat[::-1, ::-1, :, 2], atol=1e-6)
+
+    # Same-orientation reruns skip cleanly; opposite-orientation reruns fail without overwriting.
+    native_bytes = (native_dst / "train" / "train_001.hdf5").read_bytes()
+    tte_bytes = (tte_dst / "train" / "train_001.hdf5").read_bytes()
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=native_dst, splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=tte_dst, splits=["train"], tte_orientation=True, no_hyperthreading=True
+        )
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 1 MVSeg2023 files failed"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src,
+                dst=native_dst,
+                splits=["train"],
+                tte_orientation=True,
+                no_hyperthreading=True,
+            )
+        )
+    with pytest.raises(RuntimeError, match=r"1 of 1 MVSeg2023 files failed"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src, dst=tte_dst, splits=["train"], no_polar=True, no_hyperthreading=True
+            )
+        )
+    assert (native_dst / "train" / "train_001.hdf5").read_bytes() == native_bytes
+    assert (tte_dst / "train" / "train_001.hdf5").read_bytes() == tte_bytes
+
+    with pytest.raises(
+        ValueError, match="tte_orientation=True cannot be combined with polar_shape"
+    ):
+        process_mvseg2023(
+            src / "train" / "train_001-US.nii.gz",
+            tmp_path / "bad.hdf5",
+            polar_shape=(16, 8, 8),
+            tte_orientation=True,
+        )
+
+
+def test_mvseg2023_no_polar_missing_and_mismatched_labels(tmp_path, attach_caplog):
+    """--no-polar stores only the Cartesian volume, a volume without a label is converted
+    without a segmentation, mismatched labels fail that file, and invalid splits raise."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    write_mvseg2023_test_volume(src / "train", "train_001", rng, suffix=".nii")
+    write_mvseg2023_test_volume(src / "train", "train_002", rng)
+    write_mvseg2023_test_volume(src / "train", "train_003", rng)
+
+    (src / "train" / "train_002-label.nii.gz").unlink()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "train" / "train_003-label.nii.gz"),
+    )
+
+    with pytest.raises(ValueError, match="Invalid split"):
+        convert_mvseg2023(types.SimpleNamespace(src=src, dst=tmp_path / "bad", splits=["dev"]))
+
+    args = types.SimpleNamespace(
+        src=src,
+        dst=tmp_path / "dst",
+        splits=["train"],
+        no_polar=True,
+        no_hyperthreading=True,
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 3 MVSeg2023 files failed.*train_003-US\.nii\.gz"):
+        convert_mvseg2023(args)
+
+    with File(tmp_path / "dst" / "train" / "train_001.hdf5", "r") as f:
+        assert "image_polar" not in f["data"] and "segmentation" in f["data"]
+        assert len(f.custom) == 0
+    with File(tmp_path / "dst" / "train" / "train_002.hdf5", "r") as f:
+        assert "segmentation" not in f["data"]
+    assert any("No label for train_002-US.nii.gz" in r.getMessage() for r in attach_caplog.records)
+    assert "zea_repo_id: local/mvseg2023" in (tmp_path / "dst" / "README.md").read_text()
+
+
+def test_mvseg2023_output_folder_ownership_and_overwrite(tmp_path):
+    """MVSeg2023 refuses another dataset's folder, CETUS refuses to upload an MVSeg2023 folder,
+    a failed overwrite keeps the existing file, and parse_name validates filenames."""
+    from zea.data.convert.cetus import _HF_REPO_ID as CETUS_REPO_ID
+    from zea.data.convert.mvseg2023 import convert_mvseg2023, parse_name, process_mvseg2023
+    from zea.data.convert.utils import require_output_dir_ownership
+
+    assert parse_name("train_001-US.nii.gz") == ("train_001", ".nii.gz")
+    assert parse_name("val_001-US.nii") == ("val_001", ".nii")
+    for bad_name in ("-US.nii.gz", "train_001-label.nii.gz", "train_001.nii.gz"):
+        with pytest.raises(ValueError):
+            parse_name(bad_name)
+
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+
+    cetus_dst = tmp_path / "cetus"
+    cetus_dst.mkdir()
+    (cetus_dst / "README.md").write_text(f"---\nzea_repo_id: {CETUS_REPO_ID}\n---\n")
+    with pytest.raises(FileExistsError, match="different dataset"):
+        convert_mvseg2023(types.SimpleNamespace(src=src, dst=cetus_dst, no_polar=True))
+    assert not (cetus_dst / "train").exists()
+
+    dst = tmp_path / "dst"
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=dst, splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    with pytest.raises(ValueError, match="does not declare"):
+        require_output_dir_ownership(dst, CETUS_REPO_ID)
+
+    output = dst / "train" / "train_001.hdf5"
+    before = output.read_bytes()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "train" / "train_001-label.nii.gz"),
+    )
+    with pytest.raises(ValueError):
+        process_mvseg2023(src / "train" / "train_001-US.nii.gz", output, overwrite=True)
+    assert output.read_bytes() == before
+
+
+def test_mvseg2023_rejects_partial_zip_extraction(tmp_path):
+    """When <split>.zip is present, a partial extracted folder without .fully_unzipped is
+    rejected rather than silently reused; manually extracted folders without a zip still work."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    stage = tmp_path / "stage"
+    write_mvseg2023_test_volume(stage / "train", "train_001", rng)
+    write_mvseg2023_test_volume(stage / "train", "train_002", rng)
+
+    src.mkdir()
+    with zipfile.ZipFile(src / "train.zip", "w") as zf:
+        for file_path in sorted((stage / "train").iterdir()):
+            zf.write(file_path, arcname=f"train/{file_path.name}")
+
+    # Simulate an interrupted unzip: only train_001 exists and no .fully_unzipped marker.
+    partial_dir = src / "train" / "train"
+    partial_dir.mkdir(parents=True)
+    for tag in ("US", "label"):
+        shutil.copy(stage / "train" / f"train_001-{tag}.nii.gz", partial_dir)
+
+    with pytest.raises(ValueError, match="fully_unzipped"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src,
+                dst=tmp_path / "dst",
+                splits=["train"],
+                no_polar=True,
+                no_hyperthreading=True,
+            )
+        )
+
+    # Without the zip archive, a manually extracted folder is still accepted.
+    (src / "train.zip").unlink()
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=tmp_path / "dst", splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    assert (tmp_path / "dst" / "train" / "train_001.hdf5").exists()
+
+
+def test_mvseg2023_polar_and_edge_cases(tmp_path, monkeypatch, attach_caplog):
+    """Cover light-test polar conversion, download hook, and input/existing-file edge cases."""
+    from zea.data.convert import mvseg2023
+
+    # Missing source directory and empty source directory both raise FileNotFoundError.
+    with pytest.raises(FileNotFoundError, match="Source folder does not exist"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=tmp_path / "missing", dst=tmp_path / "dst", no_polar=True)
+        )
+
+    empty_src = tmp_path / "empty_src"
+    empty_src.mkdir()
+    with pytest.raises(FileNotFoundError, match="No MVSeg2023 split folders"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=empty_src, dst=tmp_path / "dst", no_polar=True)
+        )
+
+    # Invalid polar_shape raises ValueError.
+    with pytest.raises(ValueError, match="polar_shape must be three sizes"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=empty_src, dst=tmp_path / "dst", polar_shape=(1, 8, 8))
+        )
+
+    # Split folder with only non-NIfTI *-US.nii* files logs and returns early.
+    bad_src = tmp_path / "bad_src"
+    (bad_src / "train").mkdir(parents=True)
+    (bad_src / "train" / "bad-US.nii.bak").touch()
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(src=bad_src, dst=tmp_path / "dst", splits=["train"], no_polar=True)
+    )
+    assert any("No MVSeg2023 files found" in r.getMessage() for r in attach_caplog.records)
+
+    # Polar conversion + missing split warning + --download dispatch.
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+    download_calls = []
+    monkeypatch.setattr(
+        mvseg2023,
+        "download_mvseg2023",
+        lambda dest, splits: download_calls.append((dest, splits)) or dest,
+    )
+    polar_dst = tmp_path / "polar_dst"
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=polar_dst,
+            download=True,
+            splits=["train", "val"],
+            polar_shape=MVSEG2023_TEST_POLAR_SHAPE,
+            no_hyperthreading=True,
+        )
+    )
+    assert download_calls == [(src, ("train", "val"))]
+    assert any("Split 'val' not found" in r.getMessage() for r in attach_caplog.records)
+    with File(polar_dst / "train" / "train_001.hdf5", "r") as f:
+        assert f.data.image_polar.values.shape == (1, *MVSEG2023_TEST_POLAR_SHAPE)
+
+    # tte_orientation with no_polar=True skips the auto-disable log and succeeds.
+    attach_caplog.clear()
+    tte_dst = tmp_path / "tte_dst"
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=tte_dst,
+            splits=["train"],
+            tte_orientation=True,
+            no_polar=True,
+            no_hyperthreading=True,
+        )
+    )
+    assert not any("--tte-orientation stores" in r.getMessage() for r in attach_caplog.records)
+
+    # Existing output without orientation metadata is rejected on rerun.
+    incomplete_h5 = tmp_path / "no_view.hdf5"
+    File.create(
+        path=incomplete_h5,
+        data={"image": {"values": np.zeros((1, 4, 4, 4), dtype=np.float32)}},
+        probe={"name": "generic"},
+    )
+    with pytest.raises(ValueError, match="incompatible"):
+        mvseg2023.process_mvseg2023(
+            src / "train" / "train_001-US.nii.gz", incomplete_h5, polar_shape=None
+        )
+
+
+def test_echo3d_native_orientation(tmp_path):
+    """--native-orientation keeps the DICOM's axes."""
+    from zea.data.convert.echo3d import process_echo3d
+
+    source = tmp_path / "A_0.dcm"
+    write_echo3d_test_volume(source)
+    native = tmp_path / "native.hdf5"
+    process_echo3d(source, native, (20, 10, 8), scanner_orientation=False)
+    with File(native, "r") as f:
+        expected, _ = echo3d_expected_db(
+            f.data.image_polar.coordinates[:], 0, scanner_orientation=False
+        )
+        np.testing.assert_allclose(f.data.image_polar.values[0], expected, atol=1e-3)
+        assert f["custom/polar_geometry/orientation"][()].decode() == "native"
+
+
+def test_echo3d_conversion_reports_failed_files(tmp_path, attach_caplog):
+    """Unreadable files fail by name after the others are written, and the folder is still
+    marked as EchoNet 3D-echo, so a rerun into it is allowed. A missing source or a bad polar
+    shape fails before any work."""
+    from zea.data.convert.echo3d import convert_echo3d
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_echo3d_test_volume(src / "A_0.dcm")
+    write_echo3d_test_volume(src / "B_0.dcm", corrupt_header=True)
+    write_echo3d_test_volume(src / "C_0.dcm", compression="JPEG")
+    (src / "notes.dcm").write_bytes(b"not an EchoNet 3D-echo file name")
+
+    args = types.SimpleNamespace(src=src, dst=dst, polar_shape=(12, 8, 6), no_hyperthreading=True)
+    with pytest.raises(RuntimeError, match=r"2 of 3 EchoNet 3D-echo files failed.*B_0.*C_0"):
+        convert_echo3d(args)
+    assert (dst / "A" / "A_0.hdf5").exists()
+    assert "zea_repo_id: local/echo3d" in (dst / "README.md").read_text()
+    messages = " ".join(r.getMessage() for r in attach_caplog.records)
+    assert "frame header mismatch" in messages and "only ZLib" in messages
+
+    with pytest.raises(FileNotFoundError, match="--download"):
+        convert_echo3d(types.SimpleNamespace(src=tmp_path / "empty", dst=tmp_path / "out"))
+    with pytest.raises(ValueError, match="polar_shape"):
+        convert_echo3d(types.SimpleNamespace(src=src, dst=tmp_path / "out", polar_shape=(1, 8, 6)))
+
+
+def test_echo3d_rejects_incompatible_existing_output(tmp_path, attach_caplog):
+    """A rerun with the same settings skips the existing file; an existing output written with
+    other settings is rejected instead of silently skipped."""
+    from zea.data.convert.echo3d import convert_echo3d
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_echo3d_test_volume(src / "A_0.dcm")
+    args = types.SimpleNamespace(src=src, dst=dst, polar_shape=(12, 8, 6), no_hyperthreading=True)
+    convert_echo3d(args)
+    convert_echo3d(args)
+    for changed in ({"polar_shape": (16, 8, 6)}, {"native_orientation": True}):
+        with pytest.raises(RuntimeError, match="1 of 1"):
+            convert_echo3d(types.SimpleNamespace(**{**vars(args), **changed}))
+    assert "is incompatible" in " ".join(r.getMessage() for r in attach_caplog.records)
+
+
+def test_echo3d_find_dicoms(tmp_path):
+    """DICOMs are sorted by person and index (A_2 before A_10), and two files with the same
+    name in different folders are an error."""
+    from zea.data.convert.echo3d import find_dicoms
+
+    for rel in ("dataset/A_10.dcm", "dataset/A_2.dcm", "dataset/B_0.dcm"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b"")
+    assert [p.name for p in find_dicoms(tmp_path)] == ["A_2.dcm", "A_10.dcm", "B_0.dcm"]
+    (tmp_path / "copy").mkdir()
+    (tmp_path / "copy" / "B_0.dcm").write_bytes(b"")
+    with pytest.raises(ValueError, match="B_0.dcm is in both"):
+        find_dicoms(tmp_path)
 
 
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])

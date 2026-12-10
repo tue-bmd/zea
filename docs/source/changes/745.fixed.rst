@@ -1,0 +1,1 @@
+- :class:`zea.agent.selection.TaskBasedLines`, :class:`zea.agent.selection.CovarianceSamplingLines` and :func:`zea.display.inverse_scan_convert_2d` now work on the torch backend (:gh:`745` by :user:`tristan-deep`)
