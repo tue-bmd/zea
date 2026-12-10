@@ -364,7 +364,7 @@ def test_worker_processes_do_not_repeat_backend_log(tmp_path):
             """
         )
     )
-    env = {**os.environ, "KERAS_BACKEND": TEST_BACKEND}
+    env = {**os.environ, "KERAS_BACKEND": TEST_BACKEND, "ZEA_LOG_LEVEL": "INFO"}
     result = subprocess.run(
         [sys.executable, str(script)], capture_output=True, text=True, env=env, timeout=300
     )

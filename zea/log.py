@@ -176,7 +176,8 @@ class _ProgressAwareStreamHandler(logging.StreamHandler):
         try:
             msg = self.format(record)
             stream = self.stream
-            if _tqdm_cls._instances:
+            # Older tqdm only creates _instances with the first bar
+            if getattr(_tqdm_cls, "_instances", None):
                 _tqdm_cls.write(msg, file=stream)
                 return
             if _active_progress:
