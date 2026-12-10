@@ -68,6 +68,7 @@ class DenseTimeConditionalNet(BaseModel):
         name="dense_time_conditional",
         **kwargs,
     ):
+        kwargs.setdefault("autocast", False)
         super().__init__(name=name, **kwargs)
         self.input_dim = input_dim
         self.widths = widths
@@ -112,7 +113,7 @@ def get_time_conditional_dense_network(
 ):
     """Dense network with time-conditional sinusoidal embedding"""
     inputs = keras.Input(shape=(input_dim,))
-    time_input = keras.Input(shape=(1,))
+    time_input = keras.Input(shape=(1,), dtype="float32")
 
     @keras.saving.register_keras_serializable()
     def _sinusoidal_embedding(x):
@@ -120,7 +121,9 @@ def get_time_conditional_dense_network(
             x, embedding_min_frequency, embedding_max_frequency, embedding_dims
         )
 
-    e = layers.Lambda(_sinusoidal_embedding, output_shape=(embedding_dims,))(time_input)
+    e = layers.Lambda(_sinusoidal_embedding, output_shape=(embedding_dims,), dtype="float32")(
+        time_input
+    )
     x = layers.Concatenate()([inputs, e])
     for width in widths:
         x = layers.Dense(width, activation="relu")(x)

@@ -91,6 +91,10 @@ class DiffusionModel(DeepGenerativeModel):
             max_t: Maximum diffusion time for sampling during training.
             **kwargs: Additional arguments.
         """
+        # Keep the time input in float32 until it reaches the sinusoidal embedding;
+        # inner layers of self.network and self.ema_network still cast to the
+        # active mixed-precision compute dtype.
+        kwargs.setdefault("autocast", False)
         super().__init__(name=name, **kwargs)
 
         self.input_shape = input_shape

@@ -114,11 +114,11 @@ def _check_mixed_precision_scales_the_loss(model_name):
 
     # The optimizer divides the gradients by the loss scale. Without scaling the
     # loss first, the mixed-precision step would be 256 times too small. The
-    # margin allows for float16 rounding, mostly in the sinusoidal time embedding.
+    # sinusoidal time embedding stays in float32, so only float16 rounding in
+    # the rest of the network remains.
     full_step = np.concatenate([(a - b).ravel() for a, b in zip(full_after, before)])
     mixed_step = np.concatenate([(a - b).ravel() for a, b in zip(mixed_after, before)])
-    ratio = np.linalg.norm(mixed_step) / np.linalg.norm(full_step)
-    assert 0.5 < ratio < 2.0, f"mixed / full precision step size: {ratio}"
+    np.testing.assert_allclose(mixed_step, full_step, rtol=1e-2, atol=1e-3)
 
 
 @pytest.mark.parametrize("model_name", MODEL_NAMES)

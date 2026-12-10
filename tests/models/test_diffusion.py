@@ -6,6 +6,9 @@ how an operator and a guidance strategy are wired up, the noise schedules, the
 reverse-diffusion step, and the rank penalties used for dehazing.
 """
 
+import math
+
+import keras
 import numpy as np
 import pytest
 from keras import ops
@@ -237,3 +240,67 @@ def test_test_step_reports_both_losses(model, rng):
 
     assert {"n_loss", "i_loss"} <= set(results)
     assert all(np.isfinite(value) for value in results.values())
+
+
+@pytest.mark.parametrize(
+    ("network_name", "input_shape", "network_kwargs", "time_shape"),
+    [
+        ("dense_time_conditional", (2,), {"widths": [8], "output_dim": 2}, (1, 1)),
+        (
+            "unet_time_conditional",
+            (16, 16, 1),
+            {"widths": [8, 16], "block_depth": 1},
+            (1, 1, 1, 1),
+        ),
+        (
+            "dit_time_conditional",
+            (16, 16, 1),
+            {"patch_size": 4, "hidden_size": 16, "depth": 1, "num_heads": 2, "embedding_dims": 8},
+            (1, 1, 1, 1),
+        ),
+    ],
+)
+def test_mixed_precision_keeps_time_embedding_in_float32(
+    network_name, input_shape, network_kwargs, time_shape
+):
+    """Under mixed_float16, the time embedding runs in float32 while the body runs in float16."""
+    previous_policy = keras.mixed_precision.dtype_policy().name
+    keras.mixed_precision.set_global_policy("mixed_float16")
+    try:
+        diffusion = DiffusionModel(
+            input_shape=input_shape,
+            network_name=network_name,
+            network_kwargs=network_kwargs,
+            operator=None,
+            guidance=None,
+        )
+        for net in (diffusion.network, diffusion.ema_network):
+            emb_layer = next(
+                layer for layer in net.layers if isinstance(layer, keras.layers.Lambda)
+            )
+            assert keras.backend.standardize_dtype(emb_layer.compute_dtype) == "float32"
+
+        x = ops.ones((1, *input_shape), dtype="float32")
+        # 0.5678 loses ~0.44 rad at freq=1000 if quantized to float16 before embedding
+        t_val = 0.5678
+        t = ops.full(time_shape, t_val, dtype="float32")
+
+        assert keras.backend.standardize_dtype(diffusion.network([x, t]).dtype) == "float16"
+        assert keras.backend.standardize_dtype(diffusion([x, t]).dtype) == "float32"
+
+        emb_layer = next(
+            layer for layer in diffusion.network.layers if isinstance(layer, keras.layers.Lambda)
+        )
+        emb_probe = keras.Model(diffusion.network.inputs, emb_layer.output, autocast=False)
+        emb = emb_probe([x, t])
+        assert keras.backend.standardize_dtype(emb.dtype) == "float32"
+
+        dims = emb.shape[-1]
+        frequencies = np.exp(np.linspace(np.log(1.0), np.log(1000.0), dims // 2))
+        angular_speeds = 2.0 * math.pi * frequencies * t_val
+        expected = np.concatenate([np.sin(angular_speeds), np.cos(angular_speeds)])
+        np.testing.assert_allclose(
+            ops.convert_to_numpy(emb).ravel(), expected, rtol=1e-3, atol=1e-3
+        )
+    finally:
+        keras.mixed_precision.set_global_policy(previous_policy)
