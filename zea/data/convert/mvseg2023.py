@@ -1,55 +1,39 @@
 """Convert the MVSeg2023 dataset to the zea format.
 
-.. note::
+`MVSeg2023 <https://huggingface.co/datasets/pcarnahan/MVSeg2023>`_ is a MICCAI 2023 challenge
+dataset of 175 single-frame 3-D transesophageal echocardiography (TEE) volumes at end-diastole
+(105 train, 30 validation, 40 test), acquired with Philips EPIQ systems at King's College
+Hospital and exported via Philips QLab. Each volume includes expert segmentations of the mitral
+valve leaflets (posterior and anterior).
 
-   Requires SimpleITK: ``pip install SimpleITK``.
+Each output file (``<dst>/<split>/<case_id>.hdf5``) holds:
 
-MVSeg2023 is a MICCAI 2023 challenge dataset containing 175 single-frame 3-D transesophageal
-echocardiography (TEE) volumes at end-diastole (105 train, 30 validation, 40 test), acquired
-with Philips EPIQ systems at King's College Hospital and exported via Philips QLab to Cartesian
-NIfTI (``.nii.gz``) volumes with anisotropic voxel spacing. Each volume includes expert
-segmentations of the mitral valve leaflets (``1`` = posterior leaflet, ``2`` = anterior leaflet).
+* the Cartesian B-mode volume as ``image`` in dB (``[-60, 0]`` dB) with physical
+  ``[x, y, z]`` coordinates in metres,
+* the multi-label mitral valve mask as ``segmentation`` with channels
+  ``["posterior_leaflet", "anterior_leaflet"]``,
+* the volume resampled onto a polar ``(radius, lateral angle, elevation angle)`` grid as
+  ``image_polar`` and the estimated scan frustum in ``custom/polar_geometry`` for
+  :func:`zea.display.scan_convert_3d` (omit with ``--no-polar``).
 
-The raw volumes are already stored with the depth axis first ``(z, x, y)``, with the probe apex
-at the top (``z < 0``). Each converted file stores the B-mode volume in dB as ``image`` with
-shape ``(1, z, x, y)``, the multi-label mitral valve mask as ``segmentation`` with shape
-``(1, z, x, y, 2)`` and channels ``["posterior_leaflet", "anterior_leaflet"]``, and, unless
-``--no-polar`` or ``--tte-orientation`` is passed, the volume resampled onto a polar
-``(radius, lateral angle, elevation angle)`` grid as ``image_polar``, with the estimated scan
-frustum under ``custom/polar_geometry``. All MVSeg2023 sectors are pyramids; two strongly
-tilted cases (``train_077`` and ``test_018``) require ``min_edge_points=5`` for frustum fitting.
+.. admonition:: Orientation
 
-.. admonition:: TEE vs. TTE Orientation
+   MVSeg2023 is acquired via **transesophageal echocardiography (TEE)** from a mid-esophageal
+   view, with the left atrium near the top of the volume and the left ventricle below — inverted
+   along depth relative to apical transthoracic (TTE) datasets such as
+   :mod:`~zea.data.convert.cetus`, :mod:`~zea.data.convert.mitea`, and
+   :mod:`~zea.data.convert.echo3d`. By default, the converter keeps this native probe-centric
+   orientation so the scan-cone apex stays at the top and ``image_polar`` remains valid.
 
-   Because MVSeg2023 is acquired via **transesophageal echocardiography (TEE)** from a
-   mid-esophageal view, the probe sits behind the left atrium looking down toward the left
-   ventricle. In the default **probe-centric** orientation, the left atrium is near the top
-   (small ``z``) and the left ventricle is at the bottom (large ``z``) — anatomically 180°
-   inverted along depth compared to apical transthoracic echocardiography (TTE) datasets such
-   as :mod:`~zea.data.convert.cetus`, :mod:`~zea.data.convert.mitea`, and
-   :mod:`~zea.data.convert.echoxflow`. This keeps the scan-cone apex at the top so
-   ``image_polar`` and :func:`zea.display.scan_convert_3d` remain valid.
-
-   Pass ``--tte-orientation`` to apply a proper 180° rotation around the ``y`` axis
-   (``volume[::-1, ::-1, :]``, determinant +1) to both ``image`` and ``segmentation`` (and
-   their coordinates), placing the left ventricle at the top and the mitral valve / left atrium
-   at the bottom to match TTE orientation. Because the rotated frustum apex then lies at the
-   bottom, ``--tte-orientation`` stores Cartesian-only volumes without ``image_polar``.
-
-The data is hosted as a gated dataset on
-`Hugging Face <https://huggingface.co/datasets/pcarnahan/MVSeg2023>`_. Accept the license terms
-on the dataset page and log in with ``hf auth login`` before passing ``--download``, or download
-and extract ``train.zip``, ``val.zip``, and ``test.zip`` manually and point ``src`` at the folder
-containing them.
-
-The output folder gets a ``README.md`` that marks it as a local MVSeg2023 folder
-(``zea_repo_id: local/mvseg2023``), so other converters refuse to write into it or upload it.
+   Pass ``--tte-orientation`` to rotate ``image`` and ``segmentation`` 180 degrees to match
+   apical TTE orientation (left ventricle at the top, mitral valve and left atrium below); this
+   stores Cartesian-only volumes without ``image_polar``.
 
 .. admonition:: License
 
    CC BY-NC-ND 4.0 - https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode
 
-   The MVSeg2023 dataset is licensed for non-commercial use only with no derivatives. Do not
+   The MVSeg2023 dataset is licensed for non-commercial research use with no derivatives. Do not
    redistribute or upload the converted files publicly.
 
 .. citation:: carnahan2021deepmitral
@@ -62,10 +46,17 @@ The output folder gets a ``README.md`` that marks it as a local MVSeg2023 folder
 
 .. rubric:: Usage
 
+Accept the gated dataset terms on Hugging Face and log in with ``hf auth login`` before using
+``--download``, or download and extract ``train.zip``, ``val.zip``, and ``test.zip`` manually:
+
 .. code-block:: console
 
    zea convert mvseg2023 ./mvseg2023 ./output --download
    zea convert mvseg2023 ./mvseg2023 ./output --tte-orientation
+
+.. note::
+
+   Reading the NIfTI files needs SimpleITK: ``pip install 'zea[convert]'``.
 
 """
 
@@ -86,6 +77,13 @@ from zea.data.convert.utils import (
 )
 from zea.data.file import File
 from zea.tools.fit_scan_cone import detect_frustum_parameters
+
+__all__ = [
+    "DEFAULT_POLAR_SHAPE",
+    "convert_mvseg2023",
+    "download_mvseg2023",
+    "process_mvseg2023",
+]
 
 # Default shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volume. Raw volumes
 # have 208 axial voxels (~0.23 mm median spacing), matching ~0.24 mm median radial step at n_r=208.
@@ -252,17 +250,11 @@ def process_mvseg2023(
 ) -> None:
     """Convert a single MVSeg2023 volume and its label to a zea HDF5 file.
 
-    By default, volumes are kept in their native probe-centric TEE orientation (depth axis
-    ``z`` first, probe apex at the top), storing ``image`` with shape ``(1, z, x, y)``,
-    ``segmentation`` with shape ``(1, z, x, y, 2)`` (``posterior_leaflet`` and
-    ``anterior_leaflet``), and ``image_polar`` resampled onto the estimated pyramidal scan
-    frustum when ``polar_shape`` is not None.
-
-    When ``tte_orientation=True``, a proper 180° rotation around the ``y`` axis
-    (``[::-1, ::-1, :]``) is applied to ``image``, ``segmentation``, and the voxel coordinates
-    so the heart matches apical TTE orientation (left ventricle toward the top, mitral valve
-    and left atrium toward the bottom). Because the scan-cone apex is then at the bottom,
-    ``polar_shape`` must be ``None``.
+    Stores ``image`` with shape ``(1, z, x, y)``, ``segmentation`` with shape
+    ``(1, z, x, y, 2)`` (``posterior_leaflet`` and ``anterior_leaflet``), and ``image_polar``
+    resampled onto the estimated scan frustum when ``polar_shape`` is not None. When
+    ``tte_orientation=True``, rotates Cartesian ``image`` and ``segmentation`` 180 degrees to
+    match apical TTE heart orientation (requires ``polar_shape=None``).
 
     Args:
         source_path: Path to ``<case_id>-US.nii.gz`` (or ``.nii``). The label is read from
