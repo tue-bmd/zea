@@ -587,6 +587,7 @@ Some converters need extra packages; install them with ``pip install 'zea[conver
 - :mod:`~zea.data.convert.mitea` — **MITEA**: 3-D echocardiography with left-ventricle labels derived from cardiac MRI, by default with each volume also resampled onto a polar grid. Access must be requested from the Cardiac Atlas Project.
 - :mod:`~zea.data.convert.mvseg2023` — **MVSeg2023**: 3-D transesophageal echocardiography (TEE) with mitral valve leaflet segmentations.
 - :mod:`~zea.data.convert.echo3d` — **EchoNet 3D-echo**: 3-D+t echocardiography (DICOMs) with ECG.
+- :mod:`~zea.data.convert.stacom2011` — **STACOM 2011**: 3-D+t echocardiography with MRI-derived landmarks at ED and ES.
 - :mod:`~zea.data.convert.picmus` — **PICMUS**: Plane-wave Imaging Challenge in Medical Ultrasound.
 - :mod:`~zea.data.convert.echoxflow` — **EchoXFlow**: large-scale multi-modality echocardiography dataset from Akershus University Hospital.
 - :mod:`~zea.data.convert.images` — **Custom images**: convert any folder of images or image sequences.

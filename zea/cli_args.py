@@ -888,6 +888,31 @@ class _Echo3D:
 
 
 @dataclass
+class _Stacom2011:
+    """Convert the 3-D ultrasound of the STACOM 2011 motion tracking challenge."""
+
+    src: tyro.conf.Positional[Path]
+    """Folder with the extracted case folders (phantom, v1, ..., v16) and, optionally, the
+    extracted cMAC ground-truth folder. Download the zips from the Cardiac Atlas Project."""
+    dst: tyro.conf.Positional[Path]
+    """Destination folder path."""
+    cases: list[str] | None = None
+    """Only convert these cases, e.g. v1 phantom. Defaults to all found."""
+    no_hyperthreading: bool = False
+    """Disable hyperthreading for multiprocessing."""
+    polar_shape: tuple[int, int, int] = (224, 128, 128)
+    """Shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes stored as
+    image_polar."""
+    no_polar: bool = False
+    """Store only the Cartesian volumes, without the polar volumes (image_polar)."""
+
+    def run(self):
+        from zea.data.convert.stacom2011 import convert_stacom2011
+
+        convert_stacom2011(self)
+
+
+@dataclass
 class _Picmus:
     """Convert PICMUS dataset."""
 
@@ -1040,6 +1065,7 @@ ConvertDataset = Union[
     Annotated[_Mitea, tyro.conf.subcommand("mitea")],
     Annotated[_Mvseg2023, tyro.conf.subcommand("mvseg2023")],
     Annotated[_Echo3D, tyro.conf.subcommand("echo3d")],
+    Annotated[_Stacom2011, tyro.conf.subcommand("stacom2011")],
     Annotated[_Picmus, tyro.conf.subcommand("picmus")],
     Annotated[_Verasonics, tyro.conf.subcommand("verasonics")],
     Annotated[_EchoXFlow, tyro.conf.subcommand("echoxflow")],

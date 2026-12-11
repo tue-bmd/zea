@@ -19,6 +19,28 @@ from zea.internal.utils import atomic_write
 GIRDER_API = "https://humanheart-project.creatis.insa-lyon.fr/database/api/v1"
 
 
+def import_pydicom(dataset: str):
+    """Import and return ``pydicom``, with a hint to install ``zea[convert]`` if it is missing.
+
+    Args:
+        dataset: Name of the dataset being converted, used in the error message.
+
+    Returns:
+        The ``pydicom`` module.
+
+    Raises:
+        ImportError: If ``pydicom`` is not installed.
+    """
+    try:
+        import pydicom
+    except ImportError as exc:
+        raise ImportError(
+            f"pydicom is not installed. Install it with `pip install 'zea[convert]'` to convert "
+            f"the {dataset} dataset."
+        ) from exc
+    return pydicom
+
+
 def sitk_load(filepath: str | Path, squeeze: bool = False):
     """Load a NIfTI/medical image using SimpleITK and return the array and metadata.
 
