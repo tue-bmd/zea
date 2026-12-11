@@ -43,14 +43,19 @@ Here are the environment variables that ``zea`` uses at runtime. Below the table
      - ``60``
      - Any positive integer, or ``<= 0`` to disable timeout.
    * - ``ZEA_FIND_H5_SHAPES_PARALLEL``
-     - If set to ``1``, will use parallel processing for the per-file sweeps over a dataset
-       (reading HDF5 file shapes, and validating files against the zea format).
+     - How the per-file sweeps over a dataset (reading HDF5 file shapes, and validating files
+       against the zea format) run. These only run the first time a dataset is opened; the
+       result is cached. ``1``: ``hf://`` files in a thread pool, local files in forked
+       processes on Linux and serially on macOS and Windows. ``processes``: as ``1``, but local
+       files on macOS and Windows also use a process pool. Each worker then re-imports ``zea``,
+       which pays off only for large datasets, and the calling script needs an
+       ``if __name__ == "__main__":`` guard. ``0``: always serial.
      - ``1``
-     - ``0``, ``1``
+     - ``0``, ``1``, ``processes``
    * - ``ZEA_FIND_H5_SHAPES_WORKERS``
-     - Number of worker processes for those parallel sweeps. The sweeps mostly wait on file
-       opens (over the network for ``hf://`` files), so more processes than this rarely help,
-       and each one has to import ``zea``. Never more than the number of cores or files.
+     - Number of workers (threads or processes) for those parallel sweeps. The sweeps mostly
+       wait on file opens, so more workers than this rarely help. Never more than the number of
+       cores or files.
      - ``32``
      - Any positive integer.
    * - ``ZEA_TEST_DEVICE``
@@ -86,6 +91,14 @@ Here are the environment variables that ``zea`` uses at runtime. Below the table
        it when many dataloader threads stream at once; lower it on a slow or shared connection.
      - ``64``
      - Any positive integer.
+   * - ``ZEA_HF_BLOCK_SIZE``
+     - Block size in bytes for streamed (``hf://``) reads that go through h5py: opening a file
+       (its metadata), reads under 1 MiB, and ``file[key][...]``. Larger reads, such as RF
+       data through ``file.dataset(key)``, fetch their chunks directly and are not affected.
+       A larger block can make small-chunk data a little faster on a fast connection, at the
+       cost of slower file opens on a slow one. Per-file: ``File(block_size=...)``.
+     - ``131072`` (128 KiB)
+     - Any positive integer (bytes).
    * - ``BLOSC_NTHREADS``
      - Threads Blosc uses within a single HDF5 chunk, which is most of the write throughput
        (~4x). Turn it **down** when writes are already parallel (several dataloader workers each
