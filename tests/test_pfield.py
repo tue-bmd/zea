@@ -3,8 +3,7 @@
 import numpy as np
 import pytest
 
-from zea.beamform.delays import compute_t0_delays_planewave
-from zea.beamform.pfield import compute_pfield
+from zea.beamform import compute_pfield, compute_t0_delays_planewave
 from zea.ops import Pipeline
 from zea.parameters import Parameters
 from zea.probes import Verasonics_l11_4v

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from zea.beamform.pixelgrid import cartesian_pixel_grid, polar_pixel_grid
+from zea.beamform import cartesian_pixel_grid, polar_pixel_grid
 
 # --- 2D Grid Tests ---
 

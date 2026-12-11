@@ -317,7 +317,7 @@ def test_scanline_grid_polar_style():
     reusing the same ``grid_type`` that also drives the regular (non-scanline)
     grid, instead of a separate scanline-only flag.
     """
-    from zea.beamform.pixelgrid import scanline_pixel_grid
+    from zea.beamform import scanline_pixel_grid
     from zea.parameters import Parameters
 
     n_tx, n_el = 4, 16

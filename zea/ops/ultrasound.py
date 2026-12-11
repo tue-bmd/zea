@@ -6,7 +6,7 @@ import numpy as np
 from keras import ops
 
 from zea import log
-from zea.beamform.beamformer import tof_correction
+from zea.beamform import tof_correction
 from zea.display import scan_convert
 from zea.func import tensor
 from zea.func.tensor import (
@@ -175,7 +175,7 @@ class TOFCorrection(Operation):
 
     Aligns raw channel data to each pixel and applies the built-in
     receive-aperture apodization (the f-number mask, see
-    :func:`zea.beamform.beamformer.fnumber_mask`, controlled by ``f_number``).
+    :func:`zea.beamform.fnumber_mask`, controlled by ``f_number``).
     For custom receive-aperture apodization use :class:`ReceiveApodization`;
     for transmit-axis (compounding) apodization use :class:`AlignedApodization`.
     """
@@ -330,13 +330,13 @@ class AlignedApodization(Operation):
     deriving it from a simulated pressure field, e.g. to reconstruct scanline
     (one transmit per image line) imaging as a special case of pixel-based DAS:
     weight 1 for a pixel's owning beam, 0 for every other transmit. See
-    :func:`zea.beamform.pixelgrid.scanline_aligned_apodization`.
+    :func:`zea.beamform.scanline_aligned_apodization`.
 
     .. note::
         This is *not* receive-aperture apodization. For per-element
         (receive-channel) weighting see :class:`ReceiveApodization` (custom) or
         the built-in f-number mask
-        (:func:`zea.beamform.beamformer.fnumber_mask`).
+        (:func:`zea.beamform.fnumber_mask`).
     """
 
     def __init__(self, **kwargs):
@@ -375,7 +375,7 @@ class ReceiveApodization(Operation):
     This weights the **receive-element** axis, scaling each element's
     contribution to a pixel before the receive-channel sum. It is the
     user-supplied counterpart of the built-in f-number mask
-    (:func:`zea.beamform.beamformer.fnumber_mask`), and is applied *in addition*
+    (:func:`zea.beamform.fnumber_mask`), and is applied *in addition*
     to it — set ``f_number=0`` to disable the built-in mask and use a fully
     custom receive apodization alone.
 

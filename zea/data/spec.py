@@ -1039,8 +1039,8 @@ class Map(Spec):
     = ``[x, y, z]`` in metres.
 
     The most flexible map spec, which can be used for any spatially aligned data product.
-    See, for example, :func:`~zea.beamform.pixelgrid.cartesian_pixel_grid` or
-    :func:`~zea.beamform.pixelgrid.polar_pixel_grid` to create a suitable coordinate array
+    See, for example, :func:`~zea.beamform.cartesian_pixel_grid` or
+    :func:`~zea.beamform.polar_pixel_grid` to create a suitable coordinate array
     from your scan geometry.
 
     Args:

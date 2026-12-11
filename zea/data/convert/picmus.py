@@ -43,7 +43,7 @@ import h5py
 import numpy as np
 
 from zea import log
-from zea.beamform.delays import compute_t0_delays_planewave
+from zea.beamform import compute_t0_delays_planewave
 from zea.data.convert.utils import (
     check_output_dir_ownership,
     download_file,
