@@ -44,7 +44,10 @@ from zea.internal.preset_utils import _hf_resolve_path
 from zea.io_lib import _SUPPORTED_IMG_TYPES
 
 from .. import DEFAULT_TEST_SEED
+from ..fixtures.verasonics_workspace import VerasonicsWorkspace
 from ..tools.test_fit_scan_cone import make_frustum_mask
+
+VERASONICS_TEST_MAT = "verasonics_conversion_test_zea.mat"
 
 
 def run_subprocess(cmd, **kwargs):
@@ -68,6 +71,7 @@ def run_subprocess(cmd, **kwargs):
         "camus",
         "cetus",
         "mitea",
+        "mvseg2023",
         "echo3d",
         "picmus",
         "stacom2011",
@@ -158,6 +162,8 @@ def create_test_data_for_dataset(dataset, src):
         extra_args = create_cetus_test_data(src)
     elif dataset == "mitea":
         extra_args = create_mitea_test_data(src)
+    elif dataset == "mvseg2023":
+        extra_args = create_mvseg2023_test_data(src)
     elif dataset == "echo3d":
         extra_args = create_echo3d_test_data(src)
     elif dataset == "stacom2011":
@@ -195,6 +201,8 @@ def verify_converted_test_dataset(dataset, src, dst):
         verify_converted_cetus_test_data(dst)
     elif dataset == "mitea":
         verify_converted_mitea_test_data(dst)
+    elif dataset == "mvseg2023":
+        verify_converted_mvseg2023_test_data(dst)
     elif dataset == "echo3d":
         verify_converted_echo3d_test_data(dst)
     elif dataset == "stacom2011":
@@ -630,6 +638,71 @@ def create_mitea_test_data(src):
     ]
 
 
+# Synthetic MVSeg2023 volume: stored depth-first (z, x, y) with anisotropic spacing in mm
+# and zeros outside the pyramidal 3-D TEE sector.
+MVSEG2023_TEST_SHAPE = (48, 36, 44)  # (z, x, y) in NumPy order
+MVSEG2023_TEST_SPACING_MM = (0.25, 0.55, 0.35)
+MVSEG2023_TEST_FRUSTUM = {
+    "apex": (-20.0, 18.0, 22.0),  # (z, x, y) voxel index
+    "lateral_angle_limits": (-0.4, 0.4),
+    "elevation_angle_limits": (-0.38, 0.38),
+    "r_max": 15.5,  # mm
+}
+MVSEG2023_TEST_POLAR_SHAPE = (24, 12, 12)
+
+
+def write_mvseg2023_test_volume(folder, case_id, rng, suffix=".nii.gz"):
+    """Write a synthetic MVSeg2023 ``<case_id>-US`` and ``<case_id>-label`` NIfTI pair."""
+    folder.mkdir(parents=True, exist_ok=True)
+    sector = make_frustum_mask(
+        MVSEG2023_TEST_SHAPE,
+        MVSEG2023_TEST_FRUSTUM["apex"],
+        MVSEG2023_TEST_FRUSTUM["lateral_angle_limits"],
+        MVSEG2023_TEST_FRUSTUM["elevation_angle_limits"],
+        MVSEG2023_TEST_FRUSTUM["r_max"],
+        spacing=MVSEG2023_TEST_SPACING_MM,
+    )
+    vol = np.zeros(MVSEG2023_TEST_SHAPE, dtype=np.uint8)
+    vol[sector] = rng.integers(1, 200, sector.sum(), dtype=np.uint8)
+
+    # Synthetic mitral valve leaflets: 1 = posterior, 2 = anterior
+    z, x, y = np.meshgrid(*[np.arange(n) for n in MVSEG2023_TEST_SHAPE], indexing="ij")
+    label = np.zeros(MVSEG2023_TEST_SHAPE, dtype=np.uint8)
+    band = (z >= 14) & (z <= 22) & (np.abs(y - 22) <= 6)
+    label[band & (x >= 10) & (x <= 16)] = 1
+    label[band & (x >= 19) & (x <= 26)] = 2
+
+    for array, tag in ((vol, "US"), (label, "label")):
+        image = sitk.GetImageFromArray(array)
+        # SimpleITK spacing is (x, y, z), the reverse of NumPy (z, x, y).
+        image.SetSpacing(MVSEG2023_TEST_SPACING_MM[::-1])
+        sitk.WriteImage(image, str(folder / f"{case_id}-{tag}{suffix}"))
+
+
+def create_mvseg2023_test_data(src):
+    """Create MVSeg2023-like test data with both an extracted split and a zip archive."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    write_mvseg2023_test_volume(src / "train", "train_001", rng)
+    write_mvseg2023_test_volume(src / "train", "train_002", rng)
+
+    # Package val split as val.zip (with top-level val/ directory, matching Hugging Face)
+    val_stage = src / "_val_stage"
+    write_mvseg2023_test_volume(val_stage / "val", "val_001", rng)
+    with zipfile.ZipFile(src / "val.zip", "w") as zf:
+        for file_path in sorted((val_stage / "val").iterdir()):
+            zf.write(file_path, arcname=f"val/{file_path.name}")
+    shutil.rmtree(val_stage)
+
+    return [
+        "--no-hyperthreading",
+        "--splits",
+        "train",
+        "val",
+        "--polar-shape",
+        *map(str, MVSEG2023_TEST_POLAR_SHAPE),
+    ]
+
+
 # Synthetic EchoNet 3D-echo DICOMs: the private-tag layout that
 # zea.data.convert.echo3d reads, with a small polar grid.
 ECHO3D_TEST_SOURCE_SHAPE = (40, 14, 10)  # (n_rho, n_phi, n_theta)
@@ -920,9 +993,8 @@ def create_picmus_test_data(src):
 
 
 def create_verasonics_test_data(src):
-    """For Verasonics we have a .mat file in huggingface."""
-    mat_file = _hf_resolve_path("hf://zeahub/pytest/verasonics_conversion_test_zea.mat")
-    shutil.copy(mat_file, src / mat_file.name)
+    """Generate a synthetic Verasonics workspace with one RF and two image buffers."""
+    mat_file = VerasonicsWorkspace().write(src / VERASONICS_TEST_MAT)
 
     # Create a convert.yaml file to specify parameters
     convert_yaml = {
@@ -1280,6 +1352,65 @@ def verify_converted_mitea_test_data(dst):
         assert "healthy" in f.metadata.text_report
 
 
+def verify_converted_mvseg2023_test_data(dst):
+    """Verify MVSeg2023 conversion: split subfolders, anisotropic spacing, leaflets, and polar."""
+    train_files = sorted(f.name for f in (dst / "train").glob("*.hdf5"))
+    val_files = sorted(f.name for f in (dst / "val").glob("*.hdf5"))
+    assert train_files == ["train_001.hdf5", "train_002.hdf5"]
+    assert val_files == ["val_001.hdf5"]
+    assert "zea_repo_id: local/mvseg2023" in (dst / "README.md").read_text()
+
+    with File(dst / "val" / "val_001.hdf5", "r") as f:
+        f.validate()
+        image = f.data.image.values[:]
+        assert image.shape == (1, *MVSEG2023_TEST_SHAPE)
+        assert image.min() == -60.0
+
+        seg = f.data.segmentation.values[:]
+        assert seg.shape == (*image.shape, 2)
+        labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.data.segmentation.labels[:]
+        ]
+        assert labels == ["posterior_leaflet", "anterior_leaflet"]
+        assert seg[..., 0].any() and seg[..., 1].any()
+        assert not (seg[..., 0] & seg[..., 1]).any()
+
+        # Coordinates are [x, y, z] in metres with anisotropic spacing matching the NIfTI header.
+        coordinates = f.data.image.coordinates[:]
+        dz_m, dx_m, dy_m = [s * 1e-3 for s in MVSEG2023_TEST_SPACING_MM]
+        np.testing.assert_allclose(
+            coordinates[1, 0, 0] - coordinates[0, 0, 0], [0, 0, dz_m], atol=1e-7
+        )
+        np.testing.assert_allclose(
+            coordinates[0, 1, 0] - coordinates[0, 0, 0], [dx_m, 0, 0], atol=1e-7
+        )
+        np.testing.assert_allclose(
+            coordinates[0, 0, 1] - coordinates[0, 0, 0], [0, dy_m, 0], atol=1e-7
+        )
+
+        polar = f.data.image_polar.values[:]
+        assert polar.shape == (1, *MVSEG2023_TEST_POLAR_SHAPE)
+        assert np.mean(polar <= -60) < 0.05
+        geometry = read_polar_geometry(f)
+        assert geometry["sector_type"] == "pyramid"
+        # Anisotropic lateral spacing (0.55 mm vs 0.25 mm axial) discretizes the straight edge by
+        # ~0.5 lateral voxel, shifting the extrapolated z-apex by ~2.5 axial voxels (~0.6 mm).
+        np.testing.assert_allclose(geometry["apex"], MVSEG2023_TEST_FRUSTUM["apex"], atol=3.0)
+        np.testing.assert_allclose(
+            geometry["lateral_angle_limits"],
+            MVSEG2023_TEST_FRUSTUM["lateral_angle_limits"],
+            atol=0.05,
+        )
+
+        assert f.metadata.subject.id == "val_001"
+        assert f.metadata.annotations.anatomy == "heart"
+        assert f.metadata.annotations.view == "mid_esophageal_tee"
+        ann_labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.metadata.annotations.label[:]
+        ]
+        assert ann_labels == ["ED"]
+
+
 def echo3d_expected_db(coordinates, frame, scanner_orientation=True):
     """dB values that the converter must store at ``coordinates`` for the volumes of
     :func:`write_echo3d_test_volume`, and where the samples lie inside the sector, derived here
@@ -1440,6 +1571,11 @@ def verify_converted_verasonics_test_data(src, dst):
         assert "data" in f, f"Missing 'data' in {h5_file}"
         assert "scan" in f, f"Missing 'scan' in {h5_file}"
         f.validate()
+        # One RF buffer -> one track; both ImgDataP buffers are kept.
+        assert f.track_labels == ["rf_buffer_0"]
+        custom_names = [element.name for element in f.custom]
+        assert "verasonics_image_buffer_0" in custom_names
+        assert "verasonics_image_buffer_1" in custom_names
 
 
 def verify_converted_us4us_test_data(src, dst):
@@ -2947,6 +3083,319 @@ def test_mitea_output_folder_ownership_and_overwrite(tmp_path):
     assert output.read_bytes() == before
 
 
+def test_mvseg2023_tte_orientation_rotates_volume_and_labels(tmp_path):
+    """--tte-orientation applies a 180-degree proper rotation around y to image, segmentation,
+    and coordinates, and stores Cartesian-only output without image_polar."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023, process_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+
+    native_dst = tmp_path / "native"
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=native_dst,
+            splits=["train"],
+            no_polar=True,
+            no_hyperthreading=True,
+        )
+    )
+
+    tte_dst = tmp_path / "tte"
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=tte_dst,
+            splits=["train"],
+            tte_orientation=True,
+            no_hyperthreading=True,
+        )
+    )
+
+    with (
+        File(native_dst / "train" / "train_001.hdf5", "r") as f_nat,
+        File(tte_dst / "train" / "train_001.hdf5", "r") as f_tte,
+    ):
+        f_tte.validate()
+        assert f_nat.metadata.annotations.view == "mid_esophageal_tee"
+        assert f_tte.metadata.annotations.view == "mid_esophageal_tee_tte_oriented"
+        assert "image_polar" not in f_tte["data"]
+        assert len(f_tte.custom) == 0
+
+        np.testing.assert_array_equal(
+            f_tte.data.image.values[:], f_nat.data.image.values[:][:, ::-1, ::-1, :]
+        )
+        np.testing.assert_array_equal(
+            f_tte.data.segmentation.values[:],
+            f_nat.data.segmentation.values[:][:, ::-1, ::-1, :, :],
+        )
+
+        coords_nat = f_nat.data.image.coordinates[:]
+        coords_tte = f_tte.data.image.coordinates[:]
+        np.testing.assert_allclose(coords_tte[..., 0], -coords_nat[::-1, ::-1, :, 0], atol=1e-6)
+        np.testing.assert_allclose(coords_tte[..., 1], coords_nat[::-1, ::-1, :, 1], atol=1e-6)
+        np.testing.assert_allclose(coords_tte[..., 2], -coords_nat[::-1, ::-1, :, 2], atol=1e-6)
+
+    # Same-orientation reruns skip cleanly; opposite-orientation reruns fail without overwriting.
+    native_bytes = (native_dst / "train" / "train_001.hdf5").read_bytes()
+    tte_bytes = (tte_dst / "train" / "train_001.hdf5").read_bytes()
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=native_dst, splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=tte_dst, splits=["train"], tte_orientation=True, no_hyperthreading=True
+        )
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 1 MVSeg2023 files failed"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src,
+                dst=native_dst,
+                splits=["train"],
+                tte_orientation=True,
+                no_hyperthreading=True,
+            )
+        )
+    with pytest.raises(RuntimeError, match=r"1 of 1 MVSeg2023 files failed"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src, dst=tte_dst, splits=["train"], no_polar=True, no_hyperthreading=True
+            )
+        )
+    assert (native_dst / "train" / "train_001.hdf5").read_bytes() == native_bytes
+    assert (tte_dst / "train" / "train_001.hdf5").read_bytes() == tte_bytes
+
+    with pytest.raises(
+        ValueError, match="tte_orientation=True cannot be combined with polar_shape"
+    ):
+        process_mvseg2023(
+            src / "train" / "train_001-US.nii.gz",
+            tmp_path / "bad.hdf5",
+            polar_shape=(16, 8, 8),
+            tte_orientation=True,
+        )
+
+
+def test_mvseg2023_no_polar_missing_and_mismatched_labels(tmp_path, attach_caplog):
+    """--no-polar stores only the Cartesian volume, a volume without a label is converted
+    without a segmentation, mismatched labels fail that file, and invalid splits raise."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    write_mvseg2023_test_volume(src / "train", "train_001", rng, suffix=".nii")
+    write_mvseg2023_test_volume(src / "train", "train_002", rng)
+    write_mvseg2023_test_volume(src / "train", "train_003", rng)
+
+    (src / "train" / "train_002-label.nii.gz").unlink()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "train" / "train_003-label.nii.gz"),
+    )
+
+    with pytest.raises(ValueError, match="Invalid split"):
+        convert_mvseg2023(types.SimpleNamespace(src=src, dst=tmp_path / "bad", splits=["dev"]))
+
+    args = types.SimpleNamespace(
+        src=src,
+        dst=tmp_path / "dst",
+        splits=["train"],
+        no_polar=True,
+        no_hyperthreading=True,
+    )
+    with pytest.raises(RuntimeError, match=r"1 of 3 MVSeg2023 files failed.*train_003-US\.nii\.gz"):
+        convert_mvseg2023(args)
+
+    with File(tmp_path / "dst" / "train" / "train_001.hdf5", "r") as f:
+        assert "image_polar" not in f["data"] and "segmentation" in f["data"]
+        assert len(f.custom) == 0
+    with File(tmp_path / "dst" / "train" / "train_002.hdf5", "r") as f:
+        assert "segmentation" not in f["data"]
+    assert any("No label for train_002-US.nii.gz" in r.getMessage() for r in attach_caplog.records)
+    assert "zea_repo_id: local/mvseg2023" in (tmp_path / "dst" / "README.md").read_text()
+
+
+def test_mvseg2023_output_folder_ownership_and_overwrite(tmp_path):
+    """MVSeg2023 refuses another dataset's folder, CETUS refuses to upload an MVSeg2023 folder,
+    a failed overwrite keeps the existing file, and parse_name validates filenames."""
+    from zea.data.convert.cetus import _HF_REPO_ID as CETUS_REPO_ID
+    from zea.data.convert.mvseg2023 import convert_mvseg2023, parse_name, process_mvseg2023
+    from zea.data.convert.utils import require_output_dir_ownership
+
+    assert parse_name("train_001-US.nii.gz") == ("train_001", ".nii.gz")
+    assert parse_name("val_001-US.nii") == ("val_001", ".nii")
+    for bad_name in ("-US.nii.gz", "train_001-label.nii.gz", "train_001.nii.gz"):
+        with pytest.raises(ValueError):
+            parse_name(bad_name)
+
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+
+    cetus_dst = tmp_path / "cetus"
+    cetus_dst.mkdir()
+    (cetus_dst / "README.md").write_text(f"---\nzea_repo_id: {CETUS_REPO_ID}\n---\n")
+    with pytest.raises(FileExistsError, match="different dataset"):
+        convert_mvseg2023(types.SimpleNamespace(src=src, dst=cetus_dst, no_polar=True))
+    assert not (cetus_dst / "train").exists()
+
+    dst = tmp_path / "dst"
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=dst, splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    with pytest.raises(ValueError, match="does not declare"):
+        require_output_dir_ownership(dst, CETUS_REPO_ID)
+
+    output = dst / "train" / "train_001.hdf5"
+    before = output.read_bytes()
+    sitk.WriteImage(
+        sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)),
+        str(src / "train" / "train_001-label.nii.gz"),
+    )
+    with pytest.raises(ValueError):
+        process_mvseg2023(src / "train" / "train_001-US.nii.gz", output, overwrite=True)
+    assert output.read_bytes() == before
+
+
+def test_mvseg2023_rejects_partial_zip_extraction(tmp_path):
+    """When <split>.zip is present, a partial extracted folder without .fully_unzipped is
+    rejected rather than silently reused; manually extracted folders without a zip still work."""
+    from zea.data.convert.mvseg2023 import convert_mvseg2023
+
+    src = tmp_path / "mvseg2023"
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    stage = tmp_path / "stage"
+    write_mvseg2023_test_volume(stage / "train", "train_001", rng)
+    write_mvseg2023_test_volume(stage / "train", "train_002", rng)
+
+    src.mkdir()
+    with zipfile.ZipFile(src / "train.zip", "w") as zf:
+        for file_path in sorted((stage / "train").iterdir()):
+            zf.write(file_path, arcname=f"train/{file_path.name}")
+
+    # Simulate an interrupted unzip: only train_001 exists and no .fully_unzipped marker.
+    partial_dir = src / "train" / "train"
+    partial_dir.mkdir(parents=True)
+    for tag in ("US", "label"):
+        shutil.copy(stage / "train" / f"train_001-{tag}.nii.gz", partial_dir)
+
+    with pytest.raises(ValueError, match="fully_unzipped"):
+        convert_mvseg2023(
+            types.SimpleNamespace(
+                src=src,
+                dst=tmp_path / "dst",
+                splits=["train"],
+                no_polar=True,
+                no_hyperthreading=True,
+            )
+        )
+
+    # Without the zip archive, a manually extracted folder is still accepted.
+    (src / "train.zip").unlink()
+    convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src, dst=tmp_path / "dst", splits=["train"], no_polar=True, no_hyperthreading=True
+        )
+    )
+    assert (tmp_path / "dst" / "train" / "train_001.hdf5").exists()
+
+
+def test_mvseg2023_polar_and_edge_cases(tmp_path, monkeypatch, attach_caplog):
+    """Cover light-test polar conversion, download hook, and input/existing-file edge cases."""
+    from zea.data.convert import mvseg2023
+
+    # Missing source directory and empty source directory both raise FileNotFoundError.
+    with pytest.raises(FileNotFoundError, match="Source folder does not exist"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=tmp_path / "missing", dst=tmp_path / "dst", no_polar=True)
+        )
+
+    empty_src = tmp_path / "empty_src"
+    empty_src.mkdir()
+    with pytest.raises(FileNotFoundError, match="No MVSeg2023 split folders"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=empty_src, dst=tmp_path / "dst", no_polar=True)
+        )
+
+    # Invalid polar_shape raises ValueError.
+    with pytest.raises(ValueError, match="polar_shape must be three sizes"):
+        mvseg2023.convert_mvseg2023(
+            types.SimpleNamespace(src=empty_src, dst=tmp_path / "dst", polar_shape=(1, 8, 8))
+        )
+
+    # Split folder with only non-NIfTI *-US.nii* files logs and returns early.
+    bad_src = tmp_path / "bad_src"
+    (bad_src / "train").mkdir(parents=True)
+    (bad_src / "train" / "bad-US.nii.bak").touch()
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(src=bad_src, dst=tmp_path / "dst", splits=["train"], no_polar=True)
+    )
+    assert any("No MVSeg2023 files found" in r.getMessage() for r in attach_caplog.records)
+
+    # Polar conversion + missing split warning + --download dispatch.
+    src = tmp_path / "mvseg2023"
+    write_mvseg2023_test_volume(
+        src / "train", "train_001", np.random.default_rng(DEFAULT_TEST_SEED)
+    )
+    download_calls = []
+    monkeypatch.setattr(
+        mvseg2023,
+        "download_mvseg2023",
+        lambda dest, splits: download_calls.append((dest, splits)) or dest,
+    )
+    polar_dst = tmp_path / "polar_dst"
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=polar_dst,
+            download=True,
+            splits=["train", "val"],
+            polar_shape=MVSEG2023_TEST_POLAR_SHAPE,
+            no_hyperthreading=True,
+        )
+    )
+    assert download_calls == [(src, ("train", "val"))]
+    assert any("Split 'val' not found" in r.getMessage() for r in attach_caplog.records)
+    with File(polar_dst / "train" / "train_001.hdf5", "r") as f:
+        assert f.data.image_polar.values.shape == (1, *MVSEG2023_TEST_POLAR_SHAPE)
+
+    # tte_orientation with no_polar=True skips the auto-disable log and succeeds.
+    attach_caplog.clear()
+    tte_dst = tmp_path / "tte_dst"
+    mvseg2023.convert_mvseg2023(
+        types.SimpleNamespace(
+            src=src,
+            dst=tte_dst,
+            splits=["train"],
+            tte_orientation=True,
+            no_polar=True,
+            no_hyperthreading=True,
+        )
+    )
+    assert not any("--tte-orientation stores" in r.getMessage() for r in attach_caplog.records)
+
+    # Existing output without orientation metadata is rejected on rerun.
+    incomplete_h5 = tmp_path / "no_view.hdf5"
+    File.create(
+        path=incomplete_h5,
+        data={"image": {"values": np.zeros((1, 4, 4, 4), dtype=np.float32)}},
+        probe={"name": "generic"},
+    )
+    with pytest.raises(ValueError, match="incompatible"):
+        mvseg2023.process_mvseg2023(
+            src / "train" / "train_001-US.nii.gz", incomplete_h5, polar_shape=None
+        )
+
+
 def test_echo3d_native_orientation(tmp_path):
     """--native-orientation keeps the DICOM's axes."""
     from zea.data.convert.echo3d import process_echo3d
@@ -3381,8 +3830,6 @@ def test_verasonics_upload_requires_hf_repo_id(tmp_path, monkeypatch):
         args=["verasonics", str(src), str(dst), "--upload", "--revision", "test-branch"],
     )
 
-    monkeypatch.setattr("zea.data.convert.verasonics.init_device", lambda *_: None)
-
     with pytest.raises(AssertionError, match="hf_repo_id must be provided"):
         convert_verasonics(args)
 
@@ -3399,81 +3846,45 @@ def test_verasonics_upload_requires_revision(tmp_path, monkeypatch):
         args=["verasonics", str(src), str(dst), "--upload", "--hf-repo-id", "zeahub/test-dataset"],
     )
 
-    monkeypatch.setattr("zea.data.convert.verasonics.init_device", lambda *_: None)
-
     with pytest.raises(AssertionError, match="revision must be provided"):
         convert_verasonics(args)
 
 
-def copy_verasonics_mat_without_img_data_p(destination_dir):
-    """Copy the Verasonics test .mat and strip its ImgDataP buffer.
-
-    Not every Verasonics workspace reconstructs images, so the ImgDataP buffer can be
-    absent. Removing it from a copy reproduces such a workspace.
-    """
-    mat_file = _hf_resolve_path("hf://zeahub/pytest/verasonics_conversion_test_zea.mat")
-    stripped_file = destination_dir / mat_file.name
-    shutil.copy(mat_file, stripped_file)
-
-    stripped_file.chmod(0o644)
-    with h5py.File(stripped_file, "r+") as file:
-        del file["ImgDataP"]
-    return stripped_file
-
-
 @pytest.mark.heavy
 def test_verasonics_read_without_img_data_p(tmp_path):
-    """Reading a Verasonics file without ImgDataP omits the image buffer element."""
-    stripped_file = copy_verasonics_mat_without_img_data_p(tmp_path)
+    """Reading a Verasonics file without ImgDataP omits the image buffer element.
 
-    with VerasonicsFile(stripped_file, "r") as verasonics_file:
+    Not every Verasonics workspace reconstructs images, so ImgDataP can be absent.
+    """
+    mat_file = VerasonicsWorkspace(n_image_buffers=0).write(tmp_path / VERASONICS_TEST_MAT)
+
+    with VerasonicsFile(mat_file, "r") as verasonics_file:
         assert verasonics_file.read_image_data_p() is None
-        _, _, _, custom_elements = verasonics_file.read_verasonics_file()
+        _, _, custom_elements = verasonics_file.read_verasonics_file()
 
     element_names = [element.name for element in custom_elements]
-    assert "verasonics_image_buffer" not in element_names
-
-
-def copy_verasonics_mat_with_one_image_buffer(destination_dir):
-    """Copy the Verasonics test .mat and reduce it to a single image buffer.
-
-    The test workspace defines two ``imageDisplay`` processes and therefore two image
-    buffers, but a setup script with a single display window produces just one. MATLAB
-    then stores ``ImgDataP`` as a 1x1 cell and ``Resource.ImageBuffer`` as a plain
-    struct rather than a struct array. Rewriting both reproduces such a workspace.
-    """
-    mat_file = _hf_resolve_path("hf://zeahub/pytest/verasonics_conversion_test_zea.mat")
-    single_buffer_file = destination_dir / mat_file.name
-    shutil.copy(mat_file, single_buffer_file)
-
-    single_buffer_file.chmod(0o644)
-    with h5py.File(single_buffer_file, "r+") as file:
-        image_data_ref = file["ImgDataP"][0, 0]
-        num_frames = file[file["Resource"]["ImageBuffer"]["numFrames"][0, 0]][:]
-
-        del file["ImgDataP"]
-        file.create_dataset("ImgDataP", data=np.array([[image_data_ref]], dtype=h5py.ref_dtype))
-
-        del file["Resource"]["ImageBuffer"]["numFrames"]
-        file["Resource"]["ImageBuffer"]["numFrames"] = np.reshape(num_frames, (1, 1))
-
-    return single_buffer_file
+    assert not any(name.startswith("verasonics_image_buffer") for name in element_names)
 
 
 @pytest.mark.heavy
 def test_verasonics_read_with_one_image_buffer(tmp_path):
-    """Reading a Verasonics file with a single image buffer keeps the image buffer."""
-    single_buffer_file = copy_verasonics_mat_with_one_image_buffer(tmp_path)
+    """Reading a Verasonics file with a single image buffer keeps the image buffer.
 
-    with VerasonicsFile(single_buffer_file, "r") as verasonics_file:
+    A setup script with a single display window produces one image buffer, so MATLAB
+    stores ``ImgDataP`` as a 1x1 cell and ``Resource.ImageBuffer`` as a plain struct
+    rather than a struct array.
+    """
+    mat_file = VerasonicsWorkspace(n_image_buffers=1).write(tmp_path / VERASONICS_TEST_MAT)
+
+    with VerasonicsFile(mat_file, "r") as verasonics_file:
         image_data = verasonics_file.read_image_data_p()
         assert image_data is not None
-        _, _, _, custom_elements = verasonics_file.read_verasonics_file()
+        _, _, custom_elements = verasonics_file.read_verasonics_file()
 
     element_names = [element.name for element in custom_elements]
-    assert "verasonics_image_buffer" in element_names
+    assert "verasonics_image_buffer_0" in element_names
 
-    image_buffer = custom_elements[element_names.index("verasonics_image_buffer")]
+    image_buffer = custom_elements[element_names.index("verasonics_image_buffer_0")]
     assert image_buffer.data.shape == image_data.shape
 
 

@@ -13,6 +13,7 @@ Examples::
     zea convert mitea ./mitea ./output
     zea convert echo3d ./echo3d ./output --download
     zea convert stacom2011 ./stacom2011 ./output
+    zea convert mvseg2023 ./mvseg2023 ./output
     zea convert us4us ./recording.pkl ./recording.hdf5 --mapping 0:image 1:raw_data
 
 Run ``zea convert --help`` for all options.
@@ -34,12 +35,14 @@ from zea.cli_args import (
     _EchonetLVH,
     _EchoXFlow,
     _Mitea,
+    _Mvseg2023,
     _Picmus,
     _Stacom2011,
     _Us4us,
     _Verasonics,
 )
 from zea.cli_args import ConvertDataset as Dataset
+from zea.cli_args import resolve_device
 
 __all__ = [
     "ConvertArgs",
@@ -51,6 +54,7 @@ __all__ = [
     "_EchonetLVH",
     "_EchoXFlow",
     "_Mitea",
+    "_Mvseg2023",
     "_Picmus",
     "_Stacom2011",
     "_Us4us",
@@ -65,7 +69,7 @@ def main(init_device_if_needed: bool = False):
     if init_device_if_needed and not isinstance(args, _EchoXFlow):
         from zea.internal.device import init_device
 
-        init_device(allow_preallocate=False)
+        init_device(resolve_device(args), allow_preallocate=False)
     args.run()
 
 
