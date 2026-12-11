@@ -3585,6 +3585,50 @@ def test_stacom2011_missing_or_partial_ground_truth(tmp_path, attach_caplog):
         assert warning in messages
 
 
+def test_stacom2011_rerun_rejects_output_missing_new_ground_truth(tmp_path):
+    """Extracting the ground truth after a first conversion and rerunning fails for files that
+    lack it, rather than skipping them; files that already hold all the available ground
+    truth, or whose case has none, are still skipped."""
+    from zea.data.convert.stacom2011 import convert_stacom2011, process_stacom2011
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_stacom2011_test_case(src, "v1")
+    write_stacom2011_test_case(src, "v2", ground_truth=False)
+    write_stacom2011_test_case(src, "v4")
+    gt = src / "cMAC"
+    shutil.move(gt, tmp_path / "cMAC")
+    args = types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    convert_stacom2011(args)  # images only
+
+    # v4 alone is converted again with its ground truth, so it is complete
+    (dst / "v4.hdf5").unlink()
+    shutil.move(tmp_path / "cMAC", gt)
+    v2_before = (dst / "v2.hdf5").read_bytes()
+    with pytest.raises(RuntimeError, match=r"1 of 3 STACOM 2011 cases failed.*: v1\."):
+        convert_stacom2011(args)
+    assert (dst / "v2.hdf5").read_bytes() == v2_before
+    with File(dst / "v4.hdf5", "r") as f:
+        assert "custom/landmarks" in f and "custom/mesh" in f
+
+    # The error names what is missing, and the regenerated file is then skipped
+    with pytest.raises(ValueError, match="has no landmarks or mesh.*Delete the file"):
+        process_stacom2011(src / "v1", dst / "v1.hdf5", gt / "GT" / "3DUS", polar_shape=None)
+    (dst / "v1.hdf5").unlink()
+    convert_stacom2011(args)
+    v1_after = (dst / "v1.hdf5").read_bytes()
+    convert_stacom2011(args)
+    assert (dst / "v1.hdf5").read_bytes() == v1_after
+
+    # Only the mesh added later: the file has the landmarks, so the mesh alone is reported
+    mesh = gt / "GT" / "3DUS" / "v1" / "MESH"
+    shutil.move(mesh, tmp_path / "MESH")
+    (dst / "v1.hdf5").unlink()
+    convert_stacom2011(args)
+    shutil.move(tmp_path / "MESH", mesh)
+    with pytest.raises(ValueError, match="has no mesh,"):
+        process_stacom2011(src / "v1", dst / "v1.hdf5", gt / "GT" / "3DUS", polar_shape=None)
+
+
 def test_stacom2011_conversion_reports_failed_cases(tmp_path):
     """A case that fails is named in the error, which fails the run after the other cases are
     written, so a rerun into the folder can complete the dataset."""

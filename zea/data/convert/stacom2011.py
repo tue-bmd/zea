@@ -290,6 +290,27 @@ def find_ground_truth(src):
     return None
 
 
+def validate_existing_ground_truth(output_path, gt_case_dir):
+    """Raise if an existing output lacks ground truth that ``gt_case_dir`` now provides.
+
+    Without this, extracting ``cMAC.zip`` after a first conversion and rerunning would skip
+    every case and silently add no landmarks or mesh.
+    """
+    available = []
+    if (gt_case_dir / "LMKS" / "VTK_COORDINATES").is_dir():
+        available.append("landmarks")
+    if len(list((gt_case_dir / "MESH" / "VTK_COORDINATES").glob("*.vtk"))) == 1:
+        available.append("mesh")
+    with File(output_path, "r") as existing:
+        missing = [group for group in available if f"custom/{group}" not in existing]
+    if missing:
+        raise ValueError(
+            f"Existing output {output_path} has no {' or '.join(missing)}, but ground truth "
+            f"for it is now available in {gt_case_dir}. Delete the file or use a new output "
+            "directory to convert it with the ground truth."
+        )
+
+
 def ground_truth_elements(gt_case_dir, case, n_slices, apex, spacing, n_image_frames):
     """Read the 3DUS landmarks and mesh of one case into custom elements.
 
@@ -457,7 +478,8 @@ def process_stacom2011(
 
     Raises:
         ValueError: If the DICOM is not as expected, the scan frustum cannot be detected, or
-            an existing output does not match the requested polar mode and shape.
+            an existing output does not match the requested polar mode and shape or lacks
+            ground truth that ``gt_dir`` provides.
     """
     case_dir = Path(case_dir)
     output_path = Path(output_path)
@@ -466,6 +488,8 @@ def process_stacom2011(
     # With overwrite, File.create replaces the existing file only once the new one is written.
     if output_path.exists() and not overwrite:
         validate_existing_output(output_path, polar_shape)
+        if gt_dir is not None and (Path(gt_dir) / case).is_dir():
+            validate_existing_ground_truth(output_path, Path(gt_dir) / case)
         log.info("Output file %s already exists. Skipping.", log.yellow(output_path))
         return
 
