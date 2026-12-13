@@ -40,6 +40,7 @@ from zea.cli_args import (
     _Verasonics,
 )
 from zea.cli_args import ConvertDataset as Dataset
+from zea.cli_args import resolve_device
 
 __all__ = [
     "ConvertArgs",
@@ -65,7 +66,7 @@ def main(init_device_if_needed: bool = False):
     if init_device_if_needed and not isinstance(args, _EchoXFlow):
         from zea.internal.device import init_device
 
-        init_device(allow_preallocate=False)
+        init_device(resolve_device(args), allow_preallocate=False)
     args.run()
 
 

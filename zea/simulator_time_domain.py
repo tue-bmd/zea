@@ -39,7 +39,7 @@ Example usage
 import numpy as np
 from keras import ops
 
-from zea.beamform.lens_correction import compute_lens_corrected_travel_times
+from zea.beamform import compute_lens_corrected_travel_times
 from zea.func.ultrasound import directivity
 from zea.simulator import (
     _apply_elevation_slab,

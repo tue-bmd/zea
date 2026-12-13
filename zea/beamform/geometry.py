@@ -68,7 +68,7 @@ def compute_element_normals(probe_geometry, eps=1e-12):
     """Estimate per-element unit surface normals from element positions.
 
     zea's built-in receive f-number apodization
-    (:func:`zea.beamform.beamformer.fnumber_mask`) measures the acceptance
+    (:func:`zea.beamform.fnumber_mask`) measures the acceptance
     cone relative to each element's surface normal. For a flat linear array
     every element faces ``+z`` and the normal is trivial, but for a
     curved/convex array the peripheral elements are physically tilted outward,

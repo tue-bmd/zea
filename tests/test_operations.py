@@ -16,7 +16,7 @@ from scipy.ndimage import gaussian_filter
 from scipy.signal import hilbert as hilbert_scipy
 
 from zea import ops
-from zea.beamform.delays import compute_t0_delays_focused
+from zea.beamform import compute_t0_delays_focused
 from zea.func.ultrasound import (
     channels_to_complex,
     complex_to_channels,
@@ -2049,7 +2049,7 @@ def test_prepare_parameters_pfield_all_backends():
 
     import keras
 
-    from zea.beamform.delays import compute_t0_delays_planewave
+    from zea.beamform import compute_t0_delays_planewave
     from zea.internal.cache import cache_disabled
     from zea.ops import Pipeline
     from zea.parameters import Parameters
