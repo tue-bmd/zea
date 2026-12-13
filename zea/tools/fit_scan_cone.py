@@ -342,8 +342,6 @@ def crop_and_center_cone(image, cone_params):
     Args:
         image: 3D array (batched grayscale images) of shape (B, H, W)
         cone_params: Dictionary of cone parameters from detect_cone_parameters()
-        backend: Numpy backend to use for padding and cropping. Defaults to numpy.
-            Can be set to ``jax.numpy``, ``keras.ops`` or ``numpy``.
 
     Returns:
         array of the cropped and centered image with the cone apex at the top center,

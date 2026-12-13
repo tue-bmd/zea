@@ -67,7 +67,7 @@ display-headless = ["opencv-python-headless>=4"]
 models = ["onnxruntime>=1.15"]
 app = ["gradio>=6.0"]
 # dataset converters (`zea convert`)
-convert = ["simpleitk>=2.2.1"]
+convert = ["simpleitk>=2.2.1", "pydicom>=3.0"]
 # Unpinned extras for `pip install zea[backends]`; development uses the pinned
 # jax-*/torch-*/tf-* dependency-groups below instead.
 # TensorFlow only ships Keras 3 from 2.16.1 onwards; older versions pin keras <3.

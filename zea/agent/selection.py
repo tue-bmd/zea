@@ -211,11 +211,6 @@ class GreedyEntropy(LinesActionModel):
         Gaussian function centered at the selected line, setting the entropy of the selected
         line to 0, and decreasing the entropies of neighbouring lines.
 
-        .. note::
-
-            This function is not compatible with the torch backend.
-            See `Issue #268 <https://github.com/tue-bmd/zea/issues/268>`_
-
         Args:
             entropy_per_line (Tensor): Entropy per line of shape (n_possible_actions,)
             line_index (int): Index of the line with maximum entropy
@@ -473,20 +468,20 @@ class CovarianceSamplingLines(LinesActionModel):
         # Generate random lines [n_masks, batch_size, n_possible_actions]
         lines = self.random_uniform_lines(batch_size, seed=seed)
 
-        # Make matrix masks [n_masks, batch_size, n_possible_actions, n_possible_actions]
-        reshaped_lines = ops.repeat(lines[..., None], self.n_possible_actions, axis=-1)
-        bool_masks = ops.logical_and(reshaped_lines, ops.swapaxes(reshaped_lines, -1, -2))
+        # Indices of the selected lines, sorted [n_masks, batch_size, n_actions]
+        _, line_indices = ops.top_k(ops.cast(lines, "float32"), self.n_actions)
+        line_indices = ops.sort(line_indices, axis=-1)
 
-        # Subsample the covariance matrix with random lines
-        def subsample_with_mask(mask):
-            """Subsample the covariance matrix with a single mask."""
-            subsampled_cov_matrix = tensor.boolean_mask(
-                cov_matrix, mask, size=batch_size * self.n_actions**2
-            )
-            return ops.reshape(subsampled_cov_matrix, [batch_size, self.n_actions, self.n_actions])
-
-        # [n_masks, batch_size, cols, cols]
-        subsampled_cov_matrices = ops.vectorized_map(subsample_with_mask, bool_masks)
+        # Gather the selected rows and columns [n_masks, batch_size, n_actions, n_actions]
+        shape = (self.n_masks, batch_size, self.n_actions, self.n_possible_actions)
+        rows_idx = ops.broadcast_to(line_indices[..., :, None], shape)
+        subsampled_cov_matrices = ops.take_along_axis(
+            ops.broadcast_to(cov_matrix[None], (self.n_masks, *ops.shape(cov_matrix))),
+            rows_idx,
+            axis=2,
+        )
+        cols_idx = ops.broadcast_to(line_indices[..., None, :], shape[:-1] + (self.n_actions,))
+        subsampled_cov_matrices = ops.take_along_axis(subsampled_cov_matrices, cols_idx, axis=3)
 
         # [n_masks, batch_size, 1]
         entropies = ops.logdet(subsampled_cov_matrices)[..., None]
@@ -566,6 +561,7 @@ class TaskBasedLines(GreedyEntropy):
                 of shape (batch_size, height, width). Higher values indicate pixels
                 that contribute more to task uncertainty.
         """
+        particles = ops.convert_to_tensor(particles)
         autograd = AutoGrad()
 
         autograd.set_function(self.downstream_task_function)
