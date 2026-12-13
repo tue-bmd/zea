@@ -203,6 +203,22 @@ TOPLEVEL_API_ALIASES = {
 
 _REEXPORTED_CANONICALS = set(TOPLEVEL_API_ALIASES)
 
+# Names in zea.beamform.__all__ are documented as zea.beamform.X, on the page of the
+# submodule that defines them (_templates/autosummary/module.rst), so automodule skips them.
+import zea.beamform  # noqa: E402
+
+_BEAMFORM_REEXPORTS = set()
+autosummary_context = {"public_api": {}}
+for _name in zea.beamform.__all__:
+    _obj = getattr(zea.beamform, _name)
+    if not hasattr(_obj, "__qualname__"):
+        continue  # submodule
+    _BEAMFORM_REEXPORTS.add(f"{_obj.__module__}.{_obj.__qualname__}")
+    _api = autosummary_context["public_api"].setdefault(
+        _obj.__module__, {"classes": [], "functions": []}
+    )
+    _api["classes" if isinstance(_obj, type) else "functions"].append(_name)
+
 # Properties on zea.Parameters that are also fields on zea.data.spec.ScanSpec.
 # Documenting both creates duplicate cross-reference targets and "more than one
 # target found" warnings in Sphinx 7+.  The canonical documentation lives on
@@ -239,6 +255,8 @@ def _skip_reexported_members(app, what, name, obj, skip, options):
     if what == "module":
         canonical = f"{getattr(obj, '__module__', '')}.{getattr(obj, '__qualname__', '')}"
         if canonical in _REEXPORTED_CANONICALS:
+            return True
+        if canonical in _BEAMFORM_REEXPORTS:
             return True
 
     # Resolve the bare attribute name from whatever form ``name`` takes.

@@ -62,7 +62,7 @@ def transmit_direction_bounds(
 
     Args:
         focus_distances: Focus distance per transmit, shape ``(n_tx,)``. Negative for
-            diverging waves; see :func:`zea.beamform.geometry.is_plane_wave` for plane waves.
+            diverging waves; see :func:`zea.beamform.is_plane_wave` for plane waves.
         probe_geometry: Element positions, shape ``(n_el, 3)``.
         tx_apodizations: Transmit apodization per transmit, shape ``(n_tx, n_el)``.
         polar_angles: Steering angle per transmit in radians, shape ``(n_tx,)``.
@@ -170,7 +170,7 @@ def _max_element_tilt(probe_geometry) -> float:
     """Largest angle in radians between an element normal and ``+z``; ``0`` for a flat array.
 
     Uses the same normals as the receive f-number mask, see
-    :func:`zea.beamform.geometry.compute_element_normals`.
+    :func:`zea.beamform.compute_element_normals`.
     """
     probe_geometry = np.asarray(probe_geometry, dtype=float)
     if probe_geometry.ndim != 2 or probe_geometry.shape[0] < 2 or probe_geometry.shape[1] != 3:
@@ -319,7 +319,7 @@ def aliasing_limits(
     limited this way, as their direction is fixed by the steering.
 
     For a curved array the receive cone is measured from each element's tilted
-    normal (as in :func:`zea.beamform.beamformer.fnumber_mask`), so it is widened
+    normal (as in :func:`zea.beamform.fnumber_mask`), so it is widened
     by the largest tilt. Directivity is then not applied, since it too is relative
     to each element's normal.
 

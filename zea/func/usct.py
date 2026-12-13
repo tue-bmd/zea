@@ -27,7 +27,7 @@ __all__ = [
 def distance_and_unit(src, pixels):
     """``src`` ``(M, D)``, ``pixels`` ``(P, D)`` -> ``(dist (M, P), unit (M, P, D))``
     where ``unit`` points from each pixel toward the source."""
-    from zea.beamform.beamformer import compute_receive_distances
+    from zea.beamform import compute_receive_distances
 
     diff = src[:, None, :] - pixels[None, :, :]
     dist = compute_receive_distances(src, pixels)
@@ -185,7 +185,7 @@ def usct_reflectivity_das(
     """
     if compounding not in ("coherent", "incoherent"):
         raise ValueError(f"compounding must be 'coherent' or 'incoherent', got {compounding!r}.")
-    from zea.beamform.beamformer import compute_receive_distances
+    from zea.beamform import compute_receive_distances
 
     n_ax = int(analytic.shape[1])
     fs = sampling_frequency
