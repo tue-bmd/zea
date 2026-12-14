@@ -81,6 +81,7 @@ def test_check_doc_links_ignores_code_cells():
 check_tags = notebook_clean_and_check.check_tags
 check_thumbnail = notebook_clean_and_check.check_thumbnail
 check_level = notebook_clean_and_check.check_level
+check_seed = notebook_clean_and_check.check_seed
 
 
 def _nb_with_tags(tags) -> dict:
@@ -126,7 +127,13 @@ def test_check_thumbnail(tmp_path):
     check_thumbnail("notebooks/models/new_example.ipynb", thumbnail_dir=tmp_path)
 
 
-def test_every_notebook_has_tags_level_and_thumbnail():
+def test_check_seed():
+    with pytest.raises(SystemExit):
+        check_seed({"cells": [{"cell_type": "markdown", "source": ["set_random_seed(42)"]}]}, "x")
+    check_seed({"cells": [{"cell_type": "code", "source": ["set_random_seed(42)"]}]}, "x")
+
+
+def test_every_notebook_passes_checks():
     """Every example notebook in the repo is ready for the examples page."""
     notebooks = sorted((_MODULE_PATH.parent / "notebooks").rglob("*.ipynb"))
     assert notebooks
@@ -135,3 +142,4 @@ def test_every_notebook_has_tags_level_and_thumbnail():
         check_tags(nb, nb_path)
         check_level(nb, nb_path)
         check_thumbnail(nb_path)
+        check_seed(nb, nb_path)
