@@ -915,7 +915,7 @@ def dehaze_nuclear_diffusion(
     Args:
         hazy_video: Input hazy video as a tensor of shape ``(frames, height, width, channels)``.
         diffusion_model: Pre-trained diffusion model configured with Nuclear Diffusion guidance
-            (``guidance="nuclear-dps"``) and haze operator (``operator="linear_interp"``).
+            (``guidance="nuclear-dps"``) and haze measurement model (``measurement_model="linear_interp"``).
         n_steps: Number of diffusion steps for posterior sampling. More steps generally
             produce better quality but take longer. Default is 5000.
         initial_step: Starting step for progressive blending in the diffusion process.
@@ -948,7 +948,7 @@ def dehaze_nuclear_diffusion(
 
     .. note::
         This function requires a diffusion model with Nuclear Diffusion guidance.
-        Initialize your model with ``guidance="nuclear-dps"`` and ``operator="linear_interp"``.
+        Initialize your model with ``guidance="nuclear-dps"`` and ``measurement_model="linear_interp"``.
 
     .. citation:: stevens2026nuclear
 

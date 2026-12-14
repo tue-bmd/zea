@@ -15,7 +15,7 @@ import pytest
 from zea import log
 from zea.backend import jit
 from zea.func.ultrasound import dehaze_nuclear_diffusion
-from zea.models.measurement import InpaintingOperator, LinearInterpOperator
+from zea.models.measurement import InpaintingMeasurement, LinearInterpMeasurement
 from zea.io_lib import matplotlib_figure_to_numpy, save_video
 from zea.models.diffusion import DDS, DPS, DiffusionModel, NuclearDiffusion
 from zea.models.generative import DeepGenerativeModel, GenerativeModel
@@ -431,7 +431,7 @@ def test_warm_start_is_consistent_in_conditional_diffusion(initial_step):
         network_name="dense_time_conditional",
         network_kwargs={"widths": [8], "output_dim": n_features},
         guidance="dps",
-        operator="inpainting",
+        measurement_model="inpainting",
     )
     model.set_oracle_noise(noise)
 
@@ -483,7 +483,7 @@ def test_dehaze_nuclear_diffusion_shape_logic():
     model = DiffusionModel(
         input_shape=(height, width, channels),
         guidance="nuclear-dps",
-        operator="linear_interp",
+        measurement_model="linear_interp",
     )
 
     # Test with non-overlapping windows
@@ -539,7 +539,7 @@ def test_dehaze_nuclear_diffusion_hard_projection():
     model = DiffusionModel(
         input_shape=(height, width, channels),
         guidance="nuclear-dps",
-        operator="linear_interp",
+        measurement_model="linear_interp",
     )
 
     # Test with hard projection
@@ -614,7 +614,7 @@ def _make_minimal_diffusion_model(input_shape):
         network_name="dense_time_conditional",
         network_kwargs={"widths": [8], "output_dim": input_shape[0]},
         guidance=None,
-        operator=None,
+        measurement_model=None,
     )
 
 
@@ -626,7 +626,9 @@ def test_dps_guidance_call():
     n_features, batch_size = 4, 2
 
     model = _make_minimal_diffusion_model((n_features,))
-    guidance = DPS(diffusion_model=model, operator=InpaintingOperator(), disable_jit=True)
+    guidance = DPS(
+        diffusion_model=model, measurement_model=InpaintingMeasurement(), disable_jit=True
+    )
 
     noisy = keras.random.uniform((batch_size, n_features))
     measurements = keras.random.uniform((batch_size, n_features))
@@ -657,7 +659,9 @@ def test_dds_guidance_call():
     n_features, batch_size = 4, 2
 
     model = _make_minimal_diffusion_model((n_features,))
-    guidance = DDS(diffusion_model=model, operator=InpaintingOperator(), disable_jit=True)
+    guidance = DDS(
+        diffusion_model=model, measurement_model=InpaintingMeasurement(), disable_jit=True
+    )
 
     noisy = keras.random.uniform((batch_size, n_features))
     measurements = keras.random.uniform((batch_size, n_features))
@@ -681,13 +685,13 @@ def test_dds_guidance_call():
     assert np.isfinite(float(error))
 
 
-def test_linear_interp_operator_forward():
+def test_linear_interp_measurement_forward():
     """forward blends two components as (1 - alpha) * data + alpha * other."""
-    operator = LinearInterpOperator()
+    measurement_model = LinearInterpMeasurement()
     data = np.zeros((2, 2))
     other = np.ones((2, 2))
-    np.testing.assert_allclose(operator.forward(data, other, blend_level=0.25), 0.25)
-    np.testing.assert_allclose(operator.forward(data, other=other), 0.5)
+    np.testing.assert_allclose(measurement_model.forward(data, other, blend_level=0.25), 0.25)
+    np.testing.assert_allclose(measurement_model.forward(data, other=other), 0.5)
 
 
 def test_nuclear_diffusion_guidance_call():
@@ -701,10 +705,10 @@ def test_nuclear_diffusion_guidance_call():
     model = DiffusionModel(
         input_shape=(h, w, c),
         guidance=None,
-        operator=None,
+        measurement_model=None,
     )
     guidance = NuclearDiffusion(
-        diffusion_model=model, operator=LinearInterpOperator(), disable_jit=True
+        diffusion_model=model, measurement_model=LinearInterpMeasurement(), disable_jit=True
     )
 
     noisy_tissue = keras.random.uniform((batch, frames, h, w, c))

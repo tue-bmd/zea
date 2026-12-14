@@ -214,5 +214,6 @@ ops_registry = RegisterDecorator(items_to_register=["name"])
 ops_dep_registry = RegisterDecorator(items_to_register=["name"])
 model_registry = RegisterDecorator(items_to_register=["name"])
 diffusion_guidance_registry = RegisterDecorator(items_to_register=["name"])
-operator_registry = RegisterDecorator(items_to_register=["name"])
+measurement_registry = RegisterDecorator(items_to_register=["name"])
+operator_registry = measurement_registry  # deprecated alias
 action_selection_registry = RegisterDecorator(items_to_register=["name"])

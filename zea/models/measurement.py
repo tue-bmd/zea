@@ -1,7 +1,23 @@
-"""Measurement operators.
+"""Measurement models for inverse problems.
 
-Handles task-dependent operations (A) and noises (n) to simulate a measurement y = Ax + n.
+A measurement model describes how a clean signal :math:`x` is observed, :math:`y = A(x) + n`.
+Guidance methods such as :class:`~zea.models.diffusion.DPS` use it to steer a generative
+model towards samples that match the measurement.
 
+.. doctest::
+
+    >>> from zea.models.diffusion import DiffusionModel
+    >>> from zea.models.measurement import InpaintingMeasurement
+
+    >>> model = DiffusionModel(
+    ...     input_shape=(32, 32, 1),
+    ...     network_name="unet_time_conditional",
+    ...     guidance="dps",
+    ...     measurement_model=InpaintingMeasurement(),
+    ... )  # doctest: +SKIP
+
+Write your own by subclassing :class:`MeasurementModel` and implementing
+:meth:`~MeasurementModel.forward`, :meth:`~MeasurementModel.transpose` and ``__str__``.
 """
 
 import abc
@@ -9,20 +25,20 @@ import abc
 import numpy as np
 from keras import ops
 
-from zea.internal.registry import operator_registry
+from zea.internal.registry import measurement_registry
 
 
-class Operator(abc.ABC):
-    """Operator base class.
+class MeasurementModel(abc.ABC):
+    """Base class for measurement models.
 
-    Used to define a generatic operator for a specific task / forward model.
+    Defines the forward model of a specific task.
 
     Examples are denoising, inpainting, deblurring, etc.
 
-    One can derive linear and non-linear operators from this class.
+    One can derive linear and non-linear measurement models from this class.
 
-    - Linear operators: y = Ax + n
-    - Non-linear operators: y = f(x) + n
+    - Linear: y = Ax + n
+    - Non-linear: y = f(x) + n
 
     """
 
@@ -38,13 +54,13 @@ class Operator(abc.ABC):
 
     @abc.abstractmethod
     def __str__(self):
-        """String representation of the operator."""
+        """String representation of the measurement model."""
         raise NotImplementedError
 
 
-@operator_registry(name="identity")
-class IdentityOperator(Operator):
-    """Identity operator class."""
+@measurement_registry(name="identity")
+class IdentityMeasurement(MeasurementModel):
+    """Identity measurement model."""
 
     def forward(self, data):
         return data
@@ -56,23 +72,23 @@ class IdentityOperator(Operator):
         return "y = x"
 
 
-@operator_registry(name="inpainting")
-class InpaintingOperator(Operator):
-    """Inpainting operator class.
+@measurement_registry(name="inpainting")
+class InpaintingMeasurement(MeasurementModel):
+    """Inpainting measurement model.
 
-    Inpainting task is a linear operator that masks the data with a mask.
+    Inpainting is a linear measurement that masks the data with a mask.
 
     Formally defined as:
         y = Ax + n, where A = I * M
 
     Note that this generally only is the case for min_val = 0.0.
-    Since we implement the operator using `ops.where`.
+    Since we implement the measurement using `ops.where`.
 
     where I is the identity operator, M is the mask, and n is the noise.
     """
 
     def __init__(self, min_val=0.0, **kwargs):
-        """Initialize the inpainting operator.
+        """Initialize the inpainting measurement model.
 
         Args:
             min_val: Minimum value for the mask.
@@ -93,9 +109,9 @@ class InpaintingOperator(Operator):
         return "y = Ax + n, where A = I * M"
 
 
-@operator_registry(name="fourier_blur")
-class FourierBlurOperator(Operator):
-    """Fourier-domain blurring operator class.
+@measurement_registry(name="fourier_blur")
+class FourierBlurMeasurement(MeasurementModel):
+    """Fourier-domain blurring measurement model.
 
     Applies blurring by masking high frequencies in the Fourier domain.
 
@@ -106,7 +122,7 @@ class FourierBlurOperator(Operator):
     """
 
     def __init__(self, shape, cutoff_freq=0.5, smooth=True, **kwargs):
-        """Initialize the Fourier blur operator.
+        """Initialize the Fourier blur measurement model.
 
         Args:
             shape: Shape of the input data (H, W), (H, W, C), or (B, H, W, C).
@@ -197,11 +213,11 @@ class FourierBlurOperator(Operator):
         return f"y = F^(-1)(M * F(x)) filter at {self.cutoff_freq}"
 
 
-@operator_registry(name="linear_interp")
-class LinearInterpOperator(Operator):
-    r"""Linear interpolation operator for ultrasound image degradation modeling.
+@measurement_registry(name="linear_interp")
+class LinearInterpMeasurement(MeasurementModel):
+    r"""Linear interpolation measurement model for ultrasound image degradation modeling.
 
-    The linear interpolation operator models the forward process of blending
+    The linear interpolation measurement model models the forward process of blending
     two components (e.g., clean tissue and haze) to simulate the observed measurement that
     contains contributions from both.
 
@@ -217,25 +233,25 @@ class LinearInterpOperator(Operator):
     - :math:`\mathbf{y}` is the observed (blended) measurement
 
     Note:
-        Compared to other operators, a second component must be provided as an
+        Compared to other measurement models, a second component must be provided as an
         additional argument to both :meth:`forward` and :meth:`transpose` methods.
 
     See Also:
-        - :class:`~zea.models.diffusion.NuclearDiffusion`: Uses this operator for posterior sampling
+        - :class:`~zea.models.diffusion.NuclearDiffusion`: Uses this for posterior sampling
         - :doc:`../notebooks/models/nuclear_dehazing_example`: Example notebook
 
     Example:
         .. doctest::
 
-            from zea.models.measurement import LinearInterpOperator
+            from zea.models.measurement import LinearInterpMeasurement
             import numpy as np
 
-            operator = LinearInterpOperator()
+            measurement_model = LinearInterpMeasurement()
             tissue = np.random.randn(64, 64, 1)
             haze = np.random.randn(64, 64, 1)
 
             # Create hazy measurement
-            measurement = operator.forward(tissue, haze, blend_level=0.5)
+            measurement = measurement_model.forward(tissue, haze, blend_level=0.5)
     """
 
     def forward(self, data, other, blend_level: float = 0.5):

@@ -18,6 +18,7 @@ To try this model, simply load one of the available presets:
 from __future__ import annotations
 
 import abc
+import warnings
 from typing import Literal
 
 import keras
@@ -26,12 +27,12 @@ from keras import ops
 from zea.backend import _import_tf, jit
 from zea.backend.autograd import AutoGrad
 from zea.func.tensor import L2, fold_seed, fori_loop, materialize_seed, split_seed
-from zea.models.measurement import Operator
-from zea.internal.registry import diffusion_guidance_registry, model_registry, operator_registry
+from zea.internal.registry import diffusion_guidance_registry, measurement_registry, model_registry
 from zea.internal.utils import fn_requires_argument
 from zea.models.dense import get_time_conditional_dense_network
 from zea.models.dit import get_time_conditional_dit_network
 from zea.models.generative import DeepGenerativeModel
+from zea.models.measurement import MeasurementModel
 from zea.models.preset_utils import register_presets
 from zea.models.presets import diffusion_model_presets
 from zea.models.unet import get_time_conditional_unetwork
@@ -57,7 +58,7 @@ class DiffusionModel(DeepGenerativeModel):
         network_kwargs=None,
         name="diffusion_model",
         guidance="dps",
-        operator="inpainting",
+        measurement_model="inpainting",
         ema_val=0.999,
         min_t=0.0,
         max_t=1.0,
@@ -78,13 +79,22 @@ class DiffusionModel(DeepGenerativeModel):
             name: Name of the model.
             guidance: Guidance method to use. Can be a string, or dict with
                 "name" and "params" keys. Additionally, can be a `DiffusionGuidance` object.
-            operator: Operator to use. Can be a string, or dict with
-                "name" and "params" keys. Additionally, can be a `Operator` object.
+            measurement_model: Measurement model :math:`y = A(x) + n` used by the
+                guidance. Can be a string, or dict with "name" and "params" keys.
+                Additionally, can be a :class:`~zea.models.measurement.MeasurementModel`.
             ema_val: Exponential moving average value for the network weights.
             min_t: Minimum diffusion time for sampling during training.
             max_t: Maximum diffusion time for sampling during training.
             **kwargs: Additional arguments.
         """
+        if "operator" in kwargs:
+            warnings.warn(
+                "DiffusionModel(operator=...) is deprecated, use measurement_model=... instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            measurement_model = kwargs.pop("operator")
+
         super().__init__(name=name, **kwargs)
 
         self.input_shape = input_shape
@@ -134,8 +144,8 @@ class DiffusionModel(DeepGenerativeModel):
 
         # for guidance / conditional sampling
         self.guidance_fn = None
-        self.operator = None
-        self._init_operator_and_guidance(operator, guidance)
+        self.measurement_model = None
+        self._init_measurement_model_and_guidance(measurement_model, guidance)
 
     def get_config(self):
         config = super().get_config()
@@ -154,43 +164,45 @@ class DiffusionModel(DeepGenerativeModel):
         )
         return config
 
-    def _init_operator_and_guidance(self, operator, guidance):
-        if operator is not None:
-            if isinstance(operator, str):
-                operator_class = operator_registry[operator]
-                self.operator = operator_class()
-            elif isinstance(operator, Operator):
-                self.operator = operator
-            elif isinstance(operator, dict):
-                operator_class = operator_registry[operator["name"]]
-                if "params" not in operator:
-                    operator["params"] = {}
+    def _init_measurement_model_and_guidance(self, measurement_model, guidance):
+        if measurement_model is not None:
+            if isinstance(measurement_model, str):
+                measurement_class = measurement_registry[measurement_model]
+                self.measurement_model = measurement_class()
+            elif isinstance(measurement_model, MeasurementModel):
+                self.measurement_model = measurement_model
+            elif isinstance(measurement_model, dict):
+                measurement_class = measurement_registry[measurement_model["name"]]
+                if "params" not in measurement_model:
+                    measurement_model["params"] = {}
                 if (
-                    fn_requires_argument(operator_class.__init__, "image_range")
-                    and "image_range" not in operator["params"]
+                    fn_requires_argument(measurement_class.__init__, "image_range")
+                    and "image_range" not in measurement_model["params"]
                 ):
-                    operator["params"]["image_range"] = self.input_range
-                self.operator = operator_class(**operator["params"])
+                    measurement_model["params"]["image_range"] = self.input_range
+                self.measurement_model = measurement_class(**measurement_model["params"])
             else:
                 raise ValueError(
-                    f"Invalid operator provided, must be a string, dict or "
-                    f"Operator object, got {operator}"
+                    f"Invalid measurement_model provided, must be a string, dict or "
+                    f"MeasurementModel object, got {measurement_model}"
                 )
 
         if guidance is not None:
-            assert operator is not None, "Operator must be provided for guidance"
+            assert measurement_model is not None, "Measurement model must be provided for guidance"
             if isinstance(guidance, str):
                 guidance_class = diffusion_guidance_registry[guidance]
                 self.guidance_fn = guidance_class(
                     diffusion_model=self,
-                    operator=self.operator,
+                    measurement_model=self.measurement_model,
                 )
             elif isinstance(guidance, DiffusionGuidance):
                 self.guidance_fn = guidance
             elif isinstance(guidance, dict):
                 guidance_class = diffusion_guidance_registry[guidance["name"]]
                 self.guidance_fn = guidance_class(
-                    diffusion_model=self, operator=self.operator, **guidance["params"]
+                    diffusion_model=self,
+                    measurement_model=self.measurement_model,
+                    **guidance["params"],
                 )
             else:
                 raise ValueError(
@@ -285,7 +297,8 @@ class DiffusionModel(DeepGenerativeModel):
                 `SeqDiff <https://arxiv.org/abs/2409.05399>`_.
                 Must be of shape ``(n_samples, *input_shape)``.
             seed: Random seed generator.
-            **kwargs: Additional arguments to pass to the guidance function and the operator.
+            **kwargs: Additional arguments to pass to the guidance function and the
+                measurement model.
                 Examples are omega, mask, etc.
 
         Returns:
@@ -778,7 +791,7 @@ class DiffusionModel(DeepGenerativeModel):
                 tracking.
             disable_jit: Whether to disable JIT compilation.
             **kwargs: Additional keyword arguments forwarded to the guidance
-                function and operator (e.g. ``omega``, ``mask``).
+                function and measurement model (e.g. ``omega``, ``mask``).
 
         Returns:
             Generated images of shape ``(n_images, *input_shape)``.
@@ -1024,22 +1037,21 @@ class DiffusionGuidance(abc.ABC):
     def __init__(
         self,
         diffusion_model: DiffusionModel,
-        operator: Operator,
+        measurement_model: MeasurementModel,
         disable_jit: bool = False,
     ):
         """Initialize the diffusion guidance.
 
         Args:
             diffusion_model: The diffusion model to use for guidance.
-            operator: The forward operator :math:`A` that maps clean images
-                to the measurement space.
+            measurement_model: The measurement model :math:`y = A(x) + n`.
             disable_jit: Whether to disable JIT compilation of the guidance
                 function.
         """
         super().__init__()
 
         self.diffusion_model = diffusion_model
-        self.operator = operator
+        self.measurement_model = measurement_model
         self.disable_jit = disable_jit
         self.setup()
 
@@ -1089,7 +1101,7 @@ class DPS(DiffusionGuidance):
             signal_rates: Signal rates at the current diffusion time.
             omega: Scalar step-size weight for the measurement gradient.
             **kwargs: Additional keyword arguments forwarded to the
-                operator's ``forward`` method (e.g. ``mask``).
+                measurement model's ``forward`` method (e.g. ``mask``).
 
         Returns:
             A ``(measurement_error, (pred_noises, pred_images))`` tuple
@@ -1107,7 +1119,8 @@ class DPS(DiffusionGuidance):
         # https://github.com/DPS2022/diffusion-posterior-sampling/blob/effbde7325b22ce8dc3e2c06c160c021e743a12d/guided_diffusion/condition_methods.py#L31  # noqa: E501
         # As well as interesting discussion on the DPS loss:
         # https://github.com/DPS2022/diffusion-posterior-sampling/issues/20
-        measurement_error = omega * L2(measurements - self.operator.forward(pred_images, **kwargs))
+        predicted_measurements = self.measurement_model.forward(pred_images, **kwargs)
+        measurement_error = omega * L2(measurements - predicted_measurements)
 
         return measurement_error, (pred_noises, pred_images)
 
@@ -1122,7 +1135,7 @@ class DPS(DiffusionGuidance):
                 ``(n_images, *input_shape)``.
             **kwargs: Keyword arguments forwarded to :meth:`compute_error`
                 (``measurements``, ``noise_rates``, ``signal_rates``,
-                ``omega``, and any operator kwargs such as ``mask``).
+                ``omega``, and any measurement model kwargs such as ``mask``).
 
         Returns:
             A ``(gradients, (measurement_error, (pred_noises, pred_images)))``
@@ -1149,7 +1162,8 @@ class DDS(DiffusionGuidance):
         # we transform the operator from A(x) to A.T(A(x)) to get the normal equations,
         # so that it is suitable for conjugate gradient. (symmetric, positive definite)
         # Normal equations: A^T y = A^T A x
-        return self.operator.transpose(self.operator.forward(x, **op_kwargs), **op_kwargs)
+        A = self.measurement_model
+        return A.transpose(A.forward(x, **op_kwargs), **op_kwargs)
 
     def conjugate_gradient_inner_loop(self, i, loop_state, eps=1e-5):
         """
@@ -1215,7 +1229,7 @@ class DDS(DiffusionGuidance):
                 error ``‖y - A(x̂_0)‖``. When ``False``, the error is
                 returned as ``0.0`` to avoid extra computation.
             **op_kwargs: Additional keyword arguments forwarded to the
-                operator (e.g. ``mask``).
+                measurement model (e.g. ``mask``).
 
         Returns:
             A ``(gradients, (measurement_error, (pred_noises, pred_images)))``
@@ -1229,7 +1243,7 @@ class DDS(DiffusionGuidance):
             signal_rates,
             training=False,
         )
-        measurements_cg = self.operator.transpose(measurements, **op_kwargs)
+        measurements_cg = self.measurement_model.transpose(measurements, **op_kwargs)
         r = measurements_cg - self.Acg(pred_images, **op_kwargs)  # residual
         p = ops.copy(r)  # initial search vector = residual
         rs_old = ops.sum(r * r)  # residual dot product
@@ -1243,7 +1257,9 @@ class DDS(DiffusionGuidance):
         # Not strictly necessary, just for debugging
         error = ops.cond(
             verbose,
-            lambda: L2(measurements - self.operator.forward(pred_images_updated_cg, **op_kwargs)),
+            lambda: L2(
+                measurements - self.measurement_model.forward(pred_images_updated_cg, **op_kwargs)
+            ),
             lambda: 0.0,
         )
 
@@ -1280,7 +1296,7 @@ class DDS(DiffusionGuidance):
             verbose: When ``True``, compute and return the measurement
                 error for logging. Default: ``False``.
             **op_kwargs: Additional keyword arguments forwarded to the
-                operator (e.g. ``mask``).
+                measurement model (e.g. ``mask``).
 
         Returns:
             A ``(gradients, (measurement_error, (pred_noises, pred_images)))``
@@ -1348,7 +1364,8 @@ class NuclearDiffusion(DPS):
 
     Args:
         diffusion_model: The diffusion model for the signal component.
-        operator: Forward operator defining the measurement model.
+        measurement_model: The measurement model, e.g.
+            :class:`~zea.models.measurement.LinearInterpMeasurement`.
         disable_jit: Whether to disable JIT compilation.
 
     .. citation:: stevens2026nuclear

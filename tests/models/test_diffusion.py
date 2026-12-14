@@ -2,7 +2,7 @@
 
 End-to-end behaviour (fitting, sampling and posterior sampling) is covered in
 ``test_generative.py``; this module sticks to the individually testable parts:
-how an operator and a guidance strategy are wired up, the noise schedules, the
+how a measurement model and a guidance strategy are wired up, the noise schedules, the
 reverse-diffusion step, and the rank penalties used for dehazing.
 """
 
@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 from keras import ops
 
-from zea.models.measurement import InpaintingOperator
 from zea.models.diffusion import DPS, DiffusionModel, NuclearDiffusion
+from zea.models.measurement import InpaintingMeasurement
 
 TINY_DENSE = dict(
     input_shape=(2,),
@@ -23,7 +23,7 @@ TINY_DENSE = dict(
 @pytest.fixture
 def model():
     """A tiny 2D diffusion model, without guidance."""
-    return DiffusionModel(**TINY_DENSE, operator=None, guidance=None)
+    return DiffusionModel(**TINY_DENSE, measurement_model=None, guidance=None)
 
 
 class TestNetworkSelection:
@@ -37,7 +37,7 @@ class TestNetworkSelection:
             input_shape=(16, 16, 1),
             network_name="dit_time_conditional",
             network_kwargs=dict(patch_size=4, hidden_size=16, depth=1, num_heads=2),
-            operator=None,
+            measurement_model=None,
             guidance=None,
         )
 
@@ -48,7 +48,7 @@ class TestNetworkSelection:
             DiffusionModel(
                 input_shape=(8, 8, 1),
                 network_name="dense_time_conditional",
-                operator=None,
+                measurement_model=None,
                 guidance=None,
             )
 
@@ -57,56 +57,76 @@ class TestNetworkSelection:
             DiffusionModel(input_shape=(2,), network_name="not-a-network")
 
 
-class TestOperatorAndGuidanceWiring:
-    """Operator and guidance can be given as a name, a config dict, or an object."""
+class TestMeasurementModelAndGuidanceWiring:
+    """Measurement model and guidance can be given as a name, a config dict, or an object."""
 
     def test_by_name(self):
-        diffusion = DiffusionModel(**TINY_DENSE, operator="inpainting", guidance="dps")
+        diffusion = DiffusionModel(**TINY_DENSE, measurement_model="inpainting", guidance="dps")
 
-        assert isinstance(diffusion.operator, InpaintingOperator)
+        assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
         assert isinstance(diffusion.guidance_fn, DPS)
 
     def test_by_object(self):
-        operator = InpaintingOperator()
-        diffusion = DiffusionModel(**TINY_DENSE, operator=operator, guidance=None)
+        measurement_model = InpaintingMeasurement()
+        diffusion = DiffusionModel(**TINY_DENSE, measurement_model=measurement_model, guidance=None)
 
-        assert diffusion.operator is operator
+        assert diffusion.measurement_model is measurement_model
 
     def test_by_config_dict(self):
         diffusion = DiffusionModel(
             **TINY_DENSE,
-            operator={"name": "inpainting"},
+            measurement_model={"name": "inpainting"},
             guidance={"name": "dps", "params": {"disable_jit": True}},
         )
 
-        assert isinstance(diffusion.operator, InpaintingOperator)
+        assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
         assert isinstance(diffusion.guidance_fn, DPS)
         assert diffusion.guidance_fn.disable_jit is True
 
     def test_guidance_object_is_used_as_is(self):
-        operator = InpaintingOperator()
-        diffusion = DiffusionModel(**TINY_DENSE, operator=operator, guidance=None)
-        guidance = DPS(diffusion_model=diffusion, operator=operator)
+        measurement_model = InpaintingMeasurement()
+        diffusion = DiffusionModel(**TINY_DENSE, measurement_model=measurement_model, guidance=None)
+        guidance = DPS(diffusion_model=diffusion, measurement_model=measurement_model)
 
-        rewired = DiffusionModel(**TINY_DENSE, operator=operator, guidance=guidance)
+        rewired = DiffusionModel(
+            **TINY_DENSE, measurement_model=measurement_model, guidance=guidance
+        )
 
         assert rewired.guidance_fn is guidance
 
-    def test_guidance_without_an_operator_is_rejected(self):
-        """There is nothing to guide towards without a forward operator."""
-        with pytest.raises(AssertionError, match="Operator must be provided"):
-            DiffusionModel(**TINY_DENSE, operator=None, guidance="dps")
+    def test_guidance_without_a_measurement_model_is_rejected(self):
+        """There is nothing to guide towards without a measurement model."""
+        with pytest.raises(AssertionError, match="Measurement model must be provided"):
+            DiffusionModel(**TINY_DENSE, measurement_model=None, guidance="dps")
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),
         [
-            ({"operator": 42}, "Invalid operator"),
-            ({"operator": "inpainting", "guidance": 42}, "Invalid guidance"),
+            ({"measurement_model": 42}, "Invalid measurement_model"),
+            ({"measurement_model": "inpainting", "guidance": 42}, "Invalid guidance"),
         ],
     )
     def test_rejects_anything_else(self, kwargs, match):
         with pytest.raises(ValueError, match=match):
             DiffusionModel(**TINY_DENSE, **{"guidance": None, **kwargs})
+
+
+class TestDeprecatedOperatorNames:
+    def test_operator_kwarg(self):
+        with pytest.warns(DeprecationWarning, match="measurement_model"):
+            diffusion = DiffusionModel(**TINY_DENSE, operator="inpainting", guidance="dps")
+
+        assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
+
+    def test_old_module(self):
+        import importlib
+        import sys
+
+        sys.modules.pop("zea.internal.operators", None)
+        with pytest.warns(DeprecationWarning, match="zea.models.measurement"):
+            operators = importlib.import_module("zea.internal.operators")
+
+        assert operators.InpaintingOperator is InpaintingMeasurement
 
     def test_config_roundtrip(self, model):
         config = model.get_config()
