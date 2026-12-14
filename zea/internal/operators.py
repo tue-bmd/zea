@@ -1,6 +1,6 @@
 """Deprecated: moved to :mod:`zea.models.measurement`."""
 
-from zea import log
+from zea.internal.utils import warn_deprecated
 from zea.models.measurement import (
     FourierBlurMeasurement as FourierBlurOperator,
 )
@@ -17,9 +17,10 @@ from zea.models.measurement import (
     MeasurementModel as Operator,
 )
 
-log.deprecated(
+warn_deprecated(
     "zea.internal.operators is deprecated; use zea.models.measurement "
-    "(Operator is now MeasurementModel, e.g. InpaintingOperator is InpaintingMeasurement)."
+    "(Operator is now MeasurementModel, e.g. InpaintingOperator is InpaintingMeasurement).",
+    stacklevel=2,
 )
 
 __all__ = [

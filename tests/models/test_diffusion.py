@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 from keras import ops
 
-from zea import log
 from zea.models.diffusion import DPS, DiffusionModel, NuclearDiffusion
 from zea.models.measurement import IdentityMeasurement, InpaintingMeasurement
 
@@ -158,57 +157,53 @@ class TestMeasurementModelAndGuidanceWiring:
 
 
 class TestDeprecatedOperatorNames:
-    """The old operator names keep working and log a deprecation message."""
+    """The old operator names keep working, with a deprecation warning."""
 
-    @pytest.fixture
-    def deprecations(self, monkeypatch):
-        messages = []
-        monkeypatch.setattr(log, "deprecated", lambda message, *a, **k: messages.append(message))
-        return messages
+    def test_operator_kwarg(self):
+        with pytest.warns(DeprecationWarning, match="measurement_model"):
+            diffusion = DiffusionModel(**TINY_DENSE, operator="inpainting", guidance="dps")
 
-    def test_operator_kwarg(self, deprecations):
-        diffusion = DiffusionModel(**TINY_DENSE, operator="inpainting", guidance="dps")
-
-        assert "measurement_model" in deprecations[0]
         assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
 
-    def test_guidance_with_diffusion_model_and_operator(self, model, deprecations):
-        guidance = DPS(diffusion_model=model, operator=InpaintingMeasurement())
+    def test_guidance_with_diffusion_model_and_operator(self, model):
+        with pytest.warns(DeprecationWarning):
+            guidance = DPS(diffusion_model=model, operator=InpaintingMeasurement())
 
-        assert len(deprecations) == 2
         assert guidance.diffusion_model is model
         assert isinstance(guidance.measurement_model, InpaintingMeasurement)
 
-    def test_positional_diffusion_model_and_operator(self, model, deprecations):
-        guidance = DPS(model, InpaintingMeasurement())
+    def test_positional_diffusion_model_and_operator(self, model):
+        with pytest.warns(DeprecationWarning):
+            guidance = DPS(model, InpaintingMeasurement())
 
-        assert len(deprecations) == 1
         assert guidance.diffusion_model is model
         assert guidance.disable_jit is False
         assert isinstance(guidance.measurement_model, InpaintingMeasurement)
 
-    def test_operator_attribute(self, deprecations):
+    def test_operator_attribute(self):
         diffusion = DiffusionModel(**TINY_DENSE, measurement_model="inpainting", guidance="dps")
 
-        assert diffusion.operator is diffusion.measurement_model
-        assert diffusion.guidance_fn.operator is diffusion.measurement_model
-        assert len(deprecations) == 2
+        with pytest.warns(DeprecationWarning, match="DiffusionModel.operator is deprecated"):
+            assert diffusion.operator is diffusion.measurement_model
+        with pytest.warns(DeprecationWarning, match="DiffusionGuidance.operator is deprecated"):
+            assert diffusion.guidance_fn.operator is diffusion.measurement_model
 
         identity = IdentityMeasurement()
-        diffusion.operator = identity
-        diffusion.guidance_fn.operator = identity
+        with pytest.warns(DeprecationWarning):
+            diffusion.operator = identity
+            diffusion.guidance_fn.operator = identity
         assert diffusion.measurement_model is identity
         assert diffusion.guidance_fn.measurement_model is identity
 
-    def test_old_module(self, deprecations):
+    def test_old_module(self):
         import importlib
         import sys
 
         sys.modules.pop("zea.internal.operators", None)
-        operators = importlib.import_module("zea.internal.operators")
+        with pytest.warns(DeprecationWarning, match="zea.models.measurement"):
+            operators = importlib.import_module("zea.internal.operators")
 
         assert operators.InpaintingOperator is InpaintingMeasurement
-        assert "zea.models.measurement" in deprecations[0]
 
 
 @pytest.mark.parametrize("schedule", ["diffusion_schedule", "linear_diffusion_schedule"])

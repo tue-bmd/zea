@@ -450,7 +450,7 @@ class Config(dict):
                 indent=4,
             )
 
-    @deprecated(replacement="Config.to_yaml")
+    @deprecated("Use Config.to_yaml instead.")
     def save_to_yaml(self, path):
         """Deprecated alias for :meth:`to_yaml`."""
         self.to_yaml(path)
@@ -518,7 +518,7 @@ class Config(dict):
         return config
 
     @classmethod
-    @deprecated(replacement="Config.from_path")
+    @deprecated("Use Config.from_path instead.")
     def from_hf(cls, repo_id, path, **kwargs) -> "Config":
         """Load config object from huggingface hub.
 
@@ -539,7 +539,7 @@ class Config(dict):
         return cls.from_path(f"{HF_PREFIX}{repo_id}/{path}", **kwargs)
 
     @classmethod
-    @deprecated(replacement="Config.from_path")
+    @deprecated("Use Config.from_path instead.")
     def from_yaml(cls, path, **kwargs):
         """Load config object from yaml file."""
         return cls.from_path(path, **kwargs)

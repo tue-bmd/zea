@@ -19,7 +19,7 @@ from zea.internal.core import DataTypes, ZEADecoderJSON, ZEAEncoderJSON, dict_to
 from zea.internal.ops_list import OperationList
 from zea.internal.precision import LOW_PRECISION_DTYPES
 from zea.internal.registry import beamformer_registry, ops_registry
-from zea.internal.utils import deprecated
+from zea.internal.utils import deprecated, warn_deprecated
 from zea.ops.base import Operation, get_ops
 from zea.ops.imports import import_ops_modules, parent_location
 from zea.ops.tensor import Normalize
@@ -939,10 +939,10 @@ class Pipeline:
         return pipeline_from_config(config, trust_remote_code=trust_remote_code, **kwargs)
 
     @classmethod
-    @deprecated(replacement="Pipeline.from_path")
+    @deprecated("Use Pipeline.from_path instead.")
     def from_yaml(cls, file_path: str, **kwargs) -> "Pipeline":
         """Deprecated. Use :meth:`from_path` instead."""
-        return pipeline_from_yaml(file_path, **kwargs)
+        return _pipeline_from_yaml(file_path, **kwargs)
 
     @classmethod
     def from_json(cls, json_string: str, **kwargs) -> "Pipeline":
@@ -1493,9 +1493,10 @@ class Beamform(Pipeline):
             "dmas": "delay_multiply_and_sum",
         }
         if beamformer in name_mapping:
-            log.deprecated(
+            warn_deprecated(
                 f"Beamformer name '{beamformer}' is deprecated. "
-                f"Please use '{name_mapping[beamformer]}' instead."
+                f"Please use '{name_mapping[beamformer]}' instead.",
+                stacklevel=2,
             )
             self.beamformer_type = name_mapping[beamformer]
 
@@ -3081,7 +3082,7 @@ def pipeline_from_json(json_string: str, **kwargs) -> Pipeline:
     return pipeline_from_config(pipeline_config, **kwargs)
 
 
-@deprecated(replacement="Pipeline.from_path")
+@deprecated("Use Pipeline.from_path instead.")
 def pipeline_from_yaml(yaml_path: str, **kwargs) -> Pipeline:  # pragma: no cover
     """
     Create a Pipeline instance from a YAML file.
@@ -3089,6 +3090,10 @@ def pipeline_from_yaml(yaml_path: str, **kwargs) -> Pipeline:  # pragma: no cove
     .. deprecated::
         Use :meth:`Pipeline.from_path` instead.
     """
+    return _pipeline_from_yaml(yaml_path, **kwargs)
+
+
+def _pipeline_from_yaml(yaml_path: str, **kwargs) -> Pipeline:
     with open(yaml_path, "r", encoding="utf-8") as f:
         pipeline_config = yaml.safe_load(f)
     return pipeline_from_config(Config(pipeline_config), **kwargs)

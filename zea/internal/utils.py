@@ -9,8 +9,11 @@ import hashlib
 import inspect
 import os
 import platform
+import sys
 import tempfile
+import warnings
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -82,6 +85,27 @@ def first_not_none_item(arr):
     return non_none_items[0] if non_none_items else None
 
 
+_deprecation_call_sites = set()
+
+
+def warn_deprecated(message, stacklevel=1):
+    """Report a deprecation as a :class:`DeprecationWarning` and with :func:`zea.log.deprecated`.
+
+    The log message is shown once per call site, so deprecated calls in a loop log once.
+
+    Args:
+        message (str): The message.
+        stacklevel (int): Which frame made the deprecated call, as in :func:`warnings.warn`:
+            1 is the caller of this function, 2 its caller, and so on.
+    """
+    warnings.warn(message, DeprecationWarning, stacklevel=stacklevel + 1)
+    frame = sys._getframe(stacklevel)
+    call_site = (message, frame.f_code.co_filename, frame.f_lineno)
+    if call_site not in _deprecation_call_sites:
+        _deprecation_call_sites.add(call_site)
+        log.deprecated(message)
+
+
 def deprecated_alias(value, old_value, old, new, caller):
     """Map the deprecated keyword argument ``old`` onto its replacement ``new``.
 
@@ -102,111 +126,125 @@ def deprecated_alias(value, old_value, old, new, caller):
         return value
     if value is not None:
         raise TypeError(f"{caller}() got both {new!r} and its deprecated alias {old!r}.")
-    log.deprecated(f"{caller}({old}=...) is deprecated, use {new}=... instead.")
+    warn_deprecated(f"{caller}({old}=...) is deprecated, use {new}=... instead.", stacklevel=3)
     return old_value
 
 
-def deprecated(replacement=None):
-    """Decorator to mark a function, method, or attribute as deprecated.
+class _DeprecatedProperty(property):
+    """A property that reports a deprecation on every get, set and delete."""
+
+    message = ""
+
+    def __get__(self, obj, objtype=None):
+        if obj is not None:
+            warn_deprecated(self.message, stacklevel=2)
+        return super().__get__(obj, objtype)
+
+    def __set__(self, obj, value):
+        warn_deprecated(self.message, stacklevel=2)
+        super().__set__(obj, value)
+
+    def __delete__(self, obj):
+        warn_deprecated(self.message, stacklevel=2)
+        super().__delete__(obj)
+
+    # property.getter/setter/deleter return a copy; keep the message on it.
+    def getter(self, fget):
+        return self._keep_message(super().getter(fget))
+
+    def setter(self, fset):
+        return self._keep_message(super().setter(fset))
+
+    def deleter(self, fdel):
+        return self._keep_message(super().deleter(fdel))
+
+    def _keep_message(self, prop):
+        prop.message = self.message
+        return prop
+
+
+def _deprecated(message, /):
+    """Mark a function, method, class or property as deprecated.
+
+    Using it reports a :class:`DeprecationWarning` and logs the message once per call site,
+    see :func:`warn_deprecated`. Type checkers see :func:`typing_extensions.deprecated`
+    (PEP 702), so editors flag uses of deprecated functions and classes.
 
     Args:
-        replacement (str, optional): The name of the replacement function, method, or attribute.
+        message (str): What to use instead, e.g. ``"Use new_function instead."``.
 
     Returns:
-        callable: The decorated function, method, or property.
-
-    Raises:
-        DeprecationWarning: A warning is issued when the deprecated item is called or accessed.
+        callable: The decorator.
 
     Example:
         >>> from zea.internal.utils import deprecated
-        >>> class MyClass:
-        ...     @deprecated(replacement="new_method")
-        ...     def old_method(self):
-        ...         print("This is the old method.")
-        ...
-        ...     @deprecated(replacement="new_attribute")
-        ...     def __init__(self):
-        ...         self._old_attribute = "Old value"
-        ...
-        ...     @deprecated(replacement="new_property")
-        ...     @property
-        ...     def old_property(self):
-        ...         return self._old_attribute
+        >>> @deprecated("Use new_function instead.")
+        ... def old_function():
+        ...     return "old"
 
-        >>> # Using the deprecated method
+        >>> class MyClass:
+        ...     def __init__(self):
+        ...         self.new_attribute = "value"
+        ...
+        ...     @deprecated("Use new_attribute instead.")
+        ...     @property
+        ...     def old_attribute(self):
+        ...         return self.new_attribute
+        ...
+        ...     @old_attribute.setter
+        ...     def old_attribute(self, value):
+        ...         self.new_attribute = value
+
+        >>> old_function()
+        'old'
         >>> obj = MyClass()
-        >>> obj.old_method()
-        This is the old method.
-        >>> # Accessing the deprecated attribute
-        >>> print(obj.old_property)
-        Old value
-        >>> # Setting value to the deprecated attribute
-        >>> obj.old_property = "New value"
+        >>> obj.old_attribute = "new"
+        >>> obj.new_attribute
+        'new'
     """
 
     def decorator(item):
-        if callable(item):
-            # If it's a function or method
-            @functools.wraps(item)
-            def wrapper(*args, **kwargs):
-                if replacement:
-                    log.deprecated(
-                        f"Call to deprecated {item.__name__}. Use {replacement} instead."
-                    )
-                else:
-                    log.deprecated(f"Call to deprecated {item.__name__}.")
-                return item(*args, **kwargs)
+        if isinstance(item, property):
+            prop = _DeprecatedProperty(item.fget, item.fset, item.fdel, item.__doc__)
+            prop.message = f"{item.fget.__qualname__} is deprecated. {message}"
+            return prop
 
-            # Preserve the original signature so introspection-based tooling (e.g.
-            # keras.Operation's auto get_config, which uses inspect.getfullargspec)
-            # still sees the real parameters instead of this wrapper's *args/**kwargs.
-            wrapper.__signature__ = inspect.signature(item)  # ty: ignore[missing-attribute]
-            return wrapper
-        elif isinstance(item, property):
-            # If it's a property of a class
-            def getter(self):
-                if replacement:
-                    log.deprecated(
-                        f"Access to deprecated attribute {item.fget.__name__}, "
-                        f"use {replacement} instead."
-                    )
-                else:
-                    log.deprecated(f"Access to deprecated attribute {item.fget.__name__}.")
-                return item.fget(self)
+        if not callable(item):
+            raise TypeError(
+                "@deprecated can only be applied to functions, methods, classes or properties."
+            )
+        full_message = f"{item.__qualname__} is deprecated. {message}"
 
-            def setter(self, value):
-                if replacement:
-                    log.deprecated(
-                        f"Setting value to deprecated attribute {item.fget.__name__}, "
-                        f"use {replacement} instead."
-                    )
-                else:
-                    log.deprecated(f"Setting value to deprecated attribute {item.fget.__name__}.")
+        if isinstance(item, type):
+            init = item.__init__
 
-                if item.fset is None:
-                    raise AttributeError(f"{item.fget.__name__} is read-only")
-                item.fset(self, value)
+            @functools.wraps(init)
+            def __init__(self, *args, **kwargs):
+                warn_deprecated(full_message, stacklevel=2)
+                init(self, *args, **kwargs)
 
-            def deleter(self):
-                if replacement:
-                    log.deprecated(
-                        f"Deleting deprecated attribute {item.fget.__name__}, "
-                        f"use {replacement} instead."
-                    )
-                else:
-                    log.deprecated(f"Deleting deprecated attribute {item.fget.__name__}.")
+            __init__.__signature__ = inspect.signature(init)  # ty: ignore[missing-attribute]
+            item.__init__ = __init__
+            item.__deprecated__ = full_message
+            return item
 
-                if item.fdel is None:
-                    raise AttributeError(f"{item.fget.__name__} cannot be deleted")
-                item.fdel(self)
+        @functools.wraps(item)
+        def wrapper(*args, **kwargs):
+            warn_deprecated(full_message, stacklevel=2)
+            return item(*args, **kwargs)
 
-            return property(getter, setter, deleter)
-
-        else:
-            raise TypeError("Decorator can only be applied to functions, methods, or properties.")
+        # Keep the real signature for introspection, e.g. keras.Operation's get_config.
+        wrapper.__signature__ = inspect.signature(item)  # ty: ignore[missing-attribute]
+        wrapper.__deprecated__ = full_message  # ty: ignore[missing-attribute]
+        return wrapper
 
     return decorator
+
+
+if TYPE_CHECKING:
+    from typing_extensions import deprecated
+else:
+    deprecated = _deprecated
 
 
 @contextlib.contextmanager

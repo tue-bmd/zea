@@ -4,6 +4,7 @@ Contains both tests for zea.utils and zea.internal.utils.
 """
 
 import gc
+import inspect
 import re
 
 import numpy as np
@@ -15,6 +16,8 @@ from zea.backend import jit
 from zea.internal.utils import (
     atomic_write,
     calculate_file_hash,
+    deprecated,
+    deprecated_alias,
     find_first_nonzero_index,
     find_key,
     first_not_none_item,
@@ -563,3 +566,72 @@ def test_atomic_write_suffix(tmp_path):
 
     with atomic_write(destination, suffix=".part") as custom_suffix:
         assert custom_suffix.suffix == ".part"
+
+
+class TestDeprecated:
+    """``@deprecated`` warns, logs once per call site and keeps the item usable."""
+
+    @pytest.fixture
+    def logged(self, monkeypatch):
+        messages = []
+        monkeypatch.setattr(log, "deprecated", lambda message, *a, **k: messages.append(message))
+        return messages
+
+    def test_function(self, logged):
+        @deprecated("Use new instead.")
+        def old(a, b=1):
+            return a + b
+
+        with pytest.warns(DeprecationWarning, match=r"test_function.<locals>.old is deprecated"):
+            for _ in range(3):
+                assert old(1, b=2) == 3
+
+        assert len(logged) == 1  # once per call site
+        assert list(inspect.signature(old).parameters) == ["a", "b"]
+        assert old.__deprecated__.endswith("Use new instead.")
+
+    def test_class_stays_a_class(self, logged):
+        @deprecated("Use New instead.")
+        class Old:
+            def __init__(self, value):
+                self.value = value
+
+        class Child(Old):
+            pass
+
+        with pytest.warns(DeprecationWarning, match="Old is deprecated"):
+            child = Child(3)
+
+        assert isinstance(child, Old)
+        assert child.value == 3
+
+    def test_property_with_setter(self, logged):
+        class Thing:
+            new = 1
+
+            @deprecated("Use new instead.")
+            @property
+            def old(self):
+                return self.new
+
+            @old.setter
+            def old(self, value):
+                self.new = value
+
+        thing = Thing()
+        with pytest.warns(DeprecationWarning, match="Thing.old is deprecated"):
+            assert thing.old == 1
+        with pytest.warns(DeprecationWarning, match="Thing.old is deprecated"):
+            thing.old = 2
+        assert thing.new == 2
+
+    def test_rejects_other_objects(self):
+        with pytest.raises(TypeError, match="can only be applied"):
+            deprecated("Use something else.")(42)
+
+    def test_alias(self, logged):
+        assert deprecated_alias("new", None, "old", "new_name", "f") == "new"
+        with pytest.warns(DeprecationWarning, match=r"f\(old=...\) is deprecated"):
+            assert deprecated_alias(None, "old", "old", "new_name", "f") == "old"
+        with pytest.raises(TypeError, match="deprecated alias"):
+            deprecated_alias("new", "old", "old", "new_name", "f")

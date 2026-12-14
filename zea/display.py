@@ -8,9 +8,8 @@ import scipy
 from keras import ops
 from PIL import Image
 
-from zea import log
 from zea.func.tensor import translate
-from zea.internal.utils import deprecated, deprecated_alias
+from zea.internal.utils import deprecated, deprecated_alias, warn_deprecated
 from zea.tools.fit_scan_cone import fit_and_crop_around_scan_cone
 
 # `zea.func.ultrasound.log_compress` maps zeros to 20 * log10(1e-16) = -320 dB. Such pixels
@@ -438,10 +437,11 @@ def _deprecated_mirrored_theta_range(lateral_angle_limits, theta_range, caller, 
         mirrored, rule = (-theta_range[1], -theta_range[0]), "(-b, -a)"
     else:
         mirrored, rule = (-theta_range[0], -theta_range[1]), "(-a, -b)"
-    log.deprecated(
+    warn_deprecated(
         f"{caller}(theta_range=...) is deprecated, use lateral_angle_limits=... instead. "
         "theta_range measured angles positive toward -x, lateral_angle_limits measures them "
-        f"toward +x as in the rest of zea: theta_range=(a, b) is lateral_angle_limits={rule}."
+        f"toward +x as in the rest of zea: theta_range=(a, b) is lateral_angle_limits={rule}.",
+        stacklevel=3,
     )
     return mirrored
 
@@ -1361,27 +1361,27 @@ def xyz_to_frustum(x, y, z, lateral_angle_limits, elevation_angle_limits):
     return radius, lateral_angle, elevation_angle
 
 
-@deprecated(replacement="frustum_to_xyz")
+@deprecated("Use frustum_to_xyz instead.")
 def frustum_convert_rtp2xyz(rho, theta, phi):
     """Deprecated, use :func:`frustum_to_xyz` (``theta`` is its ``lateral_angle`` and
     ``phi`` its ``elevation_angle``)."""
     return frustum_to_xyz(rho, theta, phi)
 
 
-@deprecated(replacement="frustum_to_xz")
+@deprecated("Use frustum_to_xz instead.")
 def frustum_convert_rt2xz(rho, theta):
     """Deprecated, use :func:`frustum_to_xz` (``theta`` is its ``lateral_angle``)."""
     return frustum_to_xz(rho, theta)
 
 
-@deprecated(replacement="xz_to_frustum")
+@deprecated("Use xz_to_frustum instead.")
 def frustum_convert_xz2rt(x, z, theta_limits):
     """Deprecated, use :func:`xz_to_frustum` (``theta_limits`` is its
     ``lateral_angle_limits``)."""
     return xz_to_frustum(x, z, theta_limits)
 
 
-@deprecated(replacement="xyz_to_frustum")
+@deprecated("Use xyz_to_frustum instead.")
 def frustum_convert_xyz2rtp(x, y, z, theta_limits, phi_limits):
     """Deprecated, use :func:`xyz_to_frustum` (``theta_limits`` is its
     ``lateral_angle_limits`` and ``phi_limits`` its ``elevation_angle_limits``)."""
