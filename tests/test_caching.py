@@ -9,8 +9,7 @@ import numpy as np
 import pytest
 
 import zea.internal.cache as cache_mod
-from zea.beamform.admire import generate_admire_models
-from zea.beamform.pfield import compute_pfield
+from zea.beamform import compute_pfield, generate_admire_models
 from zea.data.datasets import _find_h5_file_shapes, _validate_h5_files
 from zea.internal.cache import cache_output, cache_summary, clear_cache, get_function_source
 from zea.internal.core import serialize_elements

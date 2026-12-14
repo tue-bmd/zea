@@ -12,9 +12,11 @@ and each module's own ``python -m`` entry point can reuse the same dispatch.
 """
 
 import importlib.util
+import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Literal, Union
+from typing import Annotated, ClassVar, Literal, Union
 
 import numpy as np
 import tyro
@@ -28,6 +30,22 @@ if sitk is not None:
 #: ``python -m zea.data.process`` entry point, so the two can't drift apart.
 DEFAULT_DEVICE = "auto:1"
 DEVICE_HELP = "Compute device passed to init_device (e.g. 'cpu', 'auto:1')."
+
+
+def resolve_device(args, device: str | None = None) -> str:
+    """Return ``device``, or the default device for the (nested) subcommand ``args``.
+
+    A subcommand dataclass can set a ``default_device`` class variable (e.g. ``'cpu'`` for
+    converters that barely touch the backend), which is used when no device was given.
+    Otherwise falls back to :data:`DEFAULT_DEVICE`.
+    """
+    if device is not None:
+        return device
+    while args is not None:
+        if hasattr(args, "default_device"):
+            return args.default_device
+        args = getattr(args, "subcommand", None)
+    return DEFAULT_DEVICE
 
 
 @dataclass
@@ -811,6 +829,93 @@ class _Mitea:
 
 
 @dataclass
+class _Mvseg2023:
+    """Convert MVSeg2023 dataset (3-D TEE mitral valve segmentation)."""
+
+    src: tyro.conf.Positional[Path]
+    """Folder holding extracted train/val/test subfolders and/or zip archives, or the download
+    target directory when --download is set."""
+    dst: tyro.conf.Positional[Path]
+    """Destination folder path."""
+    download: bool = False
+    """Download train.zip, val.zip, and test.zip from Hugging Face (pcarnahan/MVSeg2023).
+    Requires accepting the dataset's gated terms and logging in with `hf auth login`."""
+    splits: list[str] | None = None
+    """Subset of splits to convert (e.g. train val). Defaults to all (train, val, test)."""
+    no_hyperthreading: bool = False
+    """Disable hyperthreading for multiprocessing."""
+    polar_shape: tuple[int, int, int] = (208, 128, 128)
+    """Shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes stored as
+    image_polar."""
+    no_polar: bool = False
+    """Store only the Cartesian volumes, without the polar volumes (image_polar)."""
+    tte_orientation: bool = False
+    """Rotate Cartesian image and segmentation 180 degrees around the y axis so the heart
+    matches apical TTE orientation (automatically disables image_polar)."""
+
+    def run(self):
+        from zea.data.convert.mvseg2023 import convert_mvseg2023
+
+        convert_mvseg2023(self)
+
+
+@dataclass
+class _Echo3D:
+    """Convert EchoNet 3D-echo dataset (3-D+t echocardiography DICOMs with ECG)."""
+
+    src: tyro.conf.Positional[Path]
+    """Folder that holds the <person>_<index>.dcm files (subfolders are searched too), or the
+    folder to download into with --download."""
+    dst: tyro.conf.Positional[Path]
+    """Destination folder path."""
+    download: bool = False
+    """Download dataset.zip (1.1 GB) from the echonet/3d-echo v1.0 release into --src first."""
+    persons: list[str] | None = None
+    """Only convert these persons, e.g. A C. Defaults to all four (A-D)."""
+    no_hyperthreading: bool = False
+    """Disable hyperthreading for multiprocessing."""
+    polar_shape: tuple[int, int, int] = (256, 96, 72)
+    """Shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes stored as
+    image_polar."""
+    native_orientation: bool = False
+    """Keep the orientation of the DICOM instead of rotating 180 degrees about the beam axis
+    to match the scanner display."""
+
+    def run(self):
+        from zea.data.convert.echo3d import convert_echo3d
+
+        convert_echo3d(self)
+
+
+@dataclass
+class _Stacom2011:
+    """Convert the 3-D ultrasound of the STACOM 2011 motion tracking challenge."""
+
+    src: tyro.conf.Positional[Path]
+    """Folder with the extracted case folders (phantom, v1, ..., v16) and, optionally, the
+    extracted cMAC ground-truth folder, or the folder to download into with --download."""
+    dst: tyro.conf.Positional[Path]
+    """Destination folder path."""
+    download: bool = False
+    """Download and extract the zips (about 7.4 GB, or only the --cases and the ground truth)
+    from the Cardiac Atlas Project into src first."""
+    cases: list[str] | None = None
+    """Only convert these cases, e.g. v1 phantom. Defaults to all found."""
+    no_hyperthreading: bool = False
+    """Disable hyperthreading for multiprocessing."""
+    polar_shape: tuple[int, int, int] = (224, 128, 128)
+    """Shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volumes stored as
+    image_polar."""
+    no_polar: bool = False
+    """Store only the Cartesian volumes, without the polar volumes (image_polar)."""
+
+    def run(self):
+        from zea.data.convert.stacom2011 import convert_stacom2011
+
+        convert_stacom2011(self)
+
+
+@dataclass
 class _Picmus:
     """Convert PICMUS dataset."""
 
@@ -840,6 +945,9 @@ class _Picmus:
 class _Verasonics:
     """Convert Verasonics data to zea dataset."""
 
+    # Conversion is h5py/numpy work; a GPU only adds startup cost.
+    default_device: ClassVar[str] = "cpu"
+
     src: tyro.conf.Positional[Path]
     """Source folder path."""
     dst: tyro.conf.Positional[Path]
@@ -847,13 +955,19 @@ class _Verasonics:
     frames: list[str] | None = None
     """The frames to add to the file. This can be a list of integers, a range of integers
     (e.g. 4-8), or 'all'. Defaults to 'all', unless specified in a convert.yaml file."""
+    buffers: list[int] | None = None
+    """The RF buffers to convert, counted from 0 like the frames: 0 is MATLAB's
+    RcvData{1} and becomes the track rf_buffer_0. Defaults to every buffer, unless
+    specified in a convert.yaml file. Selecting frames needs a single buffer."""
     allow_accumulate: bool = False
     """Sometimes, some transmits are already accumulated on the Verasonics system (e.g.
     harmonic imaging through pulse inversion). In this case, the mode in the Receive
     structure is set to 1 (accumulate). If this flag is set, such files will be processed.
     Otherwise, an error is raised when such a mode is detected."""
-    device: str = "cpu"
-    """Device to use for conversion (e.g., 'cpu' or 'gpu:0')."""
+    connector_applied: bool | None = None
+    """Whether the raw data was already reordered with Trans.ConnectorES before saving.
+    Required for files that have as many channels as probe elements and no
+    save_raw_version, unless specified in a convert.yaml file."""
     upload: bool = False
     """Upload the converted dataset to HuggingFace Hub after conversion. Only for zea
     maintainers with push access to the repository."""
@@ -871,7 +985,7 @@ class _Verasonics:
 
 @dataclass
 class _EchoXFlow:
-    """Convert EchoXFlow dataset."""
+    """Convert EchoXFlow dataset (all 2-D, 3-D, Doppler, 1-D, ECG, and annotation data)."""
 
     src: tyro.conf.Positional[str]
     """EchoXFlow data root, e.g. /data/EchoXFlow/data"""
@@ -879,12 +993,21 @@ class _EchoXFlow:
     """Destination folder path."""
     croissant: str | None = None
     """Path to croissant.json (default: <src>/croissant.json)."""
-    min_frames: int = 10
-    """Minimum B-mode frame count."""
-    min_fps: float = 30.0
-    """Minimum frame rate (Hz)."""
+    min_frames: int = 0
+    """Minimum primary B-mode frame count (default 0 keeps all recordings)."""
+    min_fps: float = 0.0
+    """Minimum primary B-mode frame rate in Hz (default 0.0 keeps all recordings)."""
+    modalities: list[str] | None = None
+    """Only convert recordings containing at least one of these EchoXFlow content types."""
+    exams: list[str] | None = None
+    """Only convert recordings belonging to these exam IDs."""
     limit: int | None = None
     """Convert at most N recordings."""
+    workers: int | None = None
+    """Number of worker processes for parallel conversion. Defaults to min(32, cpu_count).
+    Ignored when --no-hyperthreading is set."""
+    no_hyperthreading: bool = False
+    """Run conversion serially instead of in a process pool."""
     overwrite: bool = False
     """Overwrite existing output files."""
     upload: bool = False
@@ -897,6 +1020,11 @@ class _EchoXFlow:
     zeahub/echoxflow)."""
 
     def run(self):
+        # EchoXFlow conversion runs purely on CPU; enforce NumPy backend before keras imports.
+        if "keras" not in sys.modules:
+            os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+            if importlib.util.find_spec("jax") is not None:
+                os.environ["KERAS_BACKEND"] = "numpy"
         from zea.data.convert.echoxflow import convert_echoxflow
 
         convert_echoxflow(self)
@@ -938,6 +1066,9 @@ ConvertDataset = Union[
     Annotated[_Camus, tyro.conf.subcommand("camus")],
     Annotated[_Cetus, tyro.conf.subcommand("cetus")],
     Annotated[_Mitea, tyro.conf.subcommand("mitea")],
+    Annotated[_Mvseg2023, tyro.conf.subcommand("mvseg2023")],
+    Annotated[_Echo3D, tyro.conf.subcommand("echo3d")],
+    Annotated[_Stacom2011, tyro.conf.subcommand("stacom2011")],
     Annotated[_Picmus, tyro.conf.subcommand("picmus")],
     Annotated[_Verasonics, tyro.conf.subcommand("verasonics")],
     Annotated[_EchoXFlow, tyro.conf.subcommand("echoxflow")],

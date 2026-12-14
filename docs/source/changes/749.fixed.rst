@@ -1,0 +1,1 @@
+- For 2D scan conversion with a supplied grid size and resolution, :attr:`zea.Parameters.coordinates` can be computed without ``probe_geometry`` or ``center_frequency``. (:gh:`749` by :user:`AnassH17`)

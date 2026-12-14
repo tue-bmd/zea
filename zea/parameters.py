@@ -104,21 +104,19 @@ import numpy as np
 from keras import ops
 
 from zea import log
-from zea.beamform.geometry import (
+from zea.beamform import (
+    cartesian_pixel_grid,
+    check_for_aliasing,
     compute_element_normals,
+    compute_pfield,
     is_diverging,
     is_focused,
     is_plane_wave,
-)
-from zea.beamform.pfield import compute_pfield
-from zea.beamform.pixelgrid import (
-    cartesian_pixel_grid,
-    check_for_aliasing,
-    eps,
     polar_pixel_grid,
     scanline_aligned_apodization,
     scanline_pixel_grid,
 )
+from zea.beamform.pixelgrid import eps
 from zea.data.spec import ProbeSpec, ScanSpec
 from zea.display import compute_scan_convert_2d_coordinates
 from zea.func.ultrasound import compute_time_to_peak
@@ -255,12 +253,12 @@ class Parameters(BaseParameters):
     pfield_kwargs: dict
     """Extra keyword arguments for the pressure-field computation.
 
-    See :func:`zea.beamform.pfield.compute_pfield`. Defaults to ``{}``.
+    See :func:`zea.beamform.compute_pfield`. Defaults to ``{}``.
     """
 
     enable_scanline: bool
     """Whether to beamform in scanline (line-by-line) mode: one pixel column
-    per transmit (see :func:`~zea.beamform.pixelgrid.scanline_pixel_grid`)
+    per transmit (see :func:`~zea.beamform.scanline_pixel_grid`)
     instead of a shared compounded ``grid_type`` grid, paired with
     ``flat_aligned_apodization`` (fed to :class:`~zea.ops.AlignedApodization`).
     Combine with ``grid_type="cartesian"`` for vertical focused columns
@@ -284,7 +282,7 @@ class Parameters(BaseParameters):
     :class:`~zea.ops.ReceiveApodization` when the beamformer is built with
     ``Beamform(enable_receive_apodization=True)``. This is the user-supplied
     counterpart of the built-in f-number mask
-    (:func:`~zea.beamform.beamformer.fnumber_mask`) and is applied *in addition*
+    (:func:`~zea.beamform.fnumber_mask`) and is applied *in addition*
     to it (set ``f_number=0`` to use a fully custom receive apodization alone).
     ``None`` (default) makes :class:`~zea.ops.ReceiveApodization` a no-op.
 
@@ -525,7 +523,7 @@ class Parameters(BaseParameters):
         baseband IQ, which the parameters alone do not tell. By default IQ is
         assumed: its axial limit is never stricter than the RF one, so a grid
         that fails it aliases either way, and the lateral limit is the same for
-        both. See :func:`zea.beamform.pixelgrid.aliasing_limits` for the
+        both. See :func:`zea.beamform.aliasing_limits` for the
         criteria. Only regular cartesian grids, 2D or 3D, are checked.
 
         Args:
@@ -597,7 +595,7 @@ class Parameters(BaseParameters):
         transmit selection and a mask stored over the full transmit axis cannot
         stay aligned with it.
         When left unset, it is the one-hot mask (see
-        :func:`~zea.beamform.pixelgrid.scanline_aligned_apodization`) that
+        :func:`~zea.beamform.scanline_aligned_apodization`) that
         isolates each pixel's owning transmit if ``enable_scanline`` is ``True``,
         and ``None`` otherwise, which makes :class:`~zea.ops.AlignedApodization`
         a no-op.
@@ -647,15 +645,12 @@ class Parameters(BaseParameters):
         min_grid_size_x = int(np.ceil(width / (self.wavelength / self.pixels_per_wavelength))) + 1
         return max(min_grid_size_x, 1)
 
-    @cache_with_dependencies(
-        "ylims",
-        "wavelength",
-        "pixels_per_wavelength",
-    )
+    @cache_with_dependencies("pixels_per_wavelength", optional=("ylims", "wavelength"))
     def grid_size_y(self):
         """Grid height in pixels. For a cartesian grid, this is the vertical (y) pixels in the grid,
         set to prevent aliasing if not provided. For a polar grid, this can be thought of as
-        the number for rays in the azimuthal direction.
+        the number for rays in the azimuthal direction. For 2D setups (no elevation extent in
+        :attr:`ylims`), the default is 1.
         """
         grid_size_y = self._params.get("grid_size_y")
         if grid_size_y is not None:
@@ -751,7 +746,10 @@ class Parameters(BaseParameters):
         return (min(xmin, xmin + float(reach[0])), max(xmax, xmax + float(reach[1])))
 
     @cache_with_dependencies(
-        "zlims", "grid_type", "elevation_angle_limits", "probe_geometry", "distance_to_apex"
+        "grid_type",
+        "elevation_angle_limits",
+        "distance_to_apex",
+        optional=("zlims", "probe_geometry"),
     )
     def ylims(self):
         """The y-limits of the beamforming grid [m]. If not explicitly set, it is computed based
@@ -762,16 +760,16 @@ class Parameters(BaseParameters):
             return ylims
 
         # If ylims not set, compute based on elevation limits and probe geometry
-        radius = max(self.zlims) + self.distance_to_apex
         limits = self.elevation_angle_limits
-        ylims_elevation = (
-            (0.0, 0.0)  # avoid numerical imprecision with np.cos(np.pi/2)
-            if limits is None or limits[0] == limits[1]
-            else (
+        ylims_elevation = (0.0, 0.0)  # avoid numerical imprecision with np.cos(np.pi/2)
+        if limits is not None and limits[0] != limits[1]:
+            radius = max(self.zlims) + self.distance_to_apex
+            ylims_elevation = (
                 radius * np.cos(-np.pi / 2 + limits[0]),
                 radius * np.cos(-np.pi / 2 + limits[1]),
             )
-        )
+        if self._params.get("probe_geometry") is None:
+            return ylims_elevation
         ylims_plane = (min(self.probe_geometry[:, 1]), max(self.probe_geometry[:, 1]))
         ylims = (
             min(ylims_elevation[0], ylims_plane[0]),
@@ -1329,7 +1327,7 @@ class Parameters(BaseParameters):
 
         The radius is measured from the apex of the polar grid, so :attr:`zlims` (depths below
         the transducer) are shifted by :attr:`distance_to_apex`, matching the rows of
-        :func:`~zea.beamform.pixelgrid.polar_pixel_grid`. Used for scan conversion,
+        :func:`~zea.beamform.polar_pixel_grid`. Used for scan conversion,
         together with :attr:`lateral_angle_limits` for the columns."""
         value = self._params.get("rlims")
         if value is None:

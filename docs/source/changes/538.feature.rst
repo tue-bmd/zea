@@ -1,0 +1,1 @@
+- The Verasonics converter supports workspaces with several RF buffers: each buffer becomes a track in one zea file (:gh:`538` by :user:`lvknippenberg`)

@@ -1243,6 +1243,35 @@ def test_errors_redact_signed_urls(structured_file, name, status, error):
         server.close()
 
 
+# Shaped like a signed HF CDN URL (made-up values): its query contains single quotes.
+_CDN_URL = (
+    "https://us.aws.cdn.hf.co/xet-bridge-us/abc/def?X-Xet-Cas-Uid=1"
+    "&response-content-disposition=inline%3B+filename*%3DUTF-8''patient-1-4C.hdf5%3B"
+    "&Expires=1796049799&Policy=secret-policy&Signature=secret-signature"
+    "&Key-Pair-Id=secret-key"
+)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        f'ClientResponseError: 416, message="Range Not Satisfiable", url="{_CDN_URL}"',
+        f"GET {_CDN_URL} returned 403",
+        f"url='{_CDN_URL}'",
+    ],
+)
+def test_redaction_covers_quotes_in_the_query(message):
+    """A single quote inside the query does not end the redaction early."""
+    exc = RuntimeError(message)  # not an OSError, so it becomes a RemoteReadError
+    error = chunk_reader._as_os_error(exc)
+    record = logging.LogRecord("fsspec.http", logging.DEBUG, "", 0, message, None, None)
+    chunk_reader._RedactQueryStrings().filter(record)
+    for text in (str(error), record.getMessage()):
+        assert "https://us.aws.cdn.hf.co/xet-bridge-us/abc/def?<redacted>" in text
+        assert "secret" not in text
+        assert "patient-1-4C" not in text
+
+
 class TestIsTransient:
     @pytest.mark.parametrize("status", sorted(chunk_reader.RETRY_STATUS))
     def test_transient_statuses(self, status):

@@ -1,0 +1,2 @@
+- (Breaking) The Verasonics converter stores each image buffer as a numbered custom element counted from 0, so ``ImgDataP{1}`` becomes ``verasonics_image_buffer_0``, also when there is a single image buffer (previously ``verasonics_image_buffer``) (:gh:`538` by :user:`lvknippenberg`)
+- (Breaking) ``zea convert verasonics`` asks for ``connector_applied`` when it cannot tell whether the channels were already reordered with ``Trans.ConnectorES`` (:gh:`538` by :user:`lvknippenberg`)
