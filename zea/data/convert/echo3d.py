@@ -65,6 +65,7 @@ import numpy as np
 
 from zea import log
 from zea.data.convert.utils import (
+    import_pydicom,
     check_output_dir_ownership,
     download_file,
     run_conversion_tasks,
@@ -133,17 +134,6 @@ _FRAME_HEADER_SIZE = 32
 _R_WAVE_FLAG = 192
 
 
-def _import_pydicom():
-    try:
-        import pydicom
-    except ImportError as exc:
-        raise ImportError(
-            "pydicom is not installed. Install it with `pip install 'zea[convert]'` to convert the "
-            "EchoNet 3D-echo dataset."
-        ) from exc
-    return pydicom
-
-
 def parse_name(name):
     """Split an EchoNet 3D-echo file name into person and recording index.
 
@@ -192,7 +182,7 @@ def read_echo3d_dicom(path):
         NotImplementedError: If the volumes are not ZLib compressed.
         ValueError: If a frame header does not match the scanner's header table.
     """
-    pydicom = _import_pydicom()
+    pydicom = import_pydicom("EchoNet 3D-echo")
     dcm = pydicom.dcmread(path)
     block = dcm[_TAG_DATA_SEQUENCE][1][_TAG_ITEM_DATA][0]
     compression = str(block[_TAG_COMPRESSION].value).strip()
@@ -662,7 +652,7 @@ def convert_echo3d(args):
     if len(polar_shape) != 3 or min(polar_shape) < 2:
         raise ValueError(f"polar_shape must be three sizes of at least 2, got {polar_shape}")
     scanner_orientation = not getattr(args, "native_orientation", False)
-    _import_pydicom()  # fail early, before any work
+    import_pydicom("EchoNet 3D-echo")  # fail early, before any work
 
     # Refuse folders of other datasets.
     check_output_dir_ownership(dst, ECHO3D_OWNER_ID)
