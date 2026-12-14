@@ -129,9 +129,14 @@ class TestMeasurementModelAndGuidanceWiring:
         with pytest.raises(ValueError, match="already bound"):
             DiffusionModel(**TINY_DENSE, guidance=guidance)
 
-    def test_guidance_rejects_unknown_arguments(self):
-        with pytest.raises(TypeError, match="Unexpected arguments"):
-            DPS(InpaintingMeasurement(), omega=1.0)
+    def test_guidance_rejects_the_diffusion_model(self, model):
+        """The old DPS(model, operator) form points to the new one."""
+        with pytest.raises(TypeError, match="no longer takes the diffusion model"):
+            DPS(model, InpaintingMeasurement())
+
+    def test_guidance_rejects_a_non_measurement_model(self):
+        with pytest.raises(TypeError, match="must be a MeasurementModel"):
+            DPS("inpainting")
 
     def test_guidance_without_a_measurement_model_is_rejected(self):
         """There is nothing to guide towards without a measurement model."""
@@ -171,21 +176,6 @@ class TestDeprecatedOperatorNames:
 
         assert "measurement_model" in deprecations[0]
         assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
-
-    def test_guidance_with_diffusion_model_and_operator(self, model, deprecations):
-        guidance = DPS(diffusion_model=model, operator=InpaintingMeasurement())
-
-        assert len(deprecations) == 2
-        assert guidance.diffusion_model is model
-        assert isinstance(guidance.measurement_model, InpaintingMeasurement)
-
-    def test_positional_diffusion_model_and_operator(self, model, deprecations):
-        guidance = DPS(model, InpaintingMeasurement())
-
-        assert len(deprecations) == 1
-        assert guidance.diffusion_model is model
-        assert guidance.disable_jit is False
-        assert isinstance(guidance.measurement_model, InpaintingMeasurement)
 
     def test_operator_attribute(self, deprecations):
         diffusion = DiffusionModel(**TINY_DENSE, measurement_model="inpainting", guidance="dps")
