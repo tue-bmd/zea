@@ -18,7 +18,6 @@ To try this model, simply load one of the available presets:
 from __future__ import annotations
 
 import abc
-import warnings
 from typing import Literal
 
 import keras
@@ -28,7 +27,8 @@ from zea.backend import _import_tf, jit
 from zea.backend.autograd import AutoGrad
 from zea.func.tensor import L2, fold_seed, fori_loop, materialize_seed, split_seed
 from zea.internal.registry import diffusion_guidance_registry, measurement_registry, model_registry
-from zea.internal.utils import fn_requires_argument
+from zea import log
+from zea.internal.utils import deprecated, fn_requires_argument
 from zea.models.dense import get_time_conditional_dense_network
 from zea.models.dit import get_time_conditional_dit_network
 from zea.models.generative import DeepGenerativeModel
@@ -89,11 +89,7 @@ class DiffusionModel(DeepGenerativeModel):
             **kwargs: Additional arguments.
         """
         if "operator" in kwargs:
-            warnings.warn(
-                "DiffusionModel(operator=...) is deprecated, use measurement_model=... instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+            log.deprecated("DiffusionModel(operator=...) is deprecated, use measurement_model=...")
             measurement_model = kwargs.pop("operator")
 
         super().__init__(name=name, **kwargs)
@@ -165,6 +161,17 @@ class DiffusionModel(DeepGenerativeModel):
         )
         return config
 
+    @property
+    def operator(self):
+        """Deprecated alias for :attr:`measurement_model`."""
+        return self.measurement_model
+
+    @operator.setter
+    def operator(self, value):
+        self.measurement_model = value
+
+    operator = deprecated(replacement="measurement_model")(operator)
+
     def _build_measurement_model(self, measurement_model):
         if measurement_model is None or isinstance(measurement_model, MeasurementModel):
             return measurement_model
@@ -203,7 +210,8 @@ class DiffusionModel(DeepGenerativeModel):
 
         if guidance is None:
             self.guidance_fn = None
-            self.measurement_model = measurement_model
+            if measurement_model is not None:
+                self.measurement_model = measurement_model
             return
 
         if isinstance(guidance, str):
@@ -1070,14 +1078,15 @@ class DiffusionGuidance(abc.ABC):
         """
         super().__init__()
 
-        if "operator" in kwargs:
-            warnings.warn(
-                "The operator argument is deprecated, use measurement_model instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            measurement_model = kwargs.pop("operator")
         diffusion_model = kwargs.pop("diffusion_model", None)
+        if isinstance(measurement_model, DiffusionModel):  # old DPS(model, operator)
+            diffusion_model = measurement_model
+            measurement_model = disable_jit if isinstance(disable_jit, MeasurementModel) else None
+            disable_jit = False if measurement_model is not None else disable_jit
+
+        if "operator" in kwargs:
+            log.deprecated("The operator argument is deprecated, use measurement_model.")
+            measurement_model = kwargs.pop("operator")
         if kwargs:
             raise TypeError(f"Unexpected arguments: {list(kwargs)}")
 
@@ -1086,13 +1095,22 @@ class DiffusionGuidance(abc.ABC):
         self.diffusion_model = None  # ty: ignore[invalid-assignment]
 
         if diffusion_model is not None:
-            warnings.warn(
+            log.deprecated(
                 "Passing diffusion_model to the guidance is deprecated; pass the guidance "
-                "to DiffusionModel(guidance=...) or DiffusionModel.set_guidance instead.",
-                DeprecationWarning,
-                stacklevel=2,
+                "to DiffusionModel(guidance=...) or DiffusionModel.set_guidance instead."
             )
             self.bind(diffusion_model)
+
+    @property
+    def operator(self):
+        """Deprecated alias for :attr:`measurement_model`."""
+        return self.measurement_model
+
+    @operator.setter
+    def operator(self, value):
+        self.measurement_model = value
+
+    operator = deprecated(replacement="measurement_model")(operator)
 
     def bind(self, diffusion_model: DiffusionModel, measurement_model=None):
         """Bind the guidance to a diffusion model and call :meth:`setup`.
@@ -1100,12 +1118,19 @@ class DiffusionGuidance(abc.ABC):
         Args:
             diffusion_model: The diffusion model to guide.
             measurement_model: Used if the guidance has no measurement model of its own.
+                Falls back to the measurement model of ``diffusion_model``.
 
         Returns:
             The guidance itself.
         """
+        if self.diffusion_model is not None and self.diffusion_model is not diffusion_model:
+            raise ValueError(
+                "This guidance is already bound to another diffusion model, create a new one."
+            )
         if self.measurement_model is None:
             self.measurement_model = measurement_model
+        if self.measurement_model is None:
+            self.measurement_model = diffusion_model.measurement_model
         if self.measurement_model is None:
             raise ValueError("A measurement model must be provided for guidance.")
         self.diffusion_model = diffusion_model
