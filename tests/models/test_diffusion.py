@@ -11,7 +11,7 @@ import pytest
 from keras import ops
 
 from zea.models.diffusion import DPS, DiffusionModel, NuclearDiffusion
-from zea.models.measurement import InpaintingMeasurement
+from zea.models.measurement import IdentityMeasurement, InpaintingMeasurement
 
 TINY_DENSE = dict(
     input_shape=(2,),
@@ -65,6 +65,8 @@ class TestMeasurementModelAndGuidanceWiring:
 
         assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
         assert isinstance(diffusion.guidance_fn, DPS)
+        assert diffusion.guidance_fn.diffusion_model is diffusion
+        assert diffusion.guidance_fn.measurement_model is diffusion.measurement_model
 
     def test_by_object(self):
         measurement_model = InpaintingMeasurement()
@@ -83,20 +85,37 @@ class TestMeasurementModelAndGuidanceWiring:
         assert isinstance(diffusion.guidance_fn, DPS)
         assert diffusion.guidance_fn.disable_jit is True
 
-    def test_guidance_object_is_used_as_is(self):
+    def test_guidance_object_is_bound_to_the_model(self):
+        """A guidance object needs no model to be built: the model binds itself to it."""
+        measurement_model = IdentityMeasurement()
+        guidance = DPS(measurement_model, disable_jit=True)
+
+        diffusion = DiffusionModel(**TINY_DENSE, guidance=guidance)
+
+        assert diffusion.guidance_fn is guidance
+        assert guidance.diffusion_model is diffusion
+        assert diffusion.measurement_model is measurement_model
+
+    def test_guidance_object_takes_the_model_measurement_model(self):
         measurement_model = InpaintingMeasurement()
-        diffusion = DiffusionModel(**TINY_DENSE, measurement_model=measurement_model, guidance=None)
-        guidance = DPS(diffusion_model=diffusion, measurement_model=measurement_model)
+        guidance = DPS(disable_jit=True)
 
-        rewired = DiffusionModel(
-            **TINY_DENSE, measurement_model=measurement_model, guidance=guidance
-        )
+        DiffusionModel(**TINY_DENSE, measurement_model=measurement_model, guidance=guidance)
 
-        assert rewired.guidance_fn is guidance
+        assert guidance.measurement_model is measurement_model
+
+    def test_set_guidance(self, model):
+        model.set_guidance("dps", "inpainting")
+
+        assert isinstance(model.guidance_fn, DPS)
+        assert model.guidance_fn.diffusion_model is model
+
+        model.set_guidance(None)
+        assert model.guidance_fn is None
 
     def test_guidance_without_a_measurement_model_is_rejected(self):
         """There is nothing to guide towards without a measurement model."""
-        with pytest.raises(AssertionError, match="Measurement model must be provided"):
+        with pytest.raises(ValueError, match="measurement model must be provided"):
             DiffusionModel(**TINY_DENSE, measurement_model=None, guidance="dps")
 
     @pytest.mark.parametrize(
@@ -117,6 +136,13 @@ class TestDeprecatedOperatorNames:
             diffusion = DiffusionModel(**TINY_DENSE, operator="inpainting", guidance="dps")
 
         assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
+
+    def test_guidance_with_diffusion_model_and_operator(self, model):
+        with pytest.warns(DeprecationWarning):
+            guidance = DPS(diffusion_model=model, operator=InpaintingMeasurement())
+
+        assert guidance.diffusion_model is model
+        assert isinstance(guidance.measurement_model, InpaintingMeasurement)
 
     def test_old_module(self):
         import importlib

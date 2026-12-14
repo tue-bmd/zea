@@ -420,9 +420,7 @@ def test_flow_matching_dps_guidance_call():
     n_features, batch_size = 2, 2
 
     model = _make_minimal_flow_model((n_features,))
-    guidance = DPS(
-        diffusion_model=model, measurement_model=InpaintingMeasurement(), disable_jit=True
-    )
+    guidance = DPS(InpaintingMeasurement(), disable_jit=True).bind(model)
 
     noisy = keras.random.uniform((batch_size, n_features))
     measurements = keras.random.uniform((batch_size, n_features))

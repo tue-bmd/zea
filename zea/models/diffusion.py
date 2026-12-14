@@ -77,11 +77,12 @@ class DiffusionModel(DeepGenerativeModel):
                 "dit_time_conditional" (Diffusion Transformer).
             network_kwargs: Additional keyword arguments for the network.
             name: Name of the model.
-            guidance: Guidance method to use. Can be a string, or dict with
-                "name" and "params" keys. Additionally, can be a `DiffusionGuidance` object.
+            guidance: Guidance method to use. Can be a string, a dict with
+                ``"name"`` and ``"params"`` keys, or a :class:`DiffusionGuidance` object.
             measurement_model: Measurement model :math:`y = A(x) + n` used by the
-                guidance. Can be a string, or dict with "name" and "params" keys.
-                Additionally, can be a :class:`~zea.models.measurement.MeasurementModel`.
+                guidance. Same format as ``guidance``, or a
+                :class:`~zea.models.measurement.MeasurementModel` object. Ignored when
+                the guidance object already has its own measurement model.
             ema_val: Exponential moving average value for the network weights.
             min_t: Minimum diffusion time for sampling during training.
             max_t: Maximum diffusion time for sampling during training.
@@ -145,7 +146,7 @@ class DiffusionModel(DeepGenerativeModel):
         # for guidance / conditional sampling
         self.guidance_fn = None
         self.measurement_model = None
-        self._init_measurement_model_and_guidance(measurement_model, guidance)
+        self.set_guidance(guidance, measurement_model)
 
     def get_config(self):
         config = super().get_config()
@@ -164,51 +165,61 @@ class DiffusionModel(DeepGenerativeModel):
         )
         return config
 
-    def _init_measurement_model_and_guidance(self, measurement_model, guidance):
-        if measurement_model is not None:
-            if isinstance(measurement_model, str):
-                measurement_class = measurement_registry[measurement_model]
-                self.measurement_model = measurement_class()
-            elif isinstance(measurement_model, MeasurementModel):
-                self.measurement_model = measurement_model
-            elif isinstance(measurement_model, dict):
-                measurement_class = measurement_registry[measurement_model["name"]]
-                if "params" not in measurement_model:
-                    measurement_model["params"] = {}
-                if (
-                    fn_requires_argument(measurement_class.__init__, "image_range")
-                    and "image_range" not in measurement_model["params"]
-                ):
-                    measurement_model["params"]["image_range"] = self.input_range
-                self.measurement_model = measurement_class(**measurement_model["params"])
-            else:
-                raise ValueError(
-                    f"Invalid measurement_model provided, must be a string, dict or "
-                    f"MeasurementModel object, got {measurement_model}"
-                )
+    def _build_measurement_model(self, measurement_model):
+        if measurement_model is None or isinstance(measurement_model, MeasurementModel):
+            return measurement_model
+        if isinstance(measurement_model, str):
+            return measurement_registry[measurement_model]()
+        if isinstance(measurement_model, dict):
+            cls = measurement_registry[measurement_model["name"]]
+            params = dict(measurement_model.get("params", {}))
+            if fn_requires_argument(cls.__init__, "image_range") and "image_range" not in params:
+                params["image_range"] = self.input_range
+            return cls(**params)
+        raise ValueError(
+            "Invalid measurement_model provided, must be a string, dict or "
+            f"MeasurementModel object, got {measurement_model}"
+        )
 
-        if guidance is not None:
-            assert measurement_model is not None, "Measurement model must be provided for guidance"
-            if isinstance(guidance, str):
-                guidance_class = diffusion_guidance_registry[guidance]
-                self.guidance_fn = guidance_class(
-                    diffusion_model=self,
-                    measurement_model=self.measurement_model,
-                )
-            elif isinstance(guidance, DiffusionGuidance):
-                self.guidance_fn = guidance
-            elif isinstance(guidance, dict):
-                guidance_class = diffusion_guidance_registry[guidance["name"]]
-                self.guidance_fn = guidance_class(
-                    diffusion_model=self,
-                    measurement_model=self.measurement_model,
-                    **guidance["params"],
-                )
-            else:
-                raise ValueError(
-                    f"Invalid guidance provided, must be a string, dict or "
-                    f"DiffusionGuidance object, got {guidance}"
-                )
+    def set_guidance(self, guidance, measurement_model=None):
+        """Set the guidance method and measurement model used by :meth:`posterior_sample`.
+
+        A :class:`DiffusionGuidance` object can be built without the model; it is bound
+        to this model here.
+
+        .. code-block:: python
+
+            model = DiffusionModel.from_preset("diffusion-echonet-dynamic")
+            model.set_guidance(DPS(InpaintingMeasurement(), disable_jit=True))
+
+        Args:
+            guidance: A string, a dict with ``"name"`` and ``"params"`` keys, a
+                :class:`DiffusionGuidance` object, or ``None`` to disable guidance.
+            measurement_model: A string, a dict with ``"name"`` and ``"params"`` keys,
+                or a :class:`~zea.models.measurement.MeasurementModel`. Used when the
+                guidance does not have its own measurement model.
+        """
+        measurement_model = self._build_measurement_model(measurement_model)
+
+        if guidance is None:
+            self.guidance_fn = None
+            self.measurement_model = measurement_model
+            return
+
+        if isinstance(guidance, str):
+            guidance = diffusion_guidance_registry[guidance]()
+        elif isinstance(guidance, dict):
+            guidance_class = diffusion_guidance_registry[guidance["name"]]
+            guidance = guidance_class(**guidance.get("params", {}))
+        elif not isinstance(guidance, DiffusionGuidance):
+            raise ValueError(
+                f"Invalid guidance provided, must be a string, dict or "
+                f"DiffusionGuidance object, got {guidance}"
+            )
+
+        guidance.bind(self, measurement_model)
+        self.guidance_fn = guidance
+        self.measurement_model = guidance.measurement_model
 
     def call(self, inputs, training: bool = False, network=None, **kwargs):
         """Call the score network.
@@ -1034,30 +1045,79 @@ register_presets(diffusion_model_presets, DiffusionModel)
 class DiffusionGuidance(abc.ABC):
     """Base class for diffusion guidance methods."""
 
+    # Set by bind(), before setup() and any guidance call.
+    diffusion_model: DiffusionModel
+    measurement_model: MeasurementModel
+
     def __init__(
         self,
-        diffusion_model: DiffusionModel,
-        measurement_model: MeasurementModel,
+        measurement_model: MeasurementModel | None = None,
         disable_jit: bool = False,
+        **kwargs,
     ):
         """Initialize the diffusion guidance.
 
+        The guidance is bound to a diffusion model when it is passed to
+        :class:`DiffusionModel` (or :meth:`DiffusionModel.set_guidance`), which
+        calls :meth:`bind`.
+
         Args:
-            diffusion_model: The diffusion model to use for guidance.
-            measurement_model: The measurement model :math:`y = A(x) + n`.
+            measurement_model: The measurement model :math:`y = A(x) + n`. If ``None``,
+                the measurement model of the diffusion model is used.
             disable_jit: Whether to disable JIT compilation of the guidance
                 function.
+            **kwargs: Deprecated ``diffusion_model`` and ``operator`` arguments.
         """
         super().__init__()
 
-        self.diffusion_model = diffusion_model
-        self.measurement_model = measurement_model
+        if "operator" in kwargs:
+            warnings.warn(
+                "The operator argument is deprecated, use measurement_model instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            measurement_model = kwargs.pop("operator")
+        diffusion_model = kwargs.pop("diffusion_model", None)
+        if kwargs:
+            raise TypeError(f"Unexpected arguments: {list(kwargs)}")
+
+        self.measurement_model = measurement_model  # ty: ignore[invalid-assignment]
         self.disable_jit = disable_jit
+        self.diffusion_model = None  # ty: ignore[invalid-assignment]
+
+        if diffusion_model is not None:
+            warnings.warn(
+                "Passing diffusion_model to the guidance is deprecated; pass the guidance "
+                "to DiffusionModel(guidance=...) or DiffusionModel.set_guidance instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            self.bind(diffusion_model)
+
+    def bind(self, diffusion_model: DiffusionModel, measurement_model=None):
+        """Bind the guidance to a diffusion model and call :meth:`setup`.
+
+        Args:
+            diffusion_model: The diffusion model to guide.
+            measurement_model: Used if the guidance has no measurement model of its own.
+
+        Returns:
+            The guidance itself.
+        """
+        if self.measurement_model is None:
+            self.measurement_model = measurement_model
+        if self.measurement_model is None:
+            raise ValueError("A measurement model must be provided for guidance.")
+        self.diffusion_model = diffusion_model
         self.setup()
+        return self
 
     @abc.abstractmethod
     def setup(self):
-        """Setup the guidance function. Should be implemented by subclasses."""
+        """Setup the guidance function, after ``self.diffusion_model`` is set.
+
+        Should be implemented by subclasses.
+        """
         raise NotImplementedError
 
     @abc.abstractmethod
@@ -1363,7 +1423,6 @@ class NuclearDiffusion(DPS):
     computing gradients from both the measurement error and the nuclear norm penalty:
 
     Args:
-        diffusion_model: The diffusion model for the signal component.
         measurement_model: The measurement model, e.g.
             :class:`~zea.models.measurement.LinearInterpMeasurement`.
         disable_jit: Whether to disable JIT compilation.

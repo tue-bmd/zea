@@ -626,9 +626,7 @@ def test_dps_guidance_call():
     n_features, batch_size = 4, 2
 
     model = _make_minimal_diffusion_model((n_features,))
-    guidance = DPS(
-        diffusion_model=model, measurement_model=InpaintingMeasurement(), disable_jit=True
-    )
+    guidance = DPS(InpaintingMeasurement(), disable_jit=True).bind(model)
 
     noisy = keras.random.uniform((batch_size, n_features))
     measurements = keras.random.uniform((batch_size, n_features))
@@ -659,9 +657,7 @@ def test_dds_guidance_call():
     n_features, batch_size = 4, 2
 
     model = _make_minimal_diffusion_model((n_features,))
-    guidance = DDS(
-        diffusion_model=model, measurement_model=InpaintingMeasurement(), disable_jit=True
-    )
+    guidance = DDS(InpaintingMeasurement(), disable_jit=True).bind(model)
 
     noisy = keras.random.uniform((batch_size, n_features))
     measurements = keras.random.uniform((batch_size, n_features))
@@ -707,9 +703,7 @@ def test_nuclear_diffusion_guidance_call():
         guidance=None,
         measurement_model=None,
     )
-    guidance = NuclearDiffusion(
-        diffusion_model=model, measurement_model=LinearInterpMeasurement(), disable_jit=True
-    )
+    guidance = NuclearDiffusion(LinearInterpMeasurement(), disable_jit=True).bind(model)
 
     noisy_tissue = keras.random.uniform((batch, frames, h, w, c))
     noisy_haze = keras.random.uniform((batch, frames, h, w, c))
