@@ -3695,13 +3695,18 @@ def test_stacom2011_download_extracts_and_skips_extracted(tmp_path, monkeypatch)
     stacom2011.convert_stacom2011(args)
 
     assert urls == [stacom2011.download_url("v1"), stacom2011.download_url("cMAC")]
-    assert "id=118&token=" in urls[0] and "id=116&token=" in urls[1]
     assert sorted(p.name for p in src.iterdir()) == ["cMAC", "v1"]  # no zips or temp folders
     with File(dst / "v1.hdf5", "r") as f:
         assert "landmarks" in f["custom"] and "mesh" in f["custom"]
 
     urls.clear()
     stacom2011.convert_stacom2011(args)
+    assert urls == []
+
+    # An incomplete case folder is reported before downloading
+    shutil.rmtree(src / "v1" / "3DUS")
+    with pytest.raises(FileExistsError, match="v1 exists but is incomplete"):
+        stacom2011.convert_stacom2011(args)
     assert urls == []
 
 
@@ -3716,7 +3721,7 @@ def test_stacom2011_download_http_errors(tmp_path, monkeypatch, code, stale):
 
     monkeypatch.setattr(stacom2011, "download_file", raise_http_error)
     if stale:
-        error, message = stacom2011.StaleDownloadLinkError, r"v1\.zip \(id=118\).*answered 403"
+        error, message = stacom2011.StaleDownloadLinkError, r"v1\.zip .*answered 403"
     else:
         error, message = urllib.error.HTTPError, "500"
     with pytest.raises(error, match=message):

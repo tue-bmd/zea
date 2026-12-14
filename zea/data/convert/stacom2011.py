@@ -231,6 +231,7 @@ def download_stacom2011(destination, cases=None, ground_truth=True):
     Raises:
         StaleDownloadLinkError: If a link answers with 403, 404 or 410, or serves something
             other than a zip.
+        FileExistsError: If a folder to download already exists but is incomplete.
     """
     destination = Path(destination)
     folders = list(cases or CASES) + ([GROUND_TRUTH] if ground_truth else [])
@@ -238,6 +239,11 @@ def download_stacom2011(destination, cases=None, ground_truth=True):
         if _is_extracted(destination, folder):
             log.info("%s is already extracted in %s. Skipping download.", folder, destination)
             continue
+        if (destination / folder).exists():
+            raise FileExistsError(
+                f"{destination / folder} exists but is incomplete. Move or delete it and run "
+                "--download again, or extract the missing files yourself."
+            )
         archive = destination / DOWNLOADS[folder][0]
         try:
             download_file(download_url(folder), archive)
