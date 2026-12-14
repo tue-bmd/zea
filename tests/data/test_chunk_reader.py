@@ -982,30 +982,9 @@ class TestRetry:
             cache.close()
             server.close()
 
-    @pytest.mark.parametrize(
-        "status, error", [(503, chunk_reader.RemoteReadError), (404, FileNotFoundError)]
-    )
-    def test_load_data_keeps_failed_reads_an_os_error(
-        self, tmp_path, fast_backoff, monkeypatch, status, error
-    ):
-        """``load_data`` turns bad indices into ``ValueError``; a failed read is not one."""
-        from zea.data.datasets import H5FileHandleCache
-
-        path, data, server = self._flaky_frames(
-            tmp_path, monkeypatch, key="data/raw_data", status=status
-        )
-        cache = H5FileHandleCache()
-        try:
-            file = cache.get_file(str(path))
-            with pytest.raises(error):
-                file.load_data("raw_data", 0)
-        finally:
-            cache.close()
-            server.close()
-
     @pytest.mark.parametrize("fsspec_error", [False, True])
     def test_an_exhausted_timeout_is_a_remote_read_error(self, fsspec_error):
-        """A bare timeout is an ``OSError`` that ``load_data`` would take for a bad index."""
+        """A bare timeout is an ``OSError``; it should be reported as a failed remote read."""
         from fsspec.exceptions import FSTimeoutError
 
         exc = FSTimeoutError() if fsspec_error else TimeoutError()

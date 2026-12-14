@@ -354,53 +354,6 @@ def get_low_pass_iq_filter(num_taps, sampling_frequency, center_frequency, bandw
     return lpf * np.exp(1j * 2 * np.pi * center_frequency * time_points)
 
 
-@deprecated("Use keras.ops.view_as_real instead.")
-def complex_to_channels(complex_data, axis=-1):
-    """Unroll complex data to separate channels.
-
-    .. deprecated::
-        Use :func:`keras.ops.view_as_real` instead. Note that ``keras.ops.view_as_real``
-        always appends the real/imaginary components as the last axis.
-
-    Args:
-        complex_data (complex ndarray): complex input data.
-        axis (int, optional): on which axis to extend. Defaults to -1.
-
-    Returns:
-        ndarray: real array with real and imaginary components
-            unrolled over two channels at axis.
-    """
-    # assert ops.iscomplex(complex_data).any()
-    q_data = ops.imag(complex_data)
-    i_data = ops.real(complex_data)
-
-    i_data = ops.expand_dims(i_data, axis=axis)
-    q_data = ops.expand_dims(q_data, axis=axis)
-
-    iq_data = ops.concatenate((i_data, q_data), axis=axis)
-    return iq_data
-
-
-@deprecated("Use keras.ops.view_as_complex instead.")
-def channels_to_complex(data):
-    """Convert array with real and imaginary components at
-    different channels to complex data array.
-
-    .. deprecated::
-        Use :func:`keras.ops.view_as_complex` instead.
-
-    Args:
-        data (ndarray): input data, with at 0 index of axis
-            real component and 1 index of axis the imaginary.
-
-    Returns:
-        ndarray: complex array with real and imaginary components.
-    """
-    assert data.shape[-1] == 2, "Data must have two channels."
-    data = ops.cast(data, "complex64")
-    return data[..., 0] + 1j * data[..., 1]
-
-
 def hilbert(x, N: int | None = None, axis=-1):
     """Implementation of the Hilbert transform function that computes the analytical signal.
 

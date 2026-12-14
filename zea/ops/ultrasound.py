@@ -31,7 +31,7 @@ from zea.internal.core import (
     DataTypes,
 )
 from zea.internal.registry import ops_registry
-from zea.internal.utils import deprecated, warn_deprecated
+from zea.internal.utils import warn_deprecated
 from zea.ops.base import Filter, Operation
 from zea.simulator import apply_receive_chain, elevation_slab_bucket, simulate_rf
 from zea.simulator_time_domain import simulate_rf_td
@@ -857,28 +857,6 @@ class BandPassFilter(FirFilter):
             raise ValueError(passband_error_message)
 
         return f1, f2
-
-
-@ops_registry("channels_to_complex")
-@deprecated("Use zea.ops.keras_ops.ViewAsComplex instead.")
-class ChannelsToComplex(Operation):
-    def call(self, **kwargs):
-        data = kwargs[self.key]
-        output = ops.view_as_complex(data)
-        return {self.output_key: output}
-
-
-@ops_registry("complex_to_channels")
-@deprecated("Use zea.ops.keras_ops.ViewAsReal instead.")
-class ComplexToChannels(Operation):
-    def __init__(self, axis=-1, **kwargs):
-        super().__init__(**kwargs)
-        self.axis = axis
-
-    def call(self, **kwargs):
-        data = kwargs[self.key]
-        output = ops.moveaxis(ops.view_as_real(data), -1, self.axis)
-        return {self.output_key: output}
 
 
 @ops_registry("lee_filter")

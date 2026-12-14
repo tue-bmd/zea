@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from .config import Config
     from .data.dataloader import Dataloader
     from .data.datasets import EXISTS, Dataset
-    from .data.file import File, load_file
+    from .data.file import File
     from .datapaths import set_data_paths
     from .internal.device import init_device
     from .internal.setup_zea import setup, setup_config
@@ -282,7 +282,6 @@ _LAZY_ATTRS = {
     "Dataset": ("zea.data.datasets", "Dataset"),
     "EXISTS": ("zea.data.datasets", "EXISTS"),
     "File": ("zea.data.file", "File"),
-    "load_file": ("zea.data.file", "load_file"),
     "set_data_paths": ("zea.datapaths", "set_data_paths"),
     "init_device": ("zea.internal.device", "init_device"),
     "setup": ("zea.internal.setup_zea", "setup"),
@@ -290,8 +289,6 @@ _LAZY_ATTRS = {
     "Pipeline": ("zea.ops", "Pipeline"),
     "Probe": ("zea.probes", "Probe"),
     "Parameters": ("zea.parameters", "Parameters"),
-    # Deprecated alias for Parameters (emits a DeprecationWarning when used).
-    "Scan": ("zea.parameters", "Scan"),
 }
 
 
