@@ -19,6 +19,7 @@ from zea.data.convert.__main__ import (
     _EchonetLVH,
     _EchoXFlow,
     _Picmus,
+    _Stacom2011,
     _Verasonics,
 )
 from zea.data.convert.echonet import ECHONET_SPLIT_PATH
@@ -41,6 +42,7 @@ def parse_args(argv):
         ("mitea", _Mitea),
         ("mvseg2023", _Mvseg2023),
         ("echo3d", _Echo3D),
+        ("stacom2011", _Stacom2011),
         ("picmus", _Picmus),
         ("verasonics", _Verasonics),
         ("echoxflow", _EchoXFlow),
@@ -275,6 +277,7 @@ def test_mvseg2023_flags():
         ("mitea", "zea.data.convert.mitea.convert_mitea", _Mitea),
         ("mvseg2023", "zea.data.convert.mvseg2023.convert_mvseg2023", _Mvseg2023),
         ("echo3d", "zea.data.convert.echo3d.convert_echo3d", _Echo3D),
+        ("stacom2011", "zea.data.convert.stacom2011.convert_stacom2011", _Stacom2011),
         ("picmus", "zea.data.convert.picmus.convert_picmus", _Picmus),
         ("verasonics", "zea.data.convert.verasonics.convert_verasonics", _Verasonics),
         ("echoxflow", "zea.data.convert.echoxflow.convert_echoxflow", _EchoXFlow),
