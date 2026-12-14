@@ -1062,7 +1062,6 @@ class DiffusionGuidance(abc.ABC):
         self,
         measurement_model: MeasurementModel | None = None,
         disable_jit: bool = False,
-        **kwargs,
     ):
         """Initialize the diffusion guidance.
 
@@ -1075,35 +1074,26 @@ class DiffusionGuidance(abc.ABC):
                 the measurement model of the diffusion model is used.
             disable_jit: Whether to disable JIT compilation of the guidance
                 function.
-            **kwargs: Deprecated ``diffusion_model`` and ``operator`` arguments.
         """
         super().__init__()
 
-        diffusion_model = kwargs.pop("diffusion_model", None)
-        if isinstance(measurement_model, DiffusionModel):  # old DPS(model, operator)
-            diffusion_model = measurement_model
-            measurement_model = disable_jit if isinstance(disable_jit, MeasurementModel) else None
-            disable_jit = False if measurement_model is not None else disable_jit
-
-        if "operator" in kwargs:
-            warn_deprecated(
-                "The operator argument is deprecated, use measurement_model.", stacklevel=2
+        name = type(self).__name__
+        if isinstance(measurement_model, DiffusionModel):
+            raise TypeError(
+                f"{name} no longer takes the diffusion model. Build it from a measurement "
+                f"model and pass it to the model, e.g. "
+                f"DiffusionModel(guidance={name}(InpaintingMeasurement())) or "
+                f"model.set_guidance({name}(...))."
             )
-            measurement_model = kwargs.pop("operator")
-        if kwargs:
-            raise TypeError(f"Unexpected arguments: {list(kwargs)}")
+        if measurement_model is not None and not isinstance(measurement_model, MeasurementModel):
+            raise TypeError(
+                f"measurement_model must be a MeasurementModel, "
+                f"got {type(measurement_model).__name__}."
+            )
 
         self.measurement_model = measurement_model  # ty: ignore[invalid-assignment]
         self.disable_jit = disable_jit
         self.diffusion_model = None  # ty: ignore[invalid-assignment]
-
-        if diffusion_model is not None:
-            warn_deprecated(
-                "Passing diffusion_model to the guidance is deprecated; pass the guidance "
-                "to DiffusionModel(guidance=...) or DiffusionModel.set_guidance instead.",
-                stacklevel=2,
-            )
-            self.bind(diffusion_model)
 
     @deprecated("Use measurement_model instead.")
     @property
