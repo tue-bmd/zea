@@ -131,6 +131,8 @@ def test_check_seed():
     with pytest.raises(SystemExit):
         check_seed({"cells": [{"cell_type": "markdown", "source": ["set_random_seed(42)"]}]}, "x")
     check_seed({"cells": [{"cell_type": "code", "source": ["set_random_seed(42)"]}]}, "x")
+    with pytest.raises(SystemExit):
+        check_seed({"cells": [{"cell_type": "code", "source": ["set_random_seed(1)"]}] * 2}, "x")
 
 
 def test_every_notebook_passes_checks():

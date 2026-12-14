@@ -39,8 +39,8 @@ This script enforces consistency and quality standards for example notebooks. It
    See "Adding an example notebook" in the contributing guide.
 
 7. **Fixed seed**
-   A code cell must call ``keras.utils.set_random_seed(...)``, so that rerunning the notebook
-   reproduces the same outputs. Notebooks without randomness can be excluded via
+   A code cell must call ``keras.utils.set_random_seed(...)`` exactly once, so that rerunning
+   the notebook reproduces the same outputs. Notebooks without randomness can be excluded via
    SEED_EXCLUSIONS.
 
 If any check fails:
@@ -285,14 +285,21 @@ def check_seed(nb, nb_path):
     if nb_abs.is_relative_to(notebooks_dir):
         if nb_abs.relative_to(notebooks_dir).as_posix() in SEED_EXCLUSIONS:
             return
-    for cell in nb.get("cells", []):
-        if cell.get("cell_type") == "code" and "set_random_seed(" in "".join(cell["source"]):
-            return
-    error(
-        "Fix the random seed so reruns give the same outputs: add "
-        "'keras.utils.set_random_seed(42)' after the imports.",
-        nb_path,
+    n_calls = sum(
+        "".join(cell["source"]).count("set_random_seed(")
+        for cell in nb.get("cells", [])
+        if cell.get("cell_type") == "code"
     )
+    if n_calls == 0:
+        error(
+            "Fix the random seed so reruns give the same outputs: add "
+            "'keras.utils.set_random_seed(42)' after the imports.",
+            nb_path,
+        )
+    if n_calls > 1:
+        error(
+            "Set the random seed only once, so the first call is not silently overridden.", nb_path
+        )
 
 
 def check_tags(nb, nb_path):
