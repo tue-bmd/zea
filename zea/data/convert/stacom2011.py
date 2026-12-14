@@ -23,6 +23,8 @@ case to its own zea HDF5 file. Each file holds:
      pairing.
    * The mesh is registered from MRI, so its upper part can extend beyond the narrow
      top of the ultrasound sector.
+   * The landmarks and mesh of ``v8`` are mirrored in the source data (anterior and inferior
+     are swapped).
 
 .. admonition:: License
 
@@ -37,26 +39,26 @@ case to its own zea HDF5 file. Each file holds:
 
 .. rubric:: Usage
 
-Download the zip of every case (``phantom.zip``, ``v1.zip`` ... ``v16.zip``; there is no
-``v3``) and the ground truth (``cMAC.zip``) from the
-`challenge page <https://www.cardiacatlas.org/motion-tracking-2011-challenge/>`_, and
-extract them into one folder. The converter reads only these folders:
+Pass ``--download`` to download and extract the data (about 7.4 GB) into the source folder,
+or extract the zips from the `challenge page
+<https://www.cardiacatlas.org/motion-tracking-2011-challenge/>`_ there yourself:
 
 .. code-block:: text
 
-   stacom2011/            <- pass this folder as the source
-     phantom/3DUS/        (from phantom.zip)
-     v1/3DUS/             (from v1.zip)
+   stacom2011/            <- source folder
+     phantom/3DUS/
+     v1/3DUS/
      ...
-     v16/3DUS/
-     cMAC/GT/3DUS/        (from cMAC.zip, optional: adds landmarks and meshes)
+     v16/3DUS/            (there is no v3)
+     cMAC/GT/3DUS/        (optional: landmarks and meshes)
 
-The output is one ``<case>.hdf5`` per case, next to a dataset card (``README.md``).
+The output is one ``<case>.hdf5`` per case. Use ``--cases`` to download and convert only
+some cases.
 
 .. code-block:: console
 
-   zea convert stacom2011 ./stacom2011 ./output
-   zea convert stacom2011 ./stacom2011 ./output --cases v1 phantom
+   zea convert stacom2011 ./stacom2011 ./output --download
+   zea convert stacom2011 ./stacom2011 ./output --download --cases v1 phantom
 
 .. note::
 
@@ -65,6 +67,10 @@ The output is one ``<case>.hdf5`` per case, next to a dataset card (``README.md`
 
 from __future__ import annotations
 
+import shutil
+import tempfile
+import urllib.error
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -72,9 +78,11 @@ import numpy as np
 from zea import log
 from zea.data.convert.frustum import cartesian_coordinates, polar_volume, validate_existing_output
 from zea.data.convert.utils import (
-    import_pydicom,
     check_output_dir_ownership,
+    download_file,
+    import_pydicom,
     run_conversion_tasks,
+    unzip,
     write_dataset_card,
 )
 from zea.data.file import CustomElement, File
@@ -148,6 +156,170 @@ _PHILIPS3D_CREATOR = "Philips3D"
 _TAG_NUM_SLICES = (0x3001, 0x1001)
 _TAG_SLICE_SPACING = (0x3001, 0x1003)
 _DICOM_UNIT_CM = 3
+
+CHALLENGE_URL = "https://www.cardiacatlas.org/motion-tracking-2011-challenge/"
+DOWNLOAD_URL = "https://www.cardiacatlas.org/share/download.php?id={id}&token={token}&download"
+GROUND_TRUTH = "cMAC"
+
+# Download links of the challenge page, per extracted folder: (zip name, file id, token).
+DOWNLOADS = {
+    "phantom": ("phantom.zip", 117, "RDlkUdkouRhKKlWoEJqOFa74NqISh1pp"),
+    "v1": ("v1.zip", 118, "90lrFqyfrsJ3xPSntyL9wnMCL76NrhZW"),
+    "v2": ("v2.zip", 119, "dtuvGvKmCD1PdIMoc07qbIkCnQUXKbx5"),
+    "v4": ("v4.zip", 120, "NiH2rYuGBUPOSLTF0eSJp8PCwzIi0zpE"),
+    "v5": ("v5.zip", 121, "a2XtYXJRBFclRPzP4gjj1lyzZVCwmVMT"),
+    "v6": ("v6.zip", 122, "ri6AHNotYbdMQARBFQpS9FLbCS7IESV7"),
+    "v7": ("v7.zip", 123, "4BCAmsaWlwouxndQvovP4cyH2t8xV3Qk"),
+    "v8": ("v8.zip", 124, "H4XCAlC7oXIuPCu8q2xOa3BDCjWFrghX"),
+    "v9": ("v9.zip", 125, "2vojC7hH44ujHDSd6vBsA58otSWgMHQY"),
+    "v10": ("v10.zip", 126, "Kf7V5f88LSKBf0aIOPgwRQl7rJtZRqzv"),
+    "v11": ("v11.zip", 127, "gYNSU1MdJm9rLYVK2JEJOok7nlgoqx63"),
+    "v12": ("v12.zip", 128, "ZKcY42rDUsbnCGQsNDKphR0FPiSHb6uj"),
+    "v13": ("v13.zip", 129, "7Aob1ZlcXLpT7eKJFeHuJV4dZsJhbome"),
+    "v14": ("v14.zip", 130, "IrXJQUVm15x4LiJ2pI0Wet8QuYGH725l"),
+    "v15": ("v15.zip", 131, "yO5EojCxAYkSIBXb9Y0nryBb2Ux3UEWp"),
+    "v16": ("v16.zip", 132, "VXUg7uGf1OSoUsUevmM7B4HUaFODypo2"),
+    GROUND_TRUTH: ("cMAC.zip", 116, "v16p2vUzFJeqOpTAoHaTswnvykG6gomm"),
+}
+# The server answers a link with an outdated id or token with 403 Forbidden.
+_STALE_LINK_STATUS = (403, 404, 410)
+
+
+class StaleDownloadLinkError(RuntimeError):
+    """A download link of :data:`DOWNLOADS` no longer serves its zip and needs updating."""
+
+
+def download_url(folder):
+    """Return the download URL of the zip that extracts to ``folder`` (a case or ``cMAC``)."""
+    _, file_id, token = DOWNLOADS[folder]
+    return DOWNLOAD_URL.format(id=file_id, token=token)
+
+
+def _stale_link_error(folder, reason):
+    zip_name, file_id, _ = DOWNLOADS[folder]
+    return StaleDownloadLinkError(
+        f"The download link of {zip_name} (id={file_id}) needs updating: {reason}. The "
+        f"organisers have probably uploaded the file again. Copy its new id and token from "
+        f"{CHALLENGE_URL} into zea.data.convert.stacom2011.DOWNLOADS, or download and extract "
+        "the zip yourself."
+    )
+
+
+def _is_extracted(src, folder):
+    if folder == GROUND_TRUTH:
+        return (Path(src) / GROUND_TRUTH / "GT" / "3DUS").is_dir()
+    return (Path(src) / folder / "3DUS").is_dir()
+
+
+def download_stacom2011(destination, cases=None, ground_truth=True):
+    """Download and extract the STACOM 2011 zips into ``destination``.
+
+    Each zip extracts to its own folder (``v1/``, ``cMAC/``, ...). Folders that already
+    exist are not downloaded again, and each zip is deleted once it is extracted. A link that
+    no longer serves its zip raises :class:`StaleDownloadLinkError`, which says that the link
+    in :data:`DOWNLOADS` needs updating.
+
+    Args:
+        destination (str or Path): Source folder of the conversion.
+        cases (list[str], optional): Cases to download. Defaults to all of :data:`CASES`.
+        ground_truth (bool, optional): Also download the ground truth (``cMAC.zip``).
+            Defaults to True.
+
+    Returns:
+        Path: ``destination``.
+
+    Raises:
+        StaleDownloadLinkError: If a link answers with 403, 404 or 410, or serves something
+            other than a zip.
+    """
+    destination = Path(destination)
+    folders = list(cases or CASES) + ([GROUND_TRUTH] if ground_truth else [])
+    for folder in folders:
+        if _is_extracted(destination, folder):
+            log.info("%s is already extracted in %s. Skipping download.", folder, destination)
+            continue
+        archive = destination / DOWNLOADS[folder][0]
+        try:
+            download_file(download_url(folder), archive)
+        except urllib.error.HTTPError as exc:
+            if exc.code in _STALE_LINK_STATUS:
+                raise _stale_link_error(folder, f"the server answered {exc.code}") from exc
+            raise
+        if not zipfile.is_zipfile(archive):
+            archive.unlink()
+            raise _stale_link_error(folder, "the server did not send a zip file")
+        try:
+            _extract(archive, destination, folder)
+        except StaleDownloadLinkError:
+            archive.unlink()  # the zip of another file
+            raise
+        archive.unlink()
+    return destination
+
+
+def _extract(archive, destination, folder):
+    """Extract ``archive`` into ``destination/<folder>``, through a temporary folder so that
+    an interrupted extraction leaves no partial case folder. Skips the ``__MACOSX`` folder."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f".{folder}_", dir=destination))
+    try:
+        unzip(archive, tmp_dir)
+        extracted = tmp_dir / folder
+        if not extracted.is_dir():
+            found = sorted(p.name for p in tmp_dir.iterdir() if p.name != "__MACOSX")
+            raise _stale_link_error(folder, f"the zip holds {found}, not a {folder} folder")
+        extracted.rename(destination / folder)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def check_download_links(folders=None, timeout=60):
+    """Check that the links of :data:`DOWNLOADS` still serve their zips.
+
+    Reads only the first bytes of each file.
+
+    Args:
+        folders (list[str], optional): Entries of :data:`DOWNLOADS` to check. Defaults to all.
+        timeout (float, optional): Timeout per request in seconds.
+
+    Raises:
+        StaleDownloadLinkError: For the first link that needs updating.
+    """
+    import urllib.request
+
+    for folder in folders or DOWNLOADS:
+        zip_name = DOWNLOADS[folder][0]
+        request = urllib.request.Request(
+            download_url(folder), headers={"Range": "bytes=0-3", "User-Agent": "zea"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                disposition = response.headers.get("Content-Disposition", "")
+                magic = response.read(4)
+        except urllib.error.HTTPError as exc:
+            if exc.code in _STALE_LINK_STATUS:
+                raise _stale_link_error(folder, f"the server answered {exc.code}") from exc
+            raise
+        if magic != b"PK\x03\x04" or zip_name.lower() not in disposition.lower():
+            raise _stale_link_error(folder, f"the server did not send {zip_name}")
+
+
+def to_zea_orientation(volumes, spacing):
+    """Reorder DICOM volumes ``(frame, slice, row, column)`` to ``(frame, z, x, y)``.
+
+    ``x`` runs along the DICOM columns and ``y`` along the rows. Keeping the rows as ``x``
+    would mirror the heart.
+
+    Args:
+        volumes (np.ndarray): ``(n_frames, n_slices, n_rows, n_columns)`` volumes.
+        spacing: Voxel size along ``(slice, row, column)``.
+
+    Returns:
+        tuple: ``(volumes, spacing)``, the volumes ``(n_frames, z, x, y)`` and the voxel size
+        along ``(z, x, y)``.
+    """
+    volumes = np.ascontiguousarray(np.swapaxes(volumes, 2, 3))
+    spacing = np.asarray(spacing)[[0, 2, 1]]
+    return volumes, spacing
 
 
 def find_us_dicom(case_dir):
@@ -259,6 +431,8 @@ def vtk_mm_to_zea(points_mm, n_slices, apex, spacing):
 
     The VTK copies of the volumes have ``x`` along the DICOM rows, ``y`` along the columns
     and ``z`` along the slices in reverse, with the origin at the first voxel and units of mm.
+    ``image`` has ``x`` along the columns and ``y`` along the rows
+    (:func:`to_zea_orientation`).
 
     Args:
         points_mm (np.ndarray): ``(..., 3)`` VTK positions in mm.
@@ -273,8 +447,8 @@ def vtk_mm_to_zea(points_mm, n_slices, apex, spacing):
     points = np.asarray(points_mm, dtype=np.float64) * 1e-3
     apex = np.asarray(apex, dtype=np.float64)
     spacing = np.asarray(spacing, dtype=np.float64)
-    x = points[..., 0] - apex[1] * spacing[1]
-    y = points[..., 1] - apex[2] * spacing[2]
+    x = points[..., 1] - apex[1] * spacing[1]
+    y = points[..., 0] - apex[2] * spacing[2]
     z = (n_slices - 1 - apex[0]) * spacing[0] - points[..., 2]
     return np.stack([x, y, z], axis=-1).astype(np.float32)
 
@@ -337,7 +511,7 @@ def ground_truth_elements(gt_case_dir, case, n_slices, apex, spacing, n_image_fr
     Args:
         gt_case_dir (Path): ``GT/3DUS/<case>`` folder.
         case (str): Case name, e.g. ``"v1"``.
-        n_slices (int): Number of DICOM slices of the volumes.
+        n_slices (int): Number of DICOM slices.
         apex: Apex as a fractional ``(z, x, y)`` voxel index into ``image``.
         spacing: Voxel size along ``(z, x, y)`` in metres.
         n_image_frames (int): Number of ``image`` frames.
@@ -494,6 +668,7 @@ def process_stacom2011(
         return
 
     volumes, spacing, frame_time = read_us_dicom(find_us_dicom(case_dir))
+    volumes, spacing = to_zea_orientation(volumes, spacing)
     n_frames, n_slices = volumes.shape[:2]
     # The sector is the same in every frame; the union is robust to dark frames.
     frustum = detect_frustum_parameters((volumes > 0).any(axis=0), spacing=spacing)
@@ -571,14 +746,18 @@ def convert_stacom2011(args):
 
     Usage::
 
-        zea convert stacom2011 <stacom2011_folder> <destination_folder>
+        zea convert stacom2011 <stacom2011_folder> <destination_folder> [--download]
 
     Args:
         args: An object with attributes:
 
             - src (str | Path): Folder with the extracted case folders (``phantom``, ``v1``,
-              ...) and, optionally, the extracted ``cMAC`` ground-truth folder.
+              ...) and, optionally, the extracted ``cMAC`` ground-truth folder, or the
+              folder to download into with ``download``.
             - dst (str | Path): Destination folder. Files are written as ``<dst>/<case>.hdf5``.
+            - download (bool, optional): Download and extract the zips into ``src`` first
+              (:func:`download_stacom2011`): the requested cases, or all, and the ground
+              truth.
             - cases (list[str], optional): Only convert these cases, e.g. ``["v1",
               "phantom"]``. Defaults to all found.
             - no_hyperthreading (bool, optional): Run serially instead of in a process pool.
@@ -590,6 +769,7 @@ def convert_stacom2011(args):
     Raises:
         FileExistsError: If ``dst`` holds another dataset.
         FileNotFoundError: If ``src`` holds no case folders.
+        StaleDownloadLinkError: If a download link needs updating.
         ValueError: If ``polar_shape`` is invalid or a requested case is unknown.
         RuntimeError: If any case failed to convert, after the other cases are written.
     """
@@ -610,11 +790,15 @@ def convert_stacom2011(args):
 
     check_output_dir_ownership(dst, STACOM2011_OWNER_ID)
 
+    if getattr(args, "download", False):
+        src.mkdir(parents=True, exist_ok=True)
+        download_stacom2011(src, cases=requested)
+
     found = [case for case in CASES if (src / case / "3DUS").is_dir()]
     if not found:
         raise FileNotFoundError(
-            f"No case folders with a 3DUS folder in {src}. Extract phantom.zip and v*.zip "
-            "into it, so that it holds e.g. v1/3DUS/IM_0001."
+            f"No case folders with a 3DUS folder in {src}. Use --download, or extract "
+            "phantom.zip and v*.zip into it, so that it holds e.g. v1/3DUS/IM_0001."
         )
     cases = [case for case in found if not requested or case in requested]
     missing = sorted(set(requested or []) - set(found))

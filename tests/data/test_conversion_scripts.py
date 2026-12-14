@@ -833,10 +833,12 @@ def create_echo3d_test_data(src):
 # Synthetic STACOM 2011 3DUS sequence: (frames, slices, rows, columns), apex towards slice 0,
 # stored as a Philips iE33 3DDCM file with spacings in cm.
 STACOM_TEST_SHAPE = (3, 40, 36, 44)
-STACOM_TEST_APEX = (0.5, 18.0, 22.0)  # (slice, row, column) = (z, x, y)
+STACOM_TEST_APEX = (0.5, 18.0, 22.0)  # (slice, row, column) = (z, y, x)
 STACOM_TEST_SPACING_CM = (0.058, 0.066, 0.067)  # slice, row (PhysicalDeltaY), column
 STACOM_TEST_FRAME_TIME_MS = 47.5
 STACOM_TEST_POLAR_SHAPE = (20, 10, 10)
+# The converter stores (frames, z, x, y) with x along the DICOM columns and y along the rows
+STACOM_TEST_IMAGE_SHAPE = (3, 40, 44, 36)
 # Landmark voxels (slice, row, column): 2 observers x 2 landmark frames x 3 landmarks
 STACOM_TEST_LANDMARKS = np.array(
     [
@@ -1478,14 +1480,20 @@ def verify_converted_echo3d_test_data(dst):
 def verify_converted_stacom2011_test_data(src, dst):
     """Verify the STACOM 2011 conversion: sequences, timing, and ground truth that lands on
     the voxels it was placed at."""
+    from zea.data.convert.stacom2011 import read_us_dicom
+
     assert sorted(p.name for p in dst.glob("*.hdf5")) == ["phantom.hdf5", "v1.hdf5"]
     assert "zea_repo_id: local/stacom2011" in (dst / "README.md").read_text()
 
     with File(dst / "v1.hdf5", "r") as f:
         f.validate()
         image = f.data.image.values[:]
-        assert image.shape == STACOM_TEST_SHAPE
+        assert image.shape == STACOM_TEST_IMAGE_SHAPE
         assert image.min() == -60.0
+        # Image voxel (s, x, y) holds DICOM voxel (s, row y, column x)
+        dicom = read_us_dicom(src / "v1" / "3DUS" / "IM_0001")[0]
+        expected_db = dicom.astype(np.float32) * np.float32(60 / 255) - np.float32(60)
+        np.testing.assert_allclose(image, np.swapaxes(expected_db, 2, 3), atol=1e-5)
         np.testing.assert_allclose(
             f.data.image.timestamps[:],
             np.arange(STACOM_TEST_SHAPE[0]) * STACOM_TEST_FRAME_TIME_MS * 1e-3,
@@ -1497,13 +1505,13 @@ def verify_converted_stacom2011_test_data(src, dst):
         assert labels == ["ED", "", ""]  # ES of v1 (frame 6) is past the 3 test frames
         assert f.metadata.subject.type == "human"
 
-        # [x, y, z] in metres: rows along x, columns along y, slices along z
+        # [x, y, z] in metres: columns along x, rows along y, slices along z
         coordinates = f.data.image.coordinates[:]
         spacing = np.array(STACOM_TEST_SPACING_CM) * 1e-2
         for axis, step in (
             (0, [0, 0, spacing[0]]),
-            (1, [spacing[1], 0, 0]),
-            (2, [0, spacing[2], 0]),
+            (1, [spacing[2], 0, 0]),
+            (2, [0, spacing[1], 0]),
         ):
             index = [0, 0, 0]
             index[axis] = 1
@@ -1514,20 +1522,24 @@ def verify_converted_stacom2011_test_data(src, dst):
         assert f.data.image_polar.values.shape == (STACOM_TEST_SHAPE[0], *STACOM_TEST_POLAR_SHAPE)
         geometry = read_polar_geometry(f)
         assert geometry["sector_type"] == "pyramid"
-        np.testing.assert_allclose(geometry["apex"], STACOM_TEST_APEX, atol=1.0)
+        apex_slice, apex_row, apex_column = STACOM_TEST_APEX
+        np.testing.assert_allclose(geometry["apex"], (apex_slice, apex_column, apex_row), atol=1.0)
 
-        # Ground truth placed at voxel (s, r, c) lands on image coordinates[s, r, c]
+        def image_index(voxels):
+            """Image index (s, x, y) of DICOM voxels (s, r, c): (s, c, r)."""
+            voxels = np.moveaxis(voxels, -1, 0)
+            return voxels[0], voxels[2], voxels[1]
+
+        # Ground truth placed at DICOM voxel (s, r, c) lands on its image voxel
         landmarks = f.custom.landmarks
         np.testing.assert_allclose(
-            landmarks.positions.data,
-            coordinates[tuple(np.moveaxis(STACOM_TEST_LANDMARKS, -1, 0))],
-            atol=1e-6,
+            landmarks.positions.data, coordinates[image_index(STACOM_TEST_LANDMARKS)], atol=1e-6
         )
         # First and final frames pair up; end-systole (landmark frame 10) is past the test data
         np.testing.assert_array_equal(landmarks.image_frame.data, [0, STACOM_TEST_SHAPE[0] - 1])
         assert not landmarks.excluded.data.any()
         np.testing.assert_allclose(
-            f.custom.mesh.vertices.data, coordinates[tuple(STACOM_TEST_MESH.T)], atol=1e-6
+            f.custom.mesh.vertices.data, coordinates[image_index(STACOM_TEST_MESH)], atol=1e-6
         )
         assert f.custom.mesh.faces.data.shape == (4, 3)
 
@@ -3645,6 +3657,64 @@ def test_stacom2011_conversion_reports_failed_cases(tmp_path):
     assert (dst / "v1.hdf5").exists()
     assert not (dst / "v2.hdf5").exists()
     assert "zea_repo_id: local/stacom2011" in (dst / "README.md").read_text()
+
+
+def _stacom2011_zip(staging, folder, path):
+    """Zip ``staging/<folder>`` like the challenge zips: one top folder plus __MACOSX."""
+    with zipfile.ZipFile(path, "w") as archive:
+        for file in sorted((staging / folder).rglob("*")):
+            archive.write(file, file.relative_to(staging).as_posix())
+        archive.writestr(f"__MACOSX/{folder}/._IM_0001", b"")
+
+
+def test_stacom2011_download_extracts_and_skips_extracted(tmp_path, monkeypatch):
+    """--download fetches the requested cases and the ground truth, extracts each zip into
+    src (dropping __MACOSX and the zip), converts them, and does not download again."""
+    import zea.data.convert.stacom2011 as stacom2011
+
+    staging = tmp_path / "staging"
+    write_stacom2011_test_case(staging, "v1")
+    urls = []
+
+    def fake_download_file(url, destination):
+        urls.append(url)
+        folder = next(
+            f for f, (name, _, _) in stacom2011.DOWNLOADS.items() if name == destination.name
+        )
+        _stacom2011_zip(staging, folder, destination)
+        return destination
+
+    monkeypatch.setattr(stacom2011, "download_file", fake_download_file)
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    args = types.SimpleNamespace(
+        src=src, dst=dst, download=True, cases=["v1"], no_polar=True, no_hyperthreading=True
+    )
+    stacom2011.convert_stacom2011(args)
+
+    assert urls == [stacom2011.download_url("v1"), stacom2011.download_url("cMAC")]
+    assert "id=118&token=" in urls[0] and "id=116&token=" in urls[1]
+    assert sorted(p.name for p in src.iterdir()) == ["cMAC", "v1"]  # no zips or temp folders
+    with File(dst / "v1.hdf5", "r") as f:
+        assert "landmarks" in f["custom"] and "mesh" in f["custom"]
+
+    urls.clear()
+    stacom2011.convert_stacom2011(args)
+    assert urls == []
+
+
+@pytest.mark.skipif(
+    not os.environ.get("ZEA_CHECK_DOWNLOAD_LINKS"),
+    reason="Contacts the Cardiac Atlas server; set ZEA_CHECK_DOWNLOAD_LINKS=1 to run.",
+)
+def test_stacom2011_download_links_are_up_to_date():
+    """The live links of DOWNLOADS still serve their zips.
+
+    Each link carries an id and token, which change when the organisers upload a file again.
+    If this fails, copy the new id and token of the named zip from the challenge page into
+    DOWNLOADS."""
+    from zea.data.convert.stacom2011 import check_download_links
+
+    check_download_links()
 
 
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])

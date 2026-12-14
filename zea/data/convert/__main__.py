@@ -12,7 +12,7 @@ Examples::
     zea convert echoxflow ./raw ./output
     zea convert mitea ./mitea ./output
     zea convert echo3d ./echo3d ./output --download
-    zea convert stacom2011 ./stacom2011 ./output
+    zea convert stacom2011 ./stacom2011 ./output --download
     zea convert mvseg2023 ./mvseg2023 ./output
     zea convert us4us ./recording.pkl ./recording.hdf5 --mapping 0:image 1:raw_data
 

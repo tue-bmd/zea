@@ -893,9 +893,12 @@ class _Stacom2011:
 
     src: tyro.conf.Positional[Path]
     """Folder with the extracted case folders (phantom, v1, ..., v16) and, optionally, the
-    extracted cMAC ground-truth folder. Download the zips from the Cardiac Atlas Project."""
+    extracted cMAC ground-truth folder, or the folder to download into with --download."""
     dst: tyro.conf.Positional[Path]
     """Destination folder path."""
+    download: bool = False
+    """Download and extract the zips (about 7.4 GB, or only the --cases and the ground truth)
+    from the Cardiac Atlas Project into src first."""
     cases: list[str] | None = None
     """Only convert these cases, e.g. v1 phantom. Defaults to all found."""
     no_hyperthreading: bool = False
