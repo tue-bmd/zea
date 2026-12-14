@@ -405,8 +405,8 @@ see below:
 
    .. note::
 
-      :func:`~zea.beamform.pixelgrid.cartesian_pixel_grid` and
-      :func:`~zea.beamform.pixelgrid.polar_pixel_grid` are convenient helpers for
+      :func:`~zea.beamform.cartesian_pixel_grid` and
+      :func:`~zea.beamform.polar_pixel_grid` are convenient helpers for
       constructing coordinate grids that match typical beamformed images.  See their
       docstrings for full details.
 

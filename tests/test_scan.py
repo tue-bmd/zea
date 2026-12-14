@@ -7,8 +7,12 @@ import pytest
 from keras import ops
 
 from zea import Parameters
-from zea.beamform.pfield import compute_pfield
-from zea.beamform.pixelgrid import aliasing_limits, check_for_aliasing, transmit_direction_bounds
+from zea.beamform import (
+    aliasing_limits,
+    check_for_aliasing,
+    compute_pfield,
+    transmit_direction_bounds,
+)
 from zea.data.spec import ProbeSpec, ScanSpec
 from zea.internal.dummy_scan import get_parameters
 from zea.probes import Probe, create_curved_probe_geometry

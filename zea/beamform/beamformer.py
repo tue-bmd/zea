@@ -840,7 +840,7 @@ def fnumber_mask(flatgrid, probe_geometry, f_number, fnum_window_fn, element_nor
     (rather than the global ``+z`` axis) keeps their aperture from being
     clipped at the edges of the sector.  When *element_normals* is not given it
     is derived from ``probe_geometry`` via
-    :func:`zea.beamform.geometry.compute_element_normals`, which is an exact
+    :func:`zea.beamform.compute_element_normals`, which is an exact
     no-op (``+z``) for flat arrays.
 
     For a *custom* receive-aperture apodization (arbitrary per-pixel,

@@ -104,16 +104,14 @@ import numpy as np
 from keras import ops
 
 from zea import log
-from zea.beamform.geometry import (
+from zea.beamform import (
+    cartesian_pixel_grid,
+    check_for_aliasing,
     compute_element_normals,
+    compute_pfield,
     is_diverging,
     is_focused,
     is_plane_wave,
-)
-from zea.beamform.pfield import compute_pfield
-from zea.beamform.pixelgrid import (
-    cartesian_pixel_grid,
-    check_for_aliasing,
     polar_pixel_grid,
     scanline_aligned_apodization,
     scanline_pixel_grid,
@@ -254,12 +252,12 @@ class Parameters(BaseParameters):
     pfield_kwargs: dict
     """Extra keyword arguments for the pressure-field computation.
 
-    See :func:`zea.beamform.pfield.compute_pfield`. Defaults to ``{}``.
+    See :func:`zea.beamform.compute_pfield`. Defaults to ``{}``.
     """
 
     enable_scanline: bool
     """Whether to beamform in scanline (line-by-line) mode: one pixel column
-    per transmit (see :func:`~zea.beamform.pixelgrid.scanline_pixel_grid`)
+    per transmit (see :func:`~zea.beamform.scanline_pixel_grid`)
     instead of a shared compounded ``grid_type`` grid, paired with
     ``flat_aligned_apodization`` (fed to :class:`~zea.ops.AlignedApodization`).
     Combine with ``grid_type="cartesian"`` for vertical focused columns
@@ -283,7 +281,7 @@ class Parameters(BaseParameters):
     :class:`~zea.ops.ReceiveApodization` when the beamformer is built with
     ``Beamform(enable_receive_apodization=True)``. This is the user-supplied
     counterpart of the built-in f-number mask
-    (:func:`~zea.beamform.beamformer.fnumber_mask`) and is applied *in addition*
+    (:func:`~zea.beamform.fnumber_mask`) and is applied *in addition*
     to it (set ``f_number=0`` to use a fully custom receive apodization alone).
     ``None`` (default) makes :class:`~zea.ops.ReceiveApodization` a no-op.
 
@@ -524,7 +522,7 @@ class Parameters(BaseParameters):
         baseband IQ, which the parameters alone do not tell. By default IQ is
         assumed: its axial limit is never stricter than the RF one, so a grid
         that fails it aliases either way, and the lateral limit is the same for
-        both. See :func:`zea.beamform.pixelgrid.aliasing_limits` for the
+        both. See :func:`zea.beamform.aliasing_limits` for the
         criteria. Only regular cartesian grids, 2D or 3D, are checked.
 
         Args:
@@ -596,7 +594,7 @@ class Parameters(BaseParameters):
         transmit selection and a mask stored over the full transmit axis cannot
         stay aligned with it.
         When left unset, it is the one-hot mask (see
-        :func:`~zea.beamform.pixelgrid.scanline_aligned_apodization`) that
+        :func:`~zea.beamform.scanline_aligned_apodization`) that
         isolates each pixel's owning transmit if ``enable_scanline`` is ``True``,
         and ``None`` otherwise, which makes :class:`~zea.ops.AlignedApodization`
         a no-op.
@@ -1328,7 +1326,7 @@ class Parameters(BaseParameters):
 
         The radius is measured from the apex of the polar grid, so :attr:`zlims` (depths below
         the transducer) are shifted by :attr:`distance_to_apex`, matching the rows of
-        :func:`~zea.beamform.pixelgrid.polar_pixel_grid`. Used for scan conversion,
+        :func:`~zea.beamform.polar_pixel_grid`. Used for scan conversion,
         together with :attr:`lateral_angle_limits` for the columns."""
         value = self._params.get("rlims")
         if value is None:

@@ -9,8 +9,7 @@ import pytest
 
 import zea
 from zea import Parameters, Probe, display
-from zea.beamform import phantoms
-from zea.beamform.delays import compute_t0_delays_planewave
+from zea.beamform import compute_t0_delays_planewave, phantoms
 from zea.metrics import psnr
 from zea.simulator import (
     elevation_slab_bucket,
