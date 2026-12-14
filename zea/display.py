@@ -446,6 +446,19 @@ def _deprecated_mirrored_theta_range(lateral_angle_limits, theta_range, caller, 
     return mirrored
 
 
+def _scan_convert_2d_extent(image_shape, rlims, lateral_angle_limits, dtype, distance_to_apex=0.0):
+    """Polar grid and the ``xlims`` / ``zlims`` of its scan-converted image."""
+    rho = ops.linspace(rlims[0], rlims[1], image_shape[-2], dtype=dtype)
+    theta = ops.linspace(
+        lateral_angle_limits[0], lateral_angle_limits[1], image_shape[-1], dtype=dtype
+    )
+    x_grid, z_grid = frustum_to_xz(*ops.meshgrid(rho, theta, indexing="ij"))
+    x_lim = [ops.min(x_grid), ops.max(x_grid)]
+    z_lim = [ops.min(z_grid), ops.max(z_grid)]
+    extent = {"xlims": x_lim, "zlims": [z_lim[0] - distance_to_apex, z_lim[1] - distance_to_apex]}
+    return rho, theta, x_lim, z_lim, extent
+
+
 def compute_scan_convert_2d_coordinates(
     image_shape,
     rlims: Tuple[float, float] | None = None,
@@ -495,17 +508,9 @@ def compute_scan_convert_2d_coordinates(
     assert len(lateral_angle_limits) == 2, "lateral_angle_limits should be a tuple of length 2"
     assert rlims[0] < rlims[1], "rlims[0] should be less than rlims[1]"
 
-    rho = ops.linspace(rlims[0], rlims[1], image_shape[-2], dtype=dtype)
-    theta = ops.linspace(
-        lateral_angle_limits[0], lateral_angle_limits[1], image_shape[-1], dtype=dtype
+    rho, theta, x_lim, z_lim, extent = _scan_convert_2d_extent(
+        image_shape, rlims, lateral_angle_limits, dtype, distance_to_apex
     )
-
-    rho_grid, theta_grid = ops.meshgrid(rho, theta, indexing="ij")
-
-    x_grid, z_grid = frustum_to_xz(rho_grid, theta_grid)
-
-    x_lim = [ops.min(x_grid), ops.max(x_grid)]
-    z_lim = [ops.min(z_grid), ops.max(z_grid)]
 
     d_rho = rho[1] - rho[0]
     d_theta = theta[1] - theta[0]
@@ -522,8 +527,7 @@ def compute_scan_convert_2d_coordinates(
     coordinates = _polar_sampling_coordinates(x_vec, z_vec, rho, theta)
     parameters = {
         "resolution": resolution,
-        "xlims": x_lim,
-        "zlims": [z_lim[0] - distance_to_apex, z_lim[1] - distance_to_apex],
+        **extent,
         "rlims": rlims,
         "lateral_angle_limits": lateral_angle_limits,
         "dr": d_rho,
@@ -608,6 +612,11 @@ def scan_convert_2d(
             dtype=image.dtype,
             distance_to_apex=distance_to_apex,
         )
+    elif rlims is not None and lateral_angle_limits is not None:
+        # Report the converted extent for precomputed coordinates too
+        *_, parameters = _scan_convert_2d_extent(
+            image.shape, rlims, lateral_angle_limits, image.dtype, distance_to_apex
+        )
 
     scan_converted = _interpolate_batch(image, coordinates, fill_value, order=order, **kwargs)
 
@@ -615,6 +624,22 @@ def scan_convert_2d(
     scan_converted = ops.swapaxes(scan_converted, -1, -2)
 
     return scan_converted, parameters
+
+
+def _scan_convert_3d_extent(
+    image_shape, rlims, lateral_angle_limits, elevation_angle_limits, dtype
+):
+    """Frustum grid and the ``xlims`` / ``ylims`` / ``zlims`` of its scan-converted volume."""
+    rho = ops.linspace(rlims[0], rlims[1], image_shape[-3], dtype=dtype)
+    theta = ops.linspace(
+        lateral_angle_limits[0], lateral_angle_limits[1], image_shape[-2], dtype=dtype
+    )
+    phi = ops.linspace(
+        elevation_angle_limits[0], elevation_angle_limits[1], image_shape[-1], dtype=dtype
+    )
+    grids = frustum_to_xyz(*ops.meshgrid(rho, theta, phi, indexing="ij"))
+    x_lim, y_lim, z_lim = ([ops.min(g), ops.max(g)] for g in grids)
+    return rho, theta, phi, x_lim, y_lim, z_lim
 
 
 def compute_scan_convert_3d_coordinates(
@@ -672,21 +697,9 @@ def compute_scan_convert_3d_coordinates(
         "elevation_angle_limits[0] should be less than elevation_angle_limits[1]"
     )
 
-    rho = ops.linspace(rlims[0], rlims[1], image_shape[-3], dtype=dtype)
-    theta = ops.linspace(
-        lateral_angle_limits[0], lateral_angle_limits[1], image_shape[-2], dtype=dtype
+    rho, theta, phi, x_lim, y_lim, z_lim = _scan_convert_3d_extent(
+        image_shape, rlims, lateral_angle_limits, elevation_angle_limits, dtype
     )
-    phi = ops.linspace(
-        elevation_angle_limits[0], elevation_angle_limits[1], image_shape[-1], dtype=dtype
-    )
-
-    rho_grid, theta_grid, phi_grid = ops.meshgrid(rho, theta, phi, indexing="ij")
-
-    x_grid, y_grid, z_grid = frustum_to_xyz(rho_grid, theta_grid, phi_grid)
-
-    x_lim = [ops.min(x_grid), ops.max(x_grid)]
-    y_lim = [ops.min(y_grid), ops.max(y_grid)]
-    z_lim = [ops.min(z_grid), ops.max(z_grid)]
 
     d_rho = rho[1] - rho[0]
     d_theta = theta[1] - theta[0]
@@ -819,6 +832,12 @@ def scan_convert_3d(
             resolution,
             dtype=image.dtype,
         )
+    elif all(v is not None for v in (rlims, lateral_angle_limits, elevation_angle_limits)):
+        # Report the converted extent for precomputed coordinates too
+        *_, x_lim, y_lim, z_lim = _scan_convert_3d_extent(
+            image.shape, rlims, lateral_angle_limits, elevation_angle_limits, image.dtype
+        )
+        parameters = {"xlims": x_lim, "ylims": y_lim, "zlims": z_lim}
 
     scan_converted = _interpolate_batch(image, coordinates, fill_value, order=order)
 
