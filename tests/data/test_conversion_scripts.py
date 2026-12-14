@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import types
+import urllib.error
 import zipfile
 import zlib
 from pathlib import Path
@@ -3518,6 +3519,8 @@ def test_stacom2011_options_and_errors(tmp_path):
         convert_stacom2011(types.SimpleNamespace(src=src, dst=dst, cases=["v3"]))
     with pytest.raises(FileNotFoundError, match="No case folders"):
         convert_stacom2011(types.SimpleNamespace(src=tmp_path / "empty", dst=tmp_path / "d2"))
+    with pytest.raises(FileNotFoundError, match=r"requested cases \(v2\)"):
+        convert_stacom2011(types.SimpleNamespace(src=src, dst=dst, cases=["v2"]))
     (src / "v1" / "3DUS" / "IM_0002").write_bytes(b"")
     with pytest.raises(FileNotFoundError, match="Expected one 3DUS DICOM file"):
         find_us_dicom(src / "v1")
@@ -3700,6 +3703,67 @@ def test_stacom2011_download_extracts_and_skips_extracted(tmp_path, monkeypatch)
     urls.clear()
     stacom2011.convert_stacom2011(args)
     assert urls == []
+
+
+@pytest.mark.parametrize("code, stale", [(403, True), (500, False)])
+def test_stacom2011_download_http_errors(tmp_path, monkeypatch, code, stale):
+    """The status code of an outdated link names the zip to update; other errors, such as a
+    server failure, are passed on unchanged."""
+    import zea.data.convert.stacom2011 as stacom2011
+
+    def raise_http_error(url, destination):
+        raise urllib.error.HTTPError(url, code, "error", {}, None)
+
+    monkeypatch.setattr(stacom2011, "download_file", raise_http_error)
+    if stale:
+        error, message = stacom2011.StaleDownloadLinkError, r"v1\.zip \(id=118\).*answered 403"
+    else:
+        error, message = urllib.error.HTTPError, "500"
+    with pytest.raises(error, match=message):
+        stacom2011.download_stacom2011(tmp_path, cases=["v1"])
+
+
+@pytest.mark.parametrize(
+    "content, message",
+    [("html", "did not send a zip file"), ("other_case", r"holds \['v2'\], not a v1 folder")],
+)
+def test_stacom2011_download_rejects_wrong_content(tmp_path, monkeypatch, content, message):
+    """A link that serves a web page or the zip of another case is reported as outdated, and
+    leaves nothing behind that a rerun would mistake for a finished download."""
+    import zea.data.convert.stacom2011 as stacom2011
+
+    staging, src = tmp_path / "staging", tmp_path / "src"
+    (staging / "v2" / "3DUS").mkdir(parents=True)
+    (staging / "v2" / "3DUS" / "IM_0001").write_bytes(b"")
+    src.mkdir()
+
+    def fake_download_file(url, destination):
+        if content == "html":
+            destination.write_text("<html>File not found</html>")
+        else:
+            _stacom2011_zip(staging, "v2", destination)
+        return destination
+
+    monkeypatch.setattr(stacom2011, "download_file", fake_download_file)
+    with pytest.raises(stacom2011.StaleDownloadLinkError, match=message):
+        stacom2011.download_stacom2011(src, cases=["v1"], ground_truth=False)
+    assert list(src.iterdir()) == []
+
+
+@pytest.mark.parametrize("missing", ["LMKS", "MESH"])
+def test_stacom2011_rerun_skips_output_with_partial_ground_truth(tmp_path, missing):
+    """An output is complete if it holds all the ground truth its case has, even when the case
+    has only landmarks or only a mesh."""
+    from zea.data.convert.stacom2011 import process_stacom2011
+
+    write_stacom2011_test_case(tmp_path, "v1")
+    gt_dir = tmp_path / "cMAC" / "GT" / "3DUS"
+    shutil.rmtree(gt_dir / "v1" / missing)
+    output = tmp_path / "v1.hdf5"
+    process_stacom2011(tmp_path / "v1", output, gt_dir, polar_shape=None)
+    before = output.read_bytes()
+    process_stacom2011(tmp_path / "v1", output, gt_dir, polar_shape=None)
+    assert output.read_bytes() == before
 
 
 @pytest.mark.skipif(

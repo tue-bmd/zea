@@ -265,7 +265,8 @@ def _extract(archive, destination, folder):
         unzip(archive, tmp_dir)
         extracted = tmp_dir / folder
         if not extracted.is_dir():
-            found = sorted(p.name for p in tmp_dir.iterdir() if p.name != "__MACOSX")
+            ignored = ("__MACOSX", ".fully_unzipped")  # the latter is written by unzip
+            found = sorted(p.name for p in tmp_dir.iterdir() if p.name not in ignored)
             raise _stale_link_error(folder, f"the zip holds {found}, not a {folder} folder")
         extracted.rename(destination / folder)
     finally:
@@ -768,7 +769,7 @@ def convert_stacom2011(args):
 
     Raises:
         FileExistsError: If ``dst`` holds another dataset.
-        FileNotFoundError: If ``src`` holds no case folders.
+        FileNotFoundError: If ``src`` holds no case folders, or none of the requested cases.
         StaleDownloadLinkError: If a download link needs updating.
         ValueError: If ``polar_shape`` is invalid or a requested case is unknown.
         RuntimeError: If any case failed to convert, after the other cases are written.
@@ -795,12 +796,13 @@ def convert_stacom2011(args):
         download_stacom2011(src, cases=requested)
 
     found = [case for case in CASES if (src / case / "3DUS").is_dir()]
-    if not found:
+    cases = [case for case in found if not requested or case in requested]
+    if not cases:
+        wanted = f" for the requested cases ({', '.join(requested)})" if requested else ""
         raise FileNotFoundError(
-            f"No case folders with a 3DUS folder in {src}. Use --download, or extract "
+            f"No case folders with a 3DUS folder in {src}{wanted}. Use --download, or extract "
             "phantom.zip and v*.zip into it, so that it holds e.g. v1/3DUS/IM_0001."
         )
-    cases = [case for case in found if not requested or case in requested]
     missing = sorted(set(requested or []) - set(found))
     if missing:
         log.warning("No 3DUS folder found for cases: %s", ", ".join(missing))
@@ -817,9 +819,6 @@ def convert_stacom2011(args):
         (str(src / case), str(dst / f"{case}.hdf5"), gt_dir and str(gt_dir), polar_shape)
         for case in cases
     ]
-    if not tasks:
-        log.info("No STACOM 2011 cases to convert.")
-        return
     log.info(f"Found {len(tasks)} cases to convert.")
 
     failures = run_conversion_tasks(
