@@ -415,7 +415,7 @@ def test_flow_matching_heun_exact_on_linear_velocity():
 
 def test_flow_matching_dps_guidance_call():
     """DPS guidance works with FlowMatchingModel and returns correct shapes."""
-    from zea.internal.operators import InpaintingOperator
+    from zea.models.measurement import InpaintingOperator
 
     n_features, batch_size = 2, 2
 

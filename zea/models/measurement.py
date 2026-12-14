@@ -227,7 +227,7 @@ class LinearInterpOperator(Operator):
     Example:
         .. doctest::
 
-            from zea.internal.operators import LinearInterpOperator
+            from zea.models.measurement import LinearInterpOperator
             import numpy as np
 
             operator = LinearInterpOperator()

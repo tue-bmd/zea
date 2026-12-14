@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from keras import ops
 
-from zea.internal.operators import InpaintingOperator
+from zea.models.measurement import InpaintingOperator
 from zea.models.diffusion import DPS, DiffusionModel, NuclearDiffusion
 
 TINY_DENSE = dict(

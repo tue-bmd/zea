@@ -26,7 +26,7 @@ from keras import ops
 from zea.backend import _import_tf, jit
 from zea.backend.autograd import AutoGrad
 from zea.func.tensor import L2, fold_seed, fori_loop, materialize_seed, split_seed
-from zea.internal.operators import Operator
+from zea.models.measurement import Operator
 from zea.internal.registry import diffusion_guidance_registry, model_registry, operator_registry
 from zea.internal.utils import fn_requires_argument
 from zea.models.dense import get_time_conditional_dense_network

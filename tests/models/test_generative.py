@@ -15,7 +15,7 @@ import pytest
 from zea import log
 from zea.backend import jit
 from zea.func.ultrasound import dehaze_nuclear_diffusion
-from zea.internal.operators import InpaintingOperator, LinearInterpOperator
+from zea.models.measurement import InpaintingOperator, LinearInterpOperator
 from zea.io_lib import matplotlib_figure_to_numpy, save_video
 from zea.models.diffusion import DDS, DPS, DiffusionModel, NuclearDiffusion
 from zea.models.generative import DeepGenerativeModel, GenerativeModel
