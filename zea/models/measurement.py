@@ -163,7 +163,7 @@ class FourierBlurMeasurement(MeasurementModel):
 
         # Shift DC to top-left to match fft2 conventions
         # mask = np.fft.ifftshift(mask)
-        return ops.convert_to_tensor(mask)
+        return ops.convert_to_tensor(mask, dtype="float32")
 
     def forward(self, data):
         """Apply Fourier-domain blurring.
