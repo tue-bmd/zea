@@ -99,6 +99,8 @@ def warn_deprecated(message, stacklevel=1):
             1 is the caller of this function, 2 its caller, and so on.
     """
     warnings.warn(message, DeprecationWarning, stacklevel=stacklevel + 1)
+    if log._warnings_suppressed.get():
+        return  # don't use up the call site while the log is muted
     frame = sys._getframe(stacklevel)
     call_site = (message, frame.f_code.co_filename, frame.f_lineno)
     if call_site not in _deprecation_call_sites:
@@ -216,15 +218,20 @@ def _deprecated(message, /):
         full_message = f"{item.__qualname__} is deprecated. {message}"
 
         if isinstance(item, type):
-            init = item.__init__
+            # Wrap __new__ rather than __init__, as typing_extensions.deprecated does, so
+            # classes that inherit object.__init__ keep their argument handling.
+            original_new = item.__new__
 
-            @functools.wraps(init)
-            def __init__(self, *args, **kwargs):
+            @functools.wraps(original_new)
+            def __new__(cls, /, *args, **kwargs):
                 warn_deprecated(full_message, stacklevel=2)
-                init(self, *args, **kwargs)
+                if original_new is not object.__new__:
+                    return original_new(cls, *args, **kwargs)
+                if cls.__init__ is object.__init__ and (args or kwargs):
+                    raise TypeError(f"{cls.__name__}() takes no arguments")
+                return original_new(cls)
 
-            __init__.__signature__ = inspect.signature(init)  # ty: ignore[missing-attribute]
-            item.__init__ = __init__
+            item.__new__ = staticmethod(__new__)
             item.__deprecated__ = full_message
             return item
 

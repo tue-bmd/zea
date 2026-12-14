@@ -605,6 +605,30 @@ class TestDeprecated:
         assert isinstance(child, Old)
         assert child.value == 3
 
+    def test_class_with_inherited_init(self, logged):
+        @deprecated("Use tuple instead.")
+        class OldTuple(tuple):
+            pass
+
+        with pytest.warns(DeprecationWarning):
+            assert OldTuple([1, 2]) == (1, 2)
+
+    def test_suppressed_call_logs_later(self, logged):
+        @deprecated("Use new instead.")
+        def old():
+            pass
+
+        def call():
+            old()
+
+        with pytest.warns(DeprecationWarning), log.suppress_warnings():
+            call()
+        assert logged == []
+
+        with pytest.warns(DeprecationWarning):
+            call()
+        assert len(logged) == 1
+
     def test_property_with_setter(self, logged):
         class Thing:
             new = 1
