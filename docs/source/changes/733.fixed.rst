@@ -1,0 +1,1 @@
+- Opening a :class:`zea.Dataset` or :class:`zea.Dataloader` is faster on macOS, Windows and over ``hf://`` (:gh:`733` by :user:`tristan-deep`)
