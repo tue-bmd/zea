@@ -1,1 +1,1 @@
-- Deprecated functions, classes, properties and arguments raise a ``DeprecationWarning`` besides the log message, which is shown once per call site. Type checkers and editors flag calls to deprecated functions and classes (:gh:`763` by :user:`tristan-deep`)
+- Deprecations also raise a ``DeprecationWarning``, log once per call site, and are flagged by type checkers and editors (:gh:`763` by :user:`tristan-deep`)
