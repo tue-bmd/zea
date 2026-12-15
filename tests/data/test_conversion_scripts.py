@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import types
+import urllib.error
 import zipfile
 import zlib
 from pathlib import Path
@@ -44,7 +45,10 @@ from zea.internal.preset_utils import _hf_resolve_path
 from zea.io_lib import _SUPPORTED_IMG_TYPES
 
 from .. import DEFAULT_TEST_SEED
+from ..fixtures.verasonics_workspace import VerasonicsWorkspace
 from ..tools.test_fit_scan_cone import make_frustum_mask
+
+VERASONICS_TEST_MAT = "verasonics_conversion_test_zea.mat"
 
 
 def run_subprocess(cmd, **kwargs):
@@ -71,6 +75,7 @@ def run_subprocess(cmd, **kwargs):
         "mvseg2023",
         "echo3d",
         "picmus",
+        "stacom2011",
         "verasonics",
         "us4us",
     ],
@@ -162,6 +167,8 @@ def create_test_data_for_dataset(dataset, src):
         extra_args = create_mvseg2023_test_data(src)
     elif dataset == "echo3d":
         extra_args = create_echo3d_test_data(src)
+    elif dataset == "stacom2011":
+        extra_args = create_stacom2011_test_data(src)
     elif dataset == "picmus":
         create_picmus_test_data(src)
     elif dataset == "verasonics":
@@ -199,6 +206,8 @@ def verify_converted_test_dataset(dataset, src, dst):
         verify_converted_mvseg2023_test_data(dst)
     elif dataset == "echo3d":
         verify_converted_echo3d_test_data(dst)
+    elif dataset == "stacom2011":
+        verify_converted_stacom2011_test_data(src, dst)
     elif dataset == "picmus":
         verify_converted_picmus_test_data(dst)
     elif dataset == "verasonics":
@@ -822,6 +831,122 @@ def create_echo3d_test_data(src):
     ]
 
 
+# Synthetic STACOM 2011 3DUS sequence: (frames, slices, rows, columns), apex towards slice 0,
+# stored as a Philips iE33 3DDCM file with spacings in cm.
+STACOM_TEST_SHAPE = (3, 40, 36, 44)
+STACOM_TEST_APEX = (0.5, 18.0, 22.0)  # (slice, row, column) = (z, y, x)
+STACOM_TEST_SPACING_CM = (0.058, 0.066, 0.067)  # slice, row (PhysicalDeltaY), column
+STACOM_TEST_FRAME_TIME_MS = 47.5
+STACOM_TEST_POLAR_SHAPE = (20, 10, 10)
+# The converter stores (frames, z, x, y) with x along the DICOM columns and y along the rows
+STACOM_TEST_IMAGE_SHAPE = (3, 40, 44, 36)
+# Landmark voxels (slice, row, column): 2 observers x 2 landmark frames x 3 landmarks
+STACOM_TEST_LANDMARKS = np.array(
+    [
+        [[[20, 18, 22], [25, 15, 20], [30, 20, 25]], [[21, 18, 22], [26, 16, 20], [31, 20, 24]]],
+        [[[20, 19, 22], [25, 15, 21], [30, 21, 25]], [[21, 18, 23], [26, 16, 21], [30, 20, 24]]],
+    ]
+)
+STACOM_TEST_MESH = np.array([[15, 18, 22], [25, 12, 22], [25, 24, 18], [25, 18, 28]])
+
+
+def write_philips_3d_dicom(path, volumes):
+    """Write a minimal Philips iE33 3DDCM-like file: 8-bit volumes and private slice tags."""
+    pydicom = pytest.importorskip("pydicom")
+    from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+
+    n_frames, n_slices, n_rows, n_cols = volumes.shape
+    ds = pydicom.Dataset()
+    ds.file_meta = pydicom.dataset.FileMetaDataset()
+    ds.file_meta.MediaStorageSOPClassUID = "1.2.840.113543.6.6.1.3.10002"
+    ds.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.SOPClassUID = ds.file_meta.MediaStorageSOPClassUID
+    ds.SOPInstanceUID = ds.file_meta.MediaStorageSOPInstanceUID
+    ds.Modality = "US"
+    ds.FrameTime = str(STACOM_TEST_FRAME_TIME_MS)
+    ds.PhysicalUnitsXDirection = ds.PhysicalUnitsYDirection = 3  # cm
+    ds.PhysicalDeltaX = STACOM_TEST_SPACING_CM[2]
+    ds.PhysicalDeltaY = STACOM_TEST_SPACING_CM[1]
+    ds.SamplesPerPixel = 1
+    ds.PhotometricInterpretation = "MONOCHROME2"
+    ds.NumberOfFrames, ds.Rows, ds.Columns = n_frames, n_rows, n_cols
+    ds.BitsAllocated = ds.BitsStored = 8
+    ds.HighBit = 7
+    ds.PixelRepresentation = 0
+    block = ds.private_block(0x3001, "Philips3D", create=True)
+    block.add_new(0x01, "UL", n_slices)
+    block.add_new(0x03, "FD", STACOM_TEST_SPACING_CM[0])
+    ds.PixelData = volumes.astype(np.uint8).tobytes()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ds.save_as(str(path), enforce_file_format=True)
+
+
+def write_vtk_polydata(path, voxels, triangles=None):
+    """Write voxel positions as an ASCII VTK POLYDATA file in the challenge VTK frame: mm,
+    x along rows, y along columns and z along the slices in reverse."""
+    spacing_mm = np.asarray(STACOM_TEST_SPACING_CM) * 10
+    n_slices = STACOM_TEST_SHAPE[1]
+    points = np.stack(
+        [
+            voxels[:, 1] * spacing_mm[1],
+            voxels[:, 2] * spacing_mm[2],
+            (n_slices - 1 - voxels[:, 0]) * spacing_mm[0],
+        ],
+        axis=1,
+    )
+    lines = ["# vtk DataFile Version 3.0", "vtk output", "ASCII", "DATASET POLYDATA"]
+    lines += [f"POINTS {len(points)} float", *(" ".join(map(str, p)) for p in points)]
+    if triangles is not None:
+        lines.append(f"POLYGONS {len(triangles)} {4 * len(triangles)}")
+        lines += [f"3 {a} {b} {c}" for a, b, c in triangles]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+
+
+def write_stacom2011_test_case(
+    src,
+    case,
+    file_name="IM_0001",
+    ground_truth=True,
+    n_frames=STACOM_TEST_SHAPE[0],
+    n_landmark_frames=STACOM_TEST_LANDMARKS.shape[1],
+):
+    """Write ``<case>/3DUS/<file_name>`` with a sector-shaped sequence of ``n_frames`` and,
+    optionally, its ground truth under ``cMAC/GT/3DUS/<case>``, with ``n_landmark_frames``
+    landmark frames that repeat :data:`STACOM_TEST_LANDMARKS`. Returns the volumes."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    shape = (n_frames, *STACOM_TEST_SHAPE[1:])
+    sector = make_frustum_mask(shape[1:], STACOM_TEST_APEX, (-0.6, 0.6), (-0.6, 0.6), 38)
+    volumes = np.zeros(shape, dtype=np.uint8)
+    volumes[:, sector] = rng.integers(1, 200, (n_frames, sector.sum()))
+    write_philips_3d_dicom(src / case / "3DUS" / file_name, volumes)
+    (src / case / "3DUS" / ".DS_Store").write_bytes(b"")  # hidden files are ignored
+
+    if ground_truth:
+        gt = src / "cMAC" / "GT" / "3DUS" / case
+        n_test_frames = STACOM_TEST_LANDMARKS.shape[1]
+        for o, observer in enumerate(("obs1", "obs2")):
+            for t in range(n_landmark_frames):
+                voxels = STACOM_TEST_LANDMARKS[o][t % n_test_frames]
+                name = f"{observer}_groundTruth{t:02d}.vtk"
+                write_vtk_polydata(gt / "LMKS" / "VTK_COORDINATES" / name, voxels)
+        write_vtk_polydata(
+            gt / "MESH" / "VTK_COORDINATES" / f"{case}.vtk",
+            STACOM_TEST_MESH,
+            triangles=[(0, 1, 2), (0, 2, 3), (0, 3, 1), (1, 3, 2)],
+        )
+    return volumes
+
+
+def create_stacom2011_test_data(src):
+    """Create STACOM 2011-like test data: v1 with ground truth, and the phantom without,
+    under its own DICOM name."""
+    write_stacom2011_test_case(src, "v1")
+    write_stacom2011_test_case(src, "phantom", file_name="IM_0016", ground_truth=False)
+    return ["--no-hyperthreading", "--polar-shape", *map(str, STACOM_TEST_POLAR_SHAPE)]
+
+
 def create_picmus_test_data(src):
     """
     Creates test hdf5 files ending in iq or rf with random content,
@@ -871,9 +996,8 @@ def create_picmus_test_data(src):
 
 
 def create_verasonics_test_data(src):
-    """For Verasonics we have a .mat file in huggingface."""
-    mat_file = _hf_resolve_path("hf://zeahub/pytest/verasonics_conversion_test_zea.mat")
-    shutil.copy(mat_file, src / mat_file.name)
+    """Generate a synthetic Verasonics workspace with one RF and two image buffers."""
+    mat_file = VerasonicsWorkspace().write(src / VERASONICS_TEST_MAT)
 
     # Create a convert.yaml file to specify parameters
     convert_yaml = {
@@ -1354,6 +1478,77 @@ def verify_converted_echo3d_test_data(dst):
         assert "custom/physio" not in f
 
 
+def verify_converted_stacom2011_test_data(src, dst):
+    """Verify the STACOM 2011 conversion: sequences, timing, and ground truth that lands on
+    the voxels it was placed at."""
+    from zea.data.convert.stacom2011 import read_us_dicom
+
+    assert sorted(p.name for p in dst.glob("*.hdf5")) == ["phantom.hdf5", "v1.hdf5"]
+    assert "zea_repo_id: local/stacom2011" in (dst / "README.md").read_text()
+
+    with File(dst / "v1.hdf5", "r") as f:
+        f.validate()
+        image = f.data.image.values[:]
+        assert image.shape == STACOM_TEST_IMAGE_SHAPE
+        assert image.min() == -60.0
+        # Image voxel (s, x, y) holds DICOM voxel (s, row y, column x)
+        dicom = read_us_dicom(src / "v1" / "3DUS" / "IM_0001")[0]
+        expected_db = dicom.astype(np.float32) * np.float32(60 / 255) - np.float32(60)
+        np.testing.assert_allclose(image, np.swapaxes(expected_db, 2, 3), atol=1e-5)
+        np.testing.assert_allclose(
+            f.data.image.timestamps[:],
+            np.arange(STACOM_TEST_SHAPE[0]) * STACOM_TEST_FRAME_TIME_MS * 1e-3,
+            rtol=1e-6,
+        )
+        labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.metadata.annotations.label[:]
+        ]
+        assert labels == ["ED", "", ""]  # ES of v1 (frame 6) is past the 3 test frames
+        assert f.metadata.subject.type == "human"
+
+        # [x, y, z] in metres: columns along x, rows along y, slices along z
+        coordinates = f.data.image.coordinates[:]
+        spacing = np.array(STACOM_TEST_SPACING_CM) * 1e-2
+        for axis, step in (
+            (0, [0, 0, spacing[0]]),
+            (1, [spacing[2], 0, 0]),
+            (2, [0, spacing[1], 0]),
+        ):
+            index = [0, 0, 0]
+            index[axis] = 1
+            np.testing.assert_allclose(
+                coordinates[tuple(index)] - coordinates[0, 0, 0], step, atol=1e-7
+            )
+
+        assert f.data.image_polar.values.shape == (STACOM_TEST_SHAPE[0], *STACOM_TEST_POLAR_SHAPE)
+        geometry = read_polar_geometry(f)
+        assert geometry["sector_type"] == "pyramid"
+        apex_slice, apex_row, apex_column = STACOM_TEST_APEX
+        np.testing.assert_allclose(geometry["apex"], (apex_slice, apex_column, apex_row), atol=1.0)
+
+        def image_index(voxels):
+            """Image index (s, x, y) of DICOM voxels (s, r, c): (s, c, r)."""
+            voxels = np.moveaxis(voxels, -1, 0)
+            return voxels[0], voxels[2], voxels[1]
+
+        # Ground truth placed at DICOM voxel (s, r, c) lands on its image voxel
+        landmarks = f.custom.landmarks
+        np.testing.assert_allclose(
+            landmarks.positions.data, coordinates[image_index(STACOM_TEST_LANDMARKS)], atol=1e-6
+        )
+        # First and final frames pair up; end-systole (landmark frame 10) is past the test data
+        np.testing.assert_array_equal(landmarks.image_frame.data, [0, STACOM_TEST_SHAPE[0] - 1])
+        assert not landmarks.excluded.data.any()
+        np.testing.assert_allclose(
+            f.custom.mesh.vertices.data, coordinates[image_index(STACOM_TEST_MESH)], atol=1e-6
+        )
+        assert f.custom.mesh.faces.data.shape == (4, 3)
+
+    with File(dst / "phantom.hdf5", "r") as f:
+        assert f.metadata.subject.type == "phantom"
+        assert "landmarks" not in f["custom"]
+
+
 def verify_converted_picmus_test_data(dst):
     """
     Verify that 2/3 of the created hdf5 files were converted to zea format.
@@ -1389,6 +1584,11 @@ def verify_converted_verasonics_test_data(src, dst):
         assert "data" in f, f"Missing 'data' in {h5_file}"
         assert "scan" in f, f"Missing 'scan' in {h5_file}"
         f.validate()
+        # One RF buffer -> one track; both ImgDataP buffers are kept.
+        assert f.track_labels == ["rf_buffer_0"]
+        custom_names = [element.name for element in f.custom]
+        assert "verasonics_image_buffer_0" in custom_names
+        assert "verasonics_image_buffer_1" in custom_names
 
 
 def verify_converted_us4us_test_data(src, dst):
@@ -3282,6 +3482,310 @@ def test_echo3d_find_dicoms(tmp_path):
         find_dicoms(tmp_path)
 
 
+def test_stacom2011_options_and_errors(tmp_path):
+    """--cases, --no-polar, excluded landmarks, and errors for unknown cases, a missing source
+    and a 3DUS folder without exactly one DICOM file."""
+    from zea.data.convert.stacom2011 import convert_stacom2011, find_us_dicom
+
+    src = tmp_path / "src"
+    write_stacom2011_test_case(src, "v13")
+    write_stacom2011_test_case(src, "v1", ground_truth=False)
+    dst = tmp_path / "dst"
+    args = types.SimpleNamespace(
+        src=src, dst=dst, cases=["v13"], no_polar=True, no_hyperthreading=True
+    )
+    convert_stacom2011(args)
+    assert [p.name for p in dst.glob("*.hdf5")] == ["v13.hdf5"]
+    with File(dst / "v13.hdf5", "r") as f:
+        assert "image_polar" not in f["data"] and "polar_geometry" not in f["custom"]
+        # The readme excludes landmarks 6 and 11 of observer 2 for v13; the test case has only
+        # 3 landmarks, so none is flagged and the out-of-range exclusions do not fail.
+        assert f.custom.landmarks.excluded.data.shape == (2, 3)
+
+    # A rerun into the same folder skips existing multi-frame polar files
+    polar_args = types.SimpleNamespace(
+        src=src,
+        dst=tmp_path / "polar",
+        cases=["v1"],
+        polar_shape=STACOM_TEST_POLAR_SHAPE,
+        no_hyperthreading=True,
+    )
+    convert_stacom2011(polar_args)
+    before = (tmp_path / "polar" / "v1.hdf5").read_bytes()
+    convert_stacom2011(polar_args)
+    assert (tmp_path / "polar" / "v1.hdf5").read_bytes() == before
+
+    with pytest.raises(ValueError, match="Unknown cases"):
+        convert_stacom2011(types.SimpleNamespace(src=src, dst=dst, cases=["v3"]))
+    with pytest.raises(FileNotFoundError, match="No case folders"):
+        convert_stacom2011(types.SimpleNamespace(src=tmp_path / "empty", dst=tmp_path / "d2"))
+    with pytest.raises(FileNotFoundError, match=r"requested cases \(v2\)"):
+        convert_stacom2011(types.SimpleNamespace(src=src, dst=dst, cases=["v2"]))
+    (src / "v1" / "3DUS" / "IM_0002").write_bytes(b"")
+    with pytest.raises(FileNotFoundError, match="Expected one 3DUS DICOM file"):
+        find_us_dicom(src / "v1")
+
+
+def test_stacom2011_end_systole_and_excluded_landmarks(tmp_path):
+    """A sequence long enough to reach end-systole gets its ES label, the end-systolic
+    landmark frame is paired with the ES image frame, and the readme's excluded landmarks are
+    flagged. v7: ES is landmark frame 11 and image frame 6; landmark 1 of observer 2 is
+    excluded."""
+    from zea.data.convert.stacom2011 import convert_stacom2011
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_stacom2011_test_case(src, "v7", n_frames=8, n_landmark_frames=14)
+    convert_stacom2011(
+        types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    )
+
+    with File(dst / "v7.hdf5", "r") as f:
+        labels = [
+            str(v.decode() if isinstance(v, bytes) else v) for v in f.metadata.annotations.label[:]
+        ]
+        assert labels == ["ED", "", "", "", "", "", "ES", ""]
+
+        # First, end-systolic and final landmark frames pair with an image frame, others not
+        expected_frames = np.full(14, -1)
+        expected_frames[[0, 11, 13]] = [0, 6, 7]
+        np.testing.assert_array_equal(f.custom.landmarks.image_frame.data, expected_frames)
+
+        expected_excluded = np.zeros((2, 3), dtype=bool)
+        expected_excluded[1, 1] = True
+        np.testing.assert_array_equal(f.custom.landmarks.excluded.data, expected_excluded)
+
+
+def test_stacom2011_missing_or_partial_ground_truth(tmp_path, attach_caplog):
+    """Missing ground truth never stops the images from being converted: without cMAC, for a
+    case missing from it, or with only the landmarks or only the mesh of a case. Ground truth
+    extracted as ``GT/3DUS`` instead of ``cMAC/GT/3DUS`` is found too."""
+    from zea.data.convert.stacom2011 import convert_stacom2011
+
+    # No ground truth at all: images only
+    src, dst = tmp_path / "no_gt", tmp_path / "no_gt_out"
+    write_stacom2011_test_case(src, "v1", ground_truth=False)
+    convert_stacom2011(
+        types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    )
+    with File(dst / "v1.hdf5", "r") as f:
+        assert "custom/landmarks" not in f and "custom/mesh" not in f
+    assert "No ground truth" in " ".join(r.getMessage() for r in attach_caplog.records)
+
+    # Partial ground truth, extracted without the cMAC folder
+    src, dst = tmp_path / "partial_gt", tmp_path / "partial_gt_out"
+    write_stacom2011_test_case(src, "v1")
+    write_stacom2011_test_case(src, "v2", ground_truth=False)
+    write_stacom2011_test_case(src, "v4")
+    shutil.move(src / "cMAC" / "GT", src / "GT")
+    shutil.rmtree(src / "GT" / "3DUS" / "v1" / "MESH")
+    shutil.rmtree(src / "GT" / "3DUS" / "v4" / "LMKS")
+    attach_caplog.clear()
+    convert_stacom2011(
+        types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    )
+
+    with File(dst / "v1.hdf5", "r") as f:
+        assert "custom/landmarks" in f and "custom/mesh" not in f
+    with File(dst / "v2.hdf5", "r") as f:
+        assert "custom/landmarks" not in f and "custom/mesh" not in f
+    with File(dst / "v4.hdf5", "r") as f:
+        assert "custom/landmarks" not in f and "custom/mesh" in f
+    messages = " ".join(r.getMessage() for r in attach_caplog.records)
+    assert "No ground truth" not in messages
+    for warning in (
+        "No 3DUS mesh for v1",
+        "No 3DUS ground truth for v2",
+        "No 3DUS landmarks for v4",
+    ):
+        assert warning in messages
+
+
+def test_stacom2011_rerun_rejects_output_missing_new_ground_truth(tmp_path):
+    """Extracting the ground truth after a first conversion and rerunning fails for files that
+    lack it, rather than skipping them; files that already hold all the available ground
+    truth, or whose case has none, are still skipped."""
+    from zea.data.convert.stacom2011 import convert_stacom2011, process_stacom2011
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_stacom2011_test_case(src, "v1")
+    write_stacom2011_test_case(src, "v2", ground_truth=False)
+    write_stacom2011_test_case(src, "v4")
+    gt = src / "cMAC"
+    shutil.move(gt, tmp_path / "cMAC")
+    args = types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    convert_stacom2011(args)  # images only
+
+    # v4 alone is converted again with its ground truth, so it is complete
+    (dst / "v4.hdf5").unlink()
+    shutil.move(tmp_path / "cMAC", gt)
+    v2_before = (dst / "v2.hdf5").read_bytes()
+    with pytest.raises(RuntimeError, match=r"1 of 3 STACOM 2011 cases failed.*: v1\."):
+        convert_stacom2011(args)
+    assert (dst / "v2.hdf5").read_bytes() == v2_before
+    with File(dst / "v4.hdf5", "r") as f:
+        assert "custom/landmarks" in f and "custom/mesh" in f
+
+    # The error names what is missing, and the regenerated file is then skipped
+    with pytest.raises(ValueError, match="has no landmarks or mesh.*Delete the file"):
+        process_stacom2011(src / "v1", dst / "v1.hdf5", gt / "GT" / "3DUS", polar_shape=None)
+    (dst / "v1.hdf5").unlink()
+    convert_stacom2011(args)
+    v1_after = (dst / "v1.hdf5").read_bytes()
+    convert_stacom2011(args)
+    assert (dst / "v1.hdf5").read_bytes() == v1_after
+
+    # Only the mesh added later: the file has the landmarks, so the mesh alone is reported
+    mesh = gt / "GT" / "3DUS" / "v1" / "MESH"
+    shutil.move(mesh, tmp_path / "MESH")
+    (dst / "v1.hdf5").unlink()
+    convert_stacom2011(args)
+    shutil.move(tmp_path / "MESH", mesh)
+    with pytest.raises(ValueError, match="has no mesh,"):
+        process_stacom2011(src / "v1", dst / "v1.hdf5", gt / "GT" / "3DUS", polar_shape=None)
+
+
+def test_stacom2011_conversion_reports_failed_cases(tmp_path):
+    """A case that fails is named in the error, which fails the run after the other cases are
+    written, so a rerun into the folder can complete the dataset."""
+    from zea.data.convert.stacom2011 import convert_stacom2011
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    write_stacom2011_test_case(src, "v1", ground_truth=False)
+    (src / "v2" / "3DUS").mkdir(parents=True)
+    (src / "v2" / "3DUS" / "IM_0001").write_bytes(b"not a DICOM file")
+
+    args = types.SimpleNamespace(src=src, dst=dst, no_polar=True, no_hyperthreading=True)
+    with pytest.raises(RuntimeError, match=r"1 of 2 STACOM 2011 cases failed.*v2"):
+        convert_stacom2011(args)
+    assert (dst / "v1.hdf5").exists()
+    assert not (dst / "v2.hdf5").exists()
+    assert "zea_repo_id: local/stacom2011" in (dst / "README.md").read_text()
+
+
+def _stacom2011_zip(staging, folder, path):
+    """Zip ``staging/<folder>`` like the challenge zips: one top folder plus __MACOSX."""
+    with zipfile.ZipFile(path, "w") as archive:
+        for file in sorted((staging / folder).rglob("*")):
+            archive.write(file, file.relative_to(staging).as_posix())
+        archive.writestr(f"__MACOSX/{folder}/._IM_0001", b"")
+
+
+def test_stacom2011_download_extracts_and_skips_extracted(tmp_path, monkeypatch):
+    """--download fetches the requested cases and the ground truth, extracts each zip into
+    src (dropping __MACOSX and the zip), converts them, and does not download again."""
+    import zea.data.convert.stacom2011 as stacom2011
+
+    staging = tmp_path / "staging"
+    write_stacom2011_test_case(staging, "v1")
+    urls = []
+
+    def fake_download_file(url, destination):
+        urls.append(url)
+        folder = next(
+            f for f, (name, _, _) in stacom2011.DOWNLOADS.items() if name == destination.name
+        )
+        _stacom2011_zip(staging, folder, destination)
+        return destination
+
+    monkeypatch.setattr(stacom2011, "download_file", fake_download_file)
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    args = types.SimpleNamespace(
+        src=src, dst=dst, download=True, cases=["v1"], no_polar=True, no_hyperthreading=True
+    )
+    stacom2011.convert_stacom2011(args)
+
+    assert urls == [stacom2011.download_url("v1"), stacom2011.download_url("cMAC")]
+    assert sorted(p.name for p in src.iterdir()) == ["cMAC", "v1"]  # no zips or temp folders
+    with File(dst / "v1.hdf5", "r") as f:
+        assert "landmarks" in f["custom"] and "mesh" in f["custom"]
+
+    urls.clear()
+    stacom2011.convert_stacom2011(args)
+    assert urls == []
+
+    # An incomplete case folder is reported before downloading
+    shutil.rmtree(src / "v1" / "3DUS")
+    with pytest.raises(FileExistsError, match="v1 exists but is incomplete"):
+        stacom2011.convert_stacom2011(args)
+    assert urls == []
+
+
+@pytest.mark.parametrize("code, stale", [(403, True), (500, False)])
+def test_stacom2011_download_http_errors(tmp_path, monkeypatch, code, stale):
+    """The status code of an outdated link names the zip to update; other errors, such as a
+    server failure, are passed on unchanged."""
+    import zea.data.convert.stacom2011 as stacom2011
+
+    def raise_http_error(url, destination):
+        raise urllib.error.HTTPError(url, code, "error", {}, None)
+
+    monkeypatch.setattr(stacom2011, "download_file", raise_http_error)
+    if stale:
+        error, message = stacom2011.StaleDownloadLinkError, r"v1\.zip .*answered 403"
+    else:
+        error, message = urllib.error.HTTPError, "500"
+    with pytest.raises(error, match=message):
+        stacom2011.download_stacom2011(tmp_path, cases=["v1"])
+
+
+@pytest.mark.parametrize(
+    "content, message",
+    [("html", "did not send a zip file"), ("other_case", r"holds \['v2'\], not a v1 folder")],
+)
+def test_stacom2011_download_rejects_wrong_content(tmp_path, monkeypatch, content, message):
+    """A link that serves a web page or the zip of another case is reported as outdated, and
+    leaves nothing behind that a rerun would mistake for a finished download."""
+    import zea.data.convert.stacom2011 as stacom2011
+
+    staging, src = tmp_path / "staging", tmp_path / "src"
+    (staging / "v2" / "3DUS").mkdir(parents=True)
+    (staging / "v2" / "3DUS" / "IM_0001").write_bytes(b"")
+    src.mkdir()
+
+    def fake_download_file(url, destination):
+        if content == "html":
+            destination.write_text("<html>File not found</html>")
+        else:
+            _stacom2011_zip(staging, "v2", destination)
+        return destination
+
+    monkeypatch.setattr(stacom2011, "download_file", fake_download_file)
+    with pytest.raises(stacom2011.StaleDownloadLinkError, match=message):
+        stacom2011.download_stacom2011(src, cases=["v1"], ground_truth=False)
+    assert list(src.iterdir()) == []
+
+
+@pytest.mark.parametrize("missing", ["LMKS", "MESH"])
+def test_stacom2011_rerun_skips_output_with_partial_ground_truth(tmp_path, missing):
+    """An output is complete if it holds all the ground truth its case has, even when the case
+    has only landmarks or only a mesh."""
+    from zea.data.convert.stacom2011 import process_stacom2011
+
+    write_stacom2011_test_case(tmp_path, "v1")
+    gt_dir = tmp_path / "cMAC" / "GT" / "3DUS"
+    shutil.rmtree(gt_dir / "v1" / missing)
+    output = tmp_path / "v1.hdf5"
+    process_stacom2011(tmp_path / "v1", output, gt_dir, polar_shape=None)
+    before = output.read_bytes()
+    process_stacom2011(tmp_path / "v1", output, gt_dir, polar_shape=None)
+    assert output.read_bytes() == before
+
+
+@pytest.mark.skipif(
+    not os.environ.get("ZEA_CHECK_DOWNLOAD_LINKS"),
+    reason="Contacts the Cardiac Atlas server; set ZEA_CHECK_DOWNLOAD_LINKS=1 to run.",
+)
+def test_stacom2011_download_links_are_up_to_date():
+    """The live links of DOWNLOADS still serve their zips.
+
+    Each link carries an id and token, which change when the organisers upload a file again.
+    If this fails, copy the new id and token of the named zip from the challenge page into
+    DOWNLOADS."""
+    from zea.data.convert.stacom2011 import check_download_links
+
+    check_download_links()
+
+
 @pytest.mark.parametrize("no_hyperthreading", [True, False], ids=["serial", "parallel"])
 def test_cetus_conversion_reports_failed_files(tmp_path, attach_caplog, no_hyperthreading):
     """A file that fails is logged by name, counted in the summary, and fails the run after
@@ -3509,8 +4013,6 @@ def test_verasonics_upload_requires_hf_repo_id(tmp_path, monkeypatch):
         args=["verasonics", str(src), str(dst), "--upload", "--revision", "test-branch"],
     )
 
-    monkeypatch.setattr("zea.data.convert.verasonics.init_device", lambda *_: None)
-
     with pytest.raises(AssertionError, match="hf_repo_id must be provided"):
         convert_verasonics(args)
 
@@ -3527,81 +4029,45 @@ def test_verasonics_upload_requires_revision(tmp_path, monkeypatch):
         args=["verasonics", str(src), str(dst), "--upload", "--hf-repo-id", "zeahub/test-dataset"],
     )
 
-    monkeypatch.setattr("zea.data.convert.verasonics.init_device", lambda *_: None)
-
     with pytest.raises(AssertionError, match="revision must be provided"):
         convert_verasonics(args)
 
 
-def copy_verasonics_mat_without_img_data_p(destination_dir):
-    """Copy the Verasonics test .mat and strip its ImgDataP buffer.
-
-    Not every Verasonics workspace reconstructs images, so the ImgDataP buffer can be
-    absent. Removing it from a copy reproduces such a workspace.
-    """
-    mat_file = _hf_resolve_path("hf://zeahub/pytest/verasonics_conversion_test_zea.mat")
-    stripped_file = destination_dir / mat_file.name
-    shutil.copy(mat_file, stripped_file)
-
-    stripped_file.chmod(0o644)
-    with h5py.File(stripped_file, "r+") as file:
-        del file["ImgDataP"]
-    return stripped_file
-
-
 @pytest.mark.heavy
 def test_verasonics_read_without_img_data_p(tmp_path):
-    """Reading a Verasonics file without ImgDataP omits the image buffer element."""
-    stripped_file = copy_verasonics_mat_without_img_data_p(tmp_path)
+    """Reading a Verasonics file without ImgDataP omits the image buffer element.
 
-    with VerasonicsFile(stripped_file, "r") as verasonics_file:
+    Not every Verasonics workspace reconstructs images, so ImgDataP can be absent.
+    """
+    mat_file = VerasonicsWorkspace(n_image_buffers=0).write(tmp_path / VERASONICS_TEST_MAT)
+
+    with VerasonicsFile(mat_file, "r") as verasonics_file:
         assert verasonics_file.read_image_data_p() is None
-        _, _, _, custom_elements = verasonics_file.read_verasonics_file()
+        _, _, custom_elements = verasonics_file.read_verasonics_file()
 
     element_names = [element.name for element in custom_elements]
-    assert "verasonics_image_buffer" not in element_names
-
-
-def copy_verasonics_mat_with_one_image_buffer(destination_dir):
-    """Copy the Verasonics test .mat and reduce it to a single image buffer.
-
-    The test workspace defines two ``imageDisplay`` processes and therefore two image
-    buffers, but a setup script with a single display window produces just one. MATLAB
-    then stores ``ImgDataP`` as a 1x1 cell and ``Resource.ImageBuffer`` as a plain
-    struct rather than a struct array. Rewriting both reproduces such a workspace.
-    """
-    mat_file = _hf_resolve_path("hf://zeahub/pytest/verasonics_conversion_test_zea.mat")
-    single_buffer_file = destination_dir / mat_file.name
-    shutil.copy(mat_file, single_buffer_file)
-
-    single_buffer_file.chmod(0o644)
-    with h5py.File(single_buffer_file, "r+") as file:
-        image_data_ref = file["ImgDataP"][0, 0]
-        num_frames = file[file["Resource"]["ImageBuffer"]["numFrames"][0, 0]][:]
-
-        del file["ImgDataP"]
-        file.create_dataset("ImgDataP", data=np.array([[image_data_ref]], dtype=h5py.ref_dtype))
-
-        del file["Resource"]["ImageBuffer"]["numFrames"]
-        file["Resource"]["ImageBuffer"]["numFrames"] = np.reshape(num_frames, (1, 1))
-
-    return single_buffer_file
+    assert not any(name.startswith("verasonics_image_buffer") for name in element_names)
 
 
 @pytest.mark.heavy
 def test_verasonics_read_with_one_image_buffer(tmp_path):
-    """Reading a Verasonics file with a single image buffer keeps the image buffer."""
-    single_buffer_file = copy_verasonics_mat_with_one_image_buffer(tmp_path)
+    """Reading a Verasonics file with a single image buffer keeps the image buffer.
 
-    with VerasonicsFile(single_buffer_file, "r") as verasonics_file:
+    A setup script with a single display window produces one image buffer, so MATLAB
+    stores ``ImgDataP`` as a 1x1 cell and ``Resource.ImageBuffer`` as a plain struct
+    rather than a struct array.
+    """
+    mat_file = VerasonicsWorkspace(n_image_buffers=1).write(tmp_path / VERASONICS_TEST_MAT)
+
+    with VerasonicsFile(mat_file, "r") as verasonics_file:
         image_data = verasonics_file.read_image_data_p()
         assert image_data is not None
-        _, _, _, custom_elements = verasonics_file.read_verasonics_file()
+        _, _, custom_elements = verasonics_file.read_verasonics_file()
 
     element_names = [element.name for element in custom_elements]
-    assert "verasonics_image_buffer" in element_names
+    assert "verasonics_image_buffer_0" in element_names
 
-    image_buffer = custom_elements[element_names.index("verasonics_image_buffer")]
+    image_buffer = custom_elements[element_names.index("verasonics_image_buffer_0")]
     assert image_buffer.data.shape == image_data.shape
 
 

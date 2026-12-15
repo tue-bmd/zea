@@ -12,8 +12,8 @@ import keras
 import numpy as np
 import pytest
 
-from zea import func, ops
-from zea.beamform.delays import compute_t0_delays_planewave
+from zea import beamform, func, ops
+from zea.beamform import compute_t0_delays_planewave
 from zea.config import Config
 from zea.internal.core import DEFAULT_DYNAMIC_RANGE, DataTypes
 from zea.internal.registry import ops_registry
@@ -1397,7 +1397,7 @@ def _subprocess_simulate_elevation_lens_under_jit():  # pragma: no cover
     import numpy as np
 
     from zea import ops
-    from zea.beamform.delays import compute_t0_delays_planewave
+    from zea.beamform import compute_t0_delays_planewave
     from zea.ops.pipeline import Pipeline
     from zea.parameters import Parameters
 
@@ -1757,6 +1757,42 @@ def test_all_functions_exported():
         defined_names=defined_funcs,
         exported_names=set(func.__all__),
         file_path="zea/func/__init__.py",
+    )
+
+
+# Public names in zea.beamform submodules that are deliberately not re-exported.
+_BEAMFORM_NOT_EXPORTED = {
+    "elastic_net_ccd",
+    "compute_xl",
+    "dxl",
+    "compute_travel_time",
+    "shape_pressure_field",
+    "normalize_pressure_field",
+}
+
+
+def test_all_beamform_functions_exported():
+    """Test that public zea.beamform functions are exported in zea.beamform.__all__."""
+    defined = _get_defined_names_from_submodules(
+        parent_module=beamform,
+        submodule_names=[
+            "admire",
+            "beamformer",
+            "delays",
+            "geometry",
+            "lens_correction",
+            "pfield",
+            "pixelgrid",
+        ],
+        exclude_private=True,
+    )
+    assert _BEAMFORM_NOT_EXPORTED <= defined, "Stale names in _BEAMFORM_NOT_EXPORTED"
+    _check_exports(
+        module=beamform,
+        module_name="zea.beamform",
+        defined_names=defined - _BEAMFORM_NOT_EXPORTED,
+        exported_names=set(beamform.__all__),
+        file_path="zea/beamform/__init__.py",
     )
 
 

@@ -24,7 +24,7 @@ def probe_geometry():
 @pytest.fixture
 def plane_wave_delays(probe_geometry):
     """Plane-wave transmit delays (n_tx, n_el) at a few steering angles."""
-    from zea.beamform.delays import compute_t0_delays_planewave
+    from zea.beamform import compute_t0_delays_planewave
 
     polar_angles = np.linspace(-0.2, 0.2, N_TX).astype(np.float32)
     return compute_t0_delays_planewave(
@@ -511,7 +511,7 @@ def test_refocus_cross_backend(method, n_ch):
     import keras
     import numpy as np
 
-    from zea.beamform.delays import compute_t0_delays_planewave
+    from zea.beamform import compute_t0_delays_planewave
     from zea.ops import Refocus
 
     rng = np.random.default_rng(DEFAULT_TEST_SEED)

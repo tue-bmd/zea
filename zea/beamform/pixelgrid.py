@@ -62,7 +62,7 @@ def transmit_direction_bounds(
 
     Args:
         focus_distances: Focus distance per transmit, shape ``(n_tx,)``. Negative for
-            diverging waves; see :func:`zea.beamform.geometry.is_plane_wave` for plane waves.
+            diverging waves; see :func:`zea.beamform.is_plane_wave` for plane waves.
         probe_geometry: Element positions, shape ``(n_el, 3)``.
         tx_apodizations: Transmit apodization per transmit, shape ``(n_tx, n_el)``.
         polar_angles: Steering angle per transmit in radians, shape ``(n_tx,)``.
@@ -170,7 +170,7 @@ def _max_element_tilt(probe_geometry) -> float:
     """Largest angle in radians between an element normal and ``+z``; ``0`` for a flat array.
 
     Uses the same normals as the receive f-number mask, see
-    :func:`zea.beamform.geometry.compute_element_normals`.
+    :func:`zea.beamform.compute_element_normals`.
     """
     probe_geometry = np.asarray(probe_geometry, dtype=float)
     if probe_geometry.ndim != 2 or probe_geometry.shape[0] < 2 or probe_geometry.shape[1] != 3:
@@ -319,7 +319,7 @@ def aliasing_limits(
     limited this way, as their direction is fixed by the steering.
 
     For a curved array the receive cone is measured from each element's tilted
-    normal (as in :func:`zea.beamform.beamformer.fnumber_mask`), so it is widened
+    normal (as in :func:`zea.beamform.fnumber_mask`), so it is widened
     by the largest tilt. Directivity is then not applied, since it too is relative
     to each element's normal.
 
@@ -536,7 +536,8 @@ def cartesian_pixel_grid(
         ylims (tuple): [ymin, ymax] — if ymax == ymin (within tol) treated as "no y extent"
         zlims (tuple): [zmin, zmax]
         grid_size_x, grid_size_y, grid_size_z (int): number of samples along each axis.
-            For 2D (no y extent) only grid_size_x and grid_size_z are required if using sizes.
+            For 2D (no y extent) only grid_size_x and grid_size_z are required if using sizes,
+            and grid_size_y, if given, must be 1.
         dx, dy, dz (float): spacings along axes.
             For 2D, only dx and dz are required if using spacings.
 
@@ -556,6 +557,12 @@ def cartesian_pixel_grid(
     else:
         sizes_provided = (grid_size_x is not None) and (grid_size_z is not None)
         spacings_provided = (dx is not None) and (dz is not None)
+        if grid_size_y is not None and grid_size_y > 1:
+            ylims = tuple(float(y) for y in ylims)
+            raise ValueError(
+                f"grid_size_y={grid_size_y} needs a y extent, but ylims={ylims} has none. "
+                "Set ylims for a 3D grid, or grid_size_y=1 for a 2D grid."
+            )
         grid_size_y = 1  # Make grid 'flat' in the y direction for 2D case
 
     if sizes_provided == spacings_provided:

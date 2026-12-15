@@ -98,7 +98,7 @@ import numcodecs
 import numpy as np
 
 from zea import log
-from zea.beamform.pixelgrid import polar_pixel_grid
+from zea.beamform import polar_pixel_grid
 from zea.data.convert.utils import (
     check_output_dir_ownership,
     require_output_dir_ownership,
