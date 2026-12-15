@@ -116,6 +116,7 @@ from zea.beamform import (
     scanline_aligned_apodization,
     scanline_pixel_grid,
 )
+from zea.beamform.pixelgrid import eps
 from zea.data.spec import ProbeSpec, ScanSpec
 from zea.display import compute_scan_convert_2d_coordinates
 from zea.func.ultrasound import compute_time_to_peak
@@ -656,7 +657,7 @@ class Parameters(BaseParameters):
             return grid_size_y
 
         height = self.ylims[1] - self.ylims[0]
-        if height == 0:
+        if abs(height) <= eps:  # same flatness check as cartesian_pixel_grid
             return 1
 
         min_grid_size_y = int(np.ceil(height / (self.wavelength / self.pixels_per_wavelength))) + 1

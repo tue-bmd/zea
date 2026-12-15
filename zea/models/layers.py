@@ -8,19 +8,31 @@ from keras import layers, ops
 
 @keras.saving.register_keras_serializable()
 def sinusoidal_embedding(x, embedding_min_frequency, embedding_max_frequency, embedding_dims):
-    """Sinusoidal embedding layer."""
+    """Sinusoidal embedding layer.
+
+    Computes frequencies, phase angles, and ``sin``/``cos`` in at least
+    ``float32`` (preserving ``float64``) and casts back to ``x.dtype``.
+    Running the phase math in ``float16``/``bfloat16`` overflows or loses
+    phase precision at high frequencies (e.g. ``embedding_max_frequency=1000``).
+    """
+    input_dtype = keras.backend.standardize_dtype(x.dtype)
+    compute_dtype = "float64" if input_dtype == "float64" else "float32"
+    x = ops.cast(x, compute_dtype)
+    min_freq = ops.convert_to_tensor(embedding_min_frequency, dtype=compute_dtype)
+    max_freq = ops.convert_to_tensor(embedding_max_frequency, dtype=compute_dtype)
     frequencies = ops.exp(
         ops.linspace(
-            ops.log(embedding_min_frequency),
-            ops.log(embedding_max_frequency),
+            ops.log(min_freq),
+            ops.log(max_freq),
             embedding_dims // 2,
+            dtype=compute_dtype,
         )
     )
-    angular_speeds = ops.cast(2.0 * math.pi * frequencies, x.dtype)
+    angular_speeds = ops.cast(2.0 * math.pi * frequencies, compute_dtype)
     embeddings = ops.concatenate(
         [ops.sin(angular_speeds * x), ops.cos(angular_speeds * x)], axis=-1
     )
-    return embeddings
+    return ops.cast(embeddings, input_dtype)
 
 
 def ResidualBlock(width, normalization="batch_norm"):

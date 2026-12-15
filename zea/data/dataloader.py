@@ -1038,7 +1038,8 @@ class Dataloader:
             ``on_missing_metadata="skip"`` or ``file_filter``. Use ``batch_size=None`` for
             metadata that genuinely varies in shape between files.
         seed: Random seed used for dataloader (e.g. shuffling). Default is ``None``.
-            If ``None`` a random seed is generated.
+            If ``None`` a seed is drawn from NumPy's global random state, so
+            ``keras.utils.set_random_seed`` makes it reproducible.
         limit_n_examples: Cap the total number of examples (== item before batching) the loader
             yields, across all files (useful for debugging). Default is ``None`` (no limit).
             Note that this happens before shuffle.
@@ -1319,7 +1320,7 @@ class Dataloader:
 
         # Grain requires a concrete seed for shuffle — generate one if needed
         if seed is None:
-            seed = int(np.random.default_rng().integers(0, 2**31))
+            seed = int(np.random.randint(0, 2**31))
         self.seed = seed
         self._rng = np.random.default_rng(seed)
 
@@ -1549,7 +1550,8 @@ class Dataloader:
     def shuffle(self, seed: int | None = None):
         """(Re-)shuffle the dataset. Rebuilds the pipeline with a fresh seed."""
 
-        seed = seed or int(self._rng.integers(0, 2**31))
+        if seed is None:
+            seed = int(self._rng.integers(0, 2**31))
         self._map_dataset = self._build_pipeline(seed=seed)
 
     def __iter__(self):
