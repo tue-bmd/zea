@@ -101,7 +101,12 @@ def warn_deprecated(message, stacklevel=1):
     warnings.warn(message, DeprecationWarning, stacklevel=stacklevel + 1)
     if log._warnings_suppressed.get():
         return  # don't use up the call site while the log is muted
-    frame = sys._getframe(stacklevel)
+    frame = sys._getframe(1)
+    # Walk up to the requested frame, stopping at the outermost one if the stack is shallower.
+    for _ in range(stacklevel - 1):
+        if frame.f_back is None:
+            break
+        frame = frame.f_back
     call_site = (message, frame.f_code.co_filename, frame.f_lineno)
     if call_site not in _deprecation_call_sites:
         _deprecation_call_sites.add(call_site)
@@ -218,20 +223,32 @@ def _deprecated(message, /):
         full_message = f"{item.__qualname__} is deprecated. {message}"
 
         if isinstance(item, type):
-            # Wrap __new__ rather than __init__, as typing_extensions.deprecated does, so
-            # classes that inherit object.__init__ keep their argument handling.
-            original_new = item.__new__
+            if item.__init__ is not object.__init__:
+                # Wrap __init__, so copying and unpickling (which skip __init__) don't warn.
+                original_init = item.__init__
 
-            @functools.wraps(original_new)
-            def __new__(cls, /, *args, **kwargs):
-                warn_deprecated(full_message, stacklevel=2)
-                if original_new is not object.__new__:
-                    return original_new(cls, *args, **kwargs)
-                if cls.__init__ is object.__init__ and (args or kwargs):
-                    raise TypeError(f"{cls.__name__}() takes no arguments")
-                return original_new(cls)
+                @functools.wraps(original_init)
+                def __init__(self, *args, **kwargs):
+                    warn_deprecated(full_message, stacklevel=2)
+                    original_init(self, *args, **kwargs)
 
-            item.__new__ = staticmethod(__new__)
+                __init__.__signature__ = inspect.signature(original_init)  # ty: ignore[missing-attribute]
+                item.__init__ = __init__
+            else:
+                # Classes that inherit object.__init__ (e.g. tuple subclasses) take their
+                # arguments in __new__; wrap it, as typing_extensions.deprecated does.
+                original_new = item.__new__
+
+                @functools.wraps(original_new)
+                def __new__(cls, /, *args, **kwargs):
+                    warn_deprecated(full_message, stacklevel=2)
+                    if original_new is not object.__new__:
+                        return original_new(cls, *args, **kwargs)
+                    if cls.__init__ is object.__init__ and (args or kwargs):
+                        raise TypeError(f"{cls.__name__}() takes no arguments")
+                    return original_new(cls)
+
+                item.__new__ = staticmethod(__new__)
             item.__deprecated__ = full_message
             return item
 

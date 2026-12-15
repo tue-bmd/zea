@@ -3,9 +3,12 @@
 Contains both tests for zea.utils and zea.internal.utils.
 """
 
+import copy
 import gc
 import inspect
+import pickle
 import re
+import warnings
 
 import numpy as np
 import pytest
@@ -18,6 +21,7 @@ from zea.internal.utils import (
     calculate_file_hash,
     deprecated,
     deprecated_alias,
+    warn_deprecated,
     find_first_nonzero_index,
     find_key,
     first_not_none_item,
@@ -568,6 +572,14 @@ def test_atomic_write_suffix(tmp_path):
         assert custom_suffix.suffix == ".part"
 
 
+@deprecated("Use something else.")
+class _DeprecatedPicklable:
+    """Module level, so it can be pickled."""
+
+    def __init__(self, value):
+        self.value = value
+
+
 class TestDeprecated:
     """``@deprecated`` warns, logs once per call site and keeps the item usable."""
 
@@ -612,6 +624,15 @@ class TestDeprecated:
 
         with pytest.warns(DeprecationWarning):
             assert OldTuple([1, 2]) == (1, 2)
+
+    def test_copy_and_pickle_do_not_warn(self, logged):
+        with pytest.warns(DeprecationWarning):
+            obj = _DeprecatedPicklable(3)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            assert copy.deepcopy(obj).value == 3
+            assert pickle.loads(pickle.dumps(obj)).value == 3
 
     def test_suppressed_call_logs_later(self, logged):
         @deprecated("Use new instead.")
@@ -659,3 +680,8 @@ class TestDeprecated:
             assert deprecated_alias(None, "old", "old", "new_name", "f") == "old"
         with pytest.raises(TypeError, match="deprecated alias"):
             deprecated_alias("new", "old", "old", "new_name", "f")
+
+    def test_stacklevel_beyond_stack(self, logged):
+        with pytest.warns(DeprecationWarning):
+            warn_deprecated("Too deep.", stacklevel=10_000)
+        assert logged == ["Too deep."]
