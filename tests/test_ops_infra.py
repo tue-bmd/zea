@@ -2134,6 +2134,20 @@ def test_pipeline_from_default_forwards_patch_size():
     assert beamform.patch_size is None
 
 
+@pytest.mark.parametrize("make", [Pipeline.from_default, Beamform])
+def test_deprecated_beamformer_name_warns_at_caller(make):
+    """A deprecated beamformer name is reported at the user's line, also via from_default."""
+    with pytest.warns(DeprecationWarning, match="'das' is deprecated") as record:
+        pipeline = make(beamformer="das", jit_options=None)
+    assert record[0].filename == __file__
+    beamform = (
+        pipeline
+        if isinstance(pipeline, Beamform)
+        else next(op for op in pipeline.operations if isinstance(op, Beamform))
+    )
+    assert beamform.beamformer_type == "delay_and_sum"
+
+
 @pytest.mark.parametrize("cls", [PatchedGrid, Beamform])
 def test_num_patches_and_patch_size_are_mutually_exclusive(cls):
     """Sizing and counting patches at once is ambiguous, so it is rejected."""

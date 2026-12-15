@@ -347,7 +347,8 @@ class Pipeline:
         # Add beamforming ops
         operations.append(
             Beamform(
-                beamformer=beamformer,
+                # Resolved here so a deprecated name warns at the caller of from_default.
+                beamformer=_resolve_beamformer_name(beamformer, stacklevel=3),
                 num_patches=num_patches,
                 patch_size=patch_size,
                 enable_pfield=enable_pfield,
@@ -1374,6 +1375,28 @@ class PatchedGrid(Map):
         return config
 
 
+# Deprecated beamformer names, kept for backwards compatibility.
+_DEPRECATED_BEAMFORMER_NAMES = {
+    "das": "delay_and_sum",
+    "dmas": "delay_multiply_and_sum",
+}
+
+
+def _resolve_beamformer_name(beamformer, stacklevel=2):
+    """Map a deprecated beamformer name onto its replacement, with a deprecation warning.
+
+    ``stacklevel`` is passed to :func:`warn_deprecated`, counted from this function.
+    """
+    if beamformer not in _DEPRECATED_BEAMFORMER_NAMES:
+        return beamformer
+    new_name = _DEPRECATED_BEAMFORMER_NAMES[beamformer]
+    warn_deprecated(
+        f"Beamformer name '{beamformer}' is deprecated. Please use '{new_name}' instead.",
+        stacklevel=stacklevel,
+    )
+    return new_name
+
+
 @ops_registry("beamform")
 class Beamform(Pipeline):
     """Classical beamforming pipeline for ultrasound image formation.
@@ -1487,18 +1510,7 @@ class Beamform(Pipeline):
         self.enable_aligned_apodization = enable_aligned_apodization
         self.enable_receive_apodization = enable_receive_apodization
 
-        # for backwards compatibility
-        name_mapping = {
-            "das": "delay_and_sum",
-            "dmas": "delay_multiply_and_sum",
-        }
-        if beamformer in name_mapping:
-            warn_deprecated(
-                f"Beamformer name '{beamformer}' is deprecated. "
-                f"Please use '{name_mapping[beamformer]}' instead.",
-                stacklevel=2,
-            )
-            self.beamformer_type = name_mapping[beamformer]
+        self.beamformer_type = _resolve_beamformer_name(beamformer, stacklevel=3)
 
         if self.beamformer_type not in beamformer_registry:
             raise ValueError(

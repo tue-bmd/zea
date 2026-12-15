@@ -181,13 +181,15 @@ class DiffusionModel(DeepGenerativeModel):
         )
         return config
 
-    @deprecated("Use measurement_model instead.")
+    # Decorate the accessors, not the property, so type checkers flag reads and writes.
     @property
+    @deprecated("Use measurement_model instead.")
     def operator(self):
         """Deprecated alias for :attr:`measurement_model`."""
         return self.measurement_model
 
     @operator.setter
+    @deprecated("Use measurement_model instead.")
     def operator(self, value):
         self.measurement_model = value
 
@@ -1272,13 +1274,15 @@ class DiffusionGuidance(abc.ABC):
     def measurement_model(self, value):
         self._measurement_model = value
 
-    @deprecated("Use measurement_model instead.")
+    # Decorate the accessors, not the property, so type checkers flag reads and writes.
     @property
+    @deprecated("Use measurement_model instead.")
     def operator(self):
         """Deprecated alias for :attr:`measurement_model`."""
         return self.measurement_model
 
     @operator.setter
+    @deprecated("Use measurement_model instead.")
     def operator(self, value):
         self.measurement_model = value
 
