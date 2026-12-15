@@ -365,7 +365,7 @@ def test_mixed_precision_keeps_time_embedding_in_float32(
             input_shape=input_shape,
             network_name=network_name,
             network_kwargs=network_kwargs,
-            operator=None,
+            measurement_model=None,
             guidance=None,
         )
         for net in (diffusion.network, diffusion.ema_network):
