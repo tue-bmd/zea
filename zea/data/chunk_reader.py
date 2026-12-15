@@ -193,7 +193,10 @@ class _Location(Protocol):
 class _RedactQueryStrings(logging.Filter):
     """Strip query strings from URLs in log records: they carry the signature of a CDN URL."""
 
-    _url = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]*")
+    # The query runs to the next whitespace or double quote. It may contain single quotes:
+    # the HF CDN signs ``response-content-disposition=...filename*=UTF-8''name``, so stopping
+    # at a single quote would leave the policy and signature after it in the message.
+    _url = re.compile(r"(https?://[^\s?'\"]+)\?[^\s\"]*")
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()

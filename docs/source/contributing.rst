@@ -382,7 +382,8 @@ New example notebooks are always welcome! Each one shows up on the
 1. **Add the notebook** to one of the groups in
    `docs/source/notebooks <https://github.com/tue-bmd/zea/tree/main/docs/source/notebooks>`_.
    Copy the structure of an existing notebook: a title, the Colab and GitHub
-   badges, ``%pip install zea`` as the first cell, and all cells run in order.
+   badges, ``%pip install zea`` as the first cell, a fixed seed
+   (``keras.utils.set_random_seed(42)``) after the imports, and all cells run in order.
 
 2. **Add tags and a level** to the notebook metadata (*Edit → Edit
    Notebook Metadata* in Jupyter):
