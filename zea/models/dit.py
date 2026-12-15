@@ -262,7 +262,7 @@ def get_time_conditional_dit_network(
     grid_width = image_width // patch_size
 
     noisy_images = keras.Input(shape=(image_height, image_width, n_channels))
-    noise_variances = keras.Input(shape=(1, 1, 1))
+    noise_variances = keras.Input(shape=(1, 1, 1), dtype="float32")
 
     # --- Patch embedding: (B, H, W, C) -> (B, num_patches, hidden_size) ---
     x = layers.Conv2D(hidden_size, kernel_size=patch_size, strides=patch_size)(noisy_images)
@@ -276,8 +276,8 @@ def get_time_conditional_dit_network(
             t, embedding_min_frequency, embedding_max_frequency, embedding_dims
         )
 
-    t = layers.Reshape((1,))(noise_variances)
-    c = layers.Lambda(_sinusoidal_embedding, output_shape=(embedding_dims,))(t)
+    t = layers.Reshape((1,), dtype="float32")(noise_variances)
+    c = layers.Lambda(_sinusoidal_embedding, output_shape=(embedding_dims,), dtype="float32")(t)
     c = layers.Dense(hidden_size, activation="swish")(c)
     c = layers.Dense(hidden_size)(c)
 
@@ -311,6 +311,7 @@ class DiTTimeConditional(BaseModel):
         name="dit_time_conditional",
         **kwargs,
     ):
+        kwargs.setdefault("autocast", False)
         super().__init__(name=name, **kwargs)
         self.image_shape = image_shape
         self.image_range = image_range
