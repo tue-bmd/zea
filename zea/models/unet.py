@@ -118,6 +118,7 @@ class UNetTimeConditional(BaseModel):
         name="unet_time_conditional",
         **kwargs,
     ):
+        kwargs.setdefault("autocast", False)
         super().__init__(name=name, **kwargs)
         self.image_shape = image_shape
         self.image_range = image_range
@@ -191,7 +192,7 @@ def get_time_conditional_unetwork(
 
     image_height, image_width, n_channels = image_shape
     noisy_images = keras.Input(shape=(image_height, image_width, n_channels))
-    noise_variances = keras.Input(shape=(1, 1, 1))
+    noise_variances = keras.Input(shape=(1, 1, 1), dtype="float32")
 
     @keras.saving.register_keras_serializable()
     def _sinusoidal_embedding(x):
@@ -199,7 +200,9 @@ def get_time_conditional_unetwork(
             x, embedding_min_frequency, embedding_max_frequency, embedding_dims
         )
 
-    e = layers.Lambda(_sinusoidal_embedding, output_shape=(1, 1, embedding_dims))(noise_variances)
+    e = layers.Lambda(_sinusoidal_embedding, output_shape=(1, 1, embedding_dims), dtype="float32")(
+        noise_variances
+    )
     e = layers.UpSampling2D(size=(image_height, image_width), interpolation="nearest")(e)
 
     x = layers.Conv2D(widths[0], kernel_size=1)(noisy_images)
