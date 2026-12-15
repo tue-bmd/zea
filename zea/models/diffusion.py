@@ -357,7 +357,7 @@ class DiffusionModel(DeepGenerativeModel):
         """Trackers for the losses of :meth:`_training_losses`, in the same order."""
         return (self.noise_loss_tracker, self.image_loss_tracker)
 
-    def compile(self, *args, **kwargs):
+    def compile(self, *args, metrics=None, weighted_metrics=None, **kwargs):
         """Compile the model, and prepare its state for the JAX training step.
 
         The train and test steps call ``self.loss`` directly, never the
@@ -368,9 +368,14 @@ class DiffusionModel(DeepGenerativeModel):
         Compiled metrics are not supported: the train and test steps report only the
         loss trackers.
         """
-        if kwargs.get("metrics") or kwargs.get("weighted_metrics"):
-            raise ValueError(f"{type(self).__name__} does not support compiled metrics.")
+        error = ValueError(f"{type(self).__name__} does not support compiled metrics.")
+        if metrics or weighted_metrics:
+            raise error
+        # Empty metrics are dropped: Keras would still build them on the raw batch
         super().compile(*args, **kwargs)
+        # Metrics passed positionally
+        if self._compile_metrics is not None:
+            raise error
         if self._compile_loss is not None:
             self._compile_loss.built = True
         if keras.backend.backend() == "jax":

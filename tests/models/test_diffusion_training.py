@@ -181,5 +181,22 @@ def test_per_sample_loss_trains_jax(model_name):
 @pytest.mark.parametrize("model_name", MODEL_NAMES)
 def test_compiled_metrics_are_rejected(model_name):
     model = _make_model(model_name)
+    loss = keras.losses.MeanSquaredError()
     with pytest.raises(ValueError, match="compiled metrics"):
-        model.compile(optimizer="sgd", loss=keras.losses.MeanSquaredError(), metrics=["mse"])
+        model.compile(optimizer="sgd", loss=loss, metrics=["mse"])
+    with pytest.raises(ValueError, match="compiled metrics"):
+        model.compile("sgd", loss, None, ["mse"])
+
+
+def _check_empty_metrics_train(model_name):
+    model = _make_model(model_name)
+    model.compile(
+        optimizer="sgd", loss=keras.losses.MeanSquaredError(), metrics=[], weighted_metrics=[]
+    )
+    _fit_one_step(model)
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@run_in_backend("jax")
+def test_empty_metrics_train_jax(model_name):
+    _check_empty_metrics_train(model_name)
