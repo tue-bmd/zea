@@ -58,7 +58,6 @@ from zea.internal.config.validation import validate_config
 from zea.internal.core import dict_to_tensor
 from zea.internal.ops_list import OperationList
 from zea.internal.preset_utils import HF_PREFIX, _hf_resolve_path
-from zea.internal.utils import deprecated
 
 
 class _SupportsKeysAndGetItem(Protocol):
@@ -79,7 +78,7 @@ class Config(dict):
 
     Features:
         - `from_path` method to load a config from a yaml file (local or huggingface hub).
-        - `save_to_yaml` method to save the config to a yaml file.
+        - `to_yaml` method to save the config to a yaml file.
         - `copy` method to create a deep copy of the config.
         - Normal dictionary methods such as `keys`, `values`, `items`, `pop`, `update`, `get`.
         - Propose similar attribute names if a non-existing attribute is accessed.
@@ -450,11 +449,6 @@ class Config(dict):
                 indent=4,
             )
 
-    @deprecated("Use Config.to_yaml instead.")
-    def save_to_yaml(self, path):
-        """Deprecated alias for :meth:`to_yaml`."""
-        self.to_yaml(path)
-
     def freeze(self):
         """Freeze config object.
 
@@ -516,33 +510,6 @@ class Config(dict):
         object.__setattr__(config, "__source__", source)
         object.__setattr__(config, "__revision__", kwargs.get("revision"))
         return config
-
-    @classmethod
-    @deprecated("Use Config.from_path instead.")
-    def from_hf(cls, repo_id, path, **kwargs) -> "Config":
-        """Load config object from huggingface hub.
-
-        Args:
-            repo_id (str): huggingface hub repo id.
-                For example: "zeahub/configs"
-            path (str): path to the config file in the repo.
-                For example: "train_config.yaml"
-            **kwargs: additional arguments to pass to the `hf_hub_download`
-                function. For example, use repo_type="dataset" to download
-                from a dataset repo, or revision="main" to download from
-                a specific branch.
-
-        Returns:
-            Config: config object.
-
-        """
-        return cls.from_path(f"{HF_PREFIX}{repo_id}/{path}", **kwargs)
-
-    @classmethod
-    @deprecated("Use Config.from_path instead.")
-    def from_yaml(cls, path, **kwargs):
-        """Load config object from yaml file."""
-        return cls.from_path(path, **kwargs)
 
     def to_tensor(self, keep_as_is=None):
         """Convert the attributes in the object to keras tensors"""

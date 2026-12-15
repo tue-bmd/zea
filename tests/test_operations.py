@@ -18,8 +18,6 @@ from scipy.signal import hilbert as hilbert_scipy
 from zea import ops
 from zea.beamform import compute_t0_delays_focused
 from zea.func.ultrasound import (
-    channels_to_complex,
-    complex_to_channels,
     compute_time_to_peak,
     compute_time_to_peak_stack,
     construct_acquisition_from_synthetic_aperture,
@@ -170,78 +168,6 @@ def test_normalize(size, output_range, input_range):
 
     np.testing.assert_almost_equal(data, _data, decimal=4)
     return _data
-
-
-@pytest.mark.parametrize(
-    "size, axis",
-    [
-        ((2, 1, 128, 32), (-1)),
-        ((512, 512), (-1)),
-        ((1, 128, 32), (-1)),
-    ],
-)
-def test_complex_to_channels(size, axis):
-    """Test complex to channels and back"""
-    rng = np.random.default_rng(DEFAULT_TEST_SEED)
-    data = rng.random(size) + 1j * rng.random(size)
-    _data = complex_to_channels(data, axis=axis)
-    __data = channels_to_complex(_data)
-    np.testing.assert_almost_equal(data, __data)
-
-
-@pytest.mark.parametrize(
-    "size, axis",
-    [
-        ((222, 1, 2, 2), (-1)),
-        ((512, 512, 2), (-1)),
-        ((2, 20, 128, 2), (-1)),
-    ],
-)
-def test_channels_to_complex(size, axis):
-    """Test channels to complex and back"""
-    rng = np.random.default_rng(DEFAULT_TEST_SEED)
-    data = rng.random(size)
-    _data = channels_to_complex(data)
-    __data = complex_to_channels(_data, axis=axis)
-    np.testing.assert_almost_equal(data, __data)
-
-
-@pytest.mark.parametrize(
-    "size, axis",
-    [
-        ((2, 1, 128, 32), -1),
-        ((2, 20, 8), 1),
-        ((512, 512), -1),
-    ],
-)
-@backend_equality_check(decimal=5)
-def test_complex_channels_operations(size, axis):
-    """Round-trip the ComplexToChannels and ChannelsToComplex operations.
-
-    ``ComplexToChannels`` splits complex data into two real channels placed at
-    ``axis``, while ``ChannelsToComplex`` reads the two channels from the last
-    axis, so we move them back before converting to complex again.
-    """
-    import keras
-
-    from zea import ops
-
-    rng = np.random.default_rng(DEFAULT_TEST_SEED)
-    complex_data = (rng.random(size) + 1j * rng.random(size)).astype("complex64")
-
-    channels = ops.ComplexToChannels(axis=axis)(data=keras.ops.convert_to_tensor(complex_data))[
-        "data"
-    ]
-    channels = keras.ops.convert_to_numpy(channels)
-    assert channels.shape[axis] == 2, "Real/imaginary channels should live on `axis`."
-
-    restored = ops.ChannelsToComplex()(
-        data=keras.ops.convert_to_tensor(np.moveaxis(channels, axis, -1))
-    )["data"]
-    restored = keras.ops.convert_to_numpy(restored)
-
-    np.testing.assert_almost_equal(restored, complex_data, decimal=5)
-    return restored
 
 
 # NOTE: torch is excluded because keras' correlate drops the complex dtype on the

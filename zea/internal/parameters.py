@@ -533,7 +533,7 @@ class BaseParameters:
         if target in seen:
             return dependents
         seen.add(target)
-        # Walk the MRO so subclasses (e.g. the deprecated Scan) see inherited properties
+        # Walk the MRO so subclasses see inherited properties
         names = dict.fromkeys(name for klass in cls.__mro__ for name in vars(klass))
         for name in names:
             if cls._is_property_with_dependencies(name):

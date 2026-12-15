@@ -131,7 +131,7 @@ def test_yaml_saving_loading(tmp_path, request, dictionary):
     config.to_yaml(path)
 
     # Load the config from the yaml file
-    config2 = Config.from_yaml(path)
+    config2 = Config.from_path(path)
 
     try:
         # Check if the config is the same
@@ -245,7 +245,7 @@ def test_freeze():
     config.new_attribute = 1
 
 
-@pytest.mark.parametrize("dictionary", [{"freeze": "Yes"}, {"save_to_yaml": "No"}])
+@pytest.mark.parametrize("dictionary", [{"freeze": "Yes"}, {"to_yaml": "No"}])
 def test_protected_attribute(dictionary):
     """Tests if protected attributes cannot be overridden."""
     with pytest.raises(AttributeError):
