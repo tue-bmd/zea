@@ -365,7 +365,11 @@ class DiffusionModel(DeepGenerativeModel):
         ``fit`` by calling the model on a raw data batch, which this model cannot
         take, so it is marked built. The loss trackers create their metrics on first
         update, which a jitted step cannot do, so under JAX they are created here.
+        Compiled metrics are not supported: the train and test steps report only the
+        loss trackers.
         """
+        if kwargs.get("metrics") or kwargs.get("weighted_metrics"):
+            raise ValueError(f"{type(self).__name__} does not support compiled metrics.")
         super().compile(*args, **kwargs)
         if self._compile_loss is not None:
             self._compile_loss.built = True
@@ -452,12 +456,13 @@ class DiffusionModel(DeepGenerativeModel):
         return self._test_step_tf(*args)
 
     def _loss_to_train_on(self, losses):
-        """The first of ``losses``, plus the losses of ``add_loss`` and regularizers.
+        """The mean of the first of ``losses``, plus the losses of ``add_loss`` and regularizers.
 
         Must be called right after :meth:`_training_losses`, in the same scope,
         since ``self.losses`` holds the losses of the latest call of the model.
         """
-        loss = losses[0]
+        # Reduced, for a loss callable that returns per-sample values
+        loss = ops.mean(losses[0])
         for extra_loss in self.losses:
             loss = loss + ops.cast(extra_loss, loss.dtype)
         return loss

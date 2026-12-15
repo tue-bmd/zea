@@ -121,6 +121,15 @@ def _check_mixed_precision_scales_the_loss(model_name):
     np.testing.assert_allclose(mixed_step, full_step, rtol=1e-2, atol=1e-3)
 
 
+def _check_per_sample_loss_trains(model_name):
+    model = _make_model(model_name)
+    model.compile(
+        optimizer=keras.optimizers.SGD(LEARNING_RATE), loss=keras.losses.mean_squared_error
+    )
+    before, after = _fit_one_step(model)
+    assert any(not np.allclose(b, a) for b, a in zip(before, after)), "network did not train"
+
+
 @pytest.mark.parametrize("model_name", MODEL_NAMES)
 @run_in_backend("tensorflow")
 def test_ema_tracks_the_network_tensorflow(model_name):
@@ -155,3 +164,22 @@ def test_mixed_precision_scales_the_loss_tensorflow(model_name):
 @run_in_backend("jax")
 def test_mixed_precision_scales_the_loss_jax(model_name):
     _check_mixed_precision_scales_the_loss(model_name)
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@run_in_backend("tensorflow")
+def test_per_sample_loss_trains_tensorflow(model_name):
+    _check_per_sample_loss_trains(model_name)
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@run_in_backend("jax")
+def test_per_sample_loss_trains_jax(model_name):
+    _check_per_sample_loss_trains(model_name)
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+def test_compiled_metrics_are_rejected(model_name):
+    model = _make_model(model_name)
+    with pytest.raises(ValueError, match="compiled metrics"):
+        model.compile(optimizer="sgd", loss=keras.losses.MeanSquaredError(), metrics=["mse"])
