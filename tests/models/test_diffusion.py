@@ -121,6 +121,13 @@ class TestMeasurementModelAndGuidanceWiring:
 
         assert isinstance(diffusion.guidance_fn.measurement_model, InpaintingMeasurement)
 
+    def test_rebind_replaces_an_inherited_measurement_model(self, model):
+        guidance = DPS(disable_jit=True)
+        model.set_guidance(guidance, "inpainting")
+        model.set_guidance(guidance, IdentityMeasurement())
+
+        assert isinstance(guidance.measurement_model, IdentityMeasurement)
+
     def test_guidance_cannot_move_to_another_model(self, model):
         guidance = DPS(InpaintingMeasurement(), disable_jit=True)
         model.set_guidance(guidance)

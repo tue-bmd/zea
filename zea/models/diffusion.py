@@ -1090,6 +1090,7 @@ class DiffusionGuidance(abc.ABC):
                 f"got {type(measurement_model).__name__}."
             )
 
+        self._own_measurement_model = measurement_model
         self.measurement_model = measurement_model  # ty: ignore[invalid-assignment]
         self.disable_jit = disable_jit
         self.diffusion_model = None  # ty: ignore[invalid-assignment]
@@ -1120,12 +1121,15 @@ class DiffusionGuidance(abc.ABC):
             raise ValueError(
                 "This guidance is already bound to another diffusion model, create a new one."
             )
-        if self.measurement_model is None:
-            self.measurement_model = measurement_model
-        if self.measurement_model is None:
-            self.measurement_model = diffusion_model.measurement_model
-        if self.measurement_model is None:
+        # An inherited measurement model is resolved again on every bind.
+        resolved = self._own_measurement_model
+        if resolved is None:
+            resolved = measurement_model
+        if resolved is None:
+            resolved = diffusion_model.measurement_model
+        if resolved is None:
             raise ValueError("A measurement model must be provided for guidance.")
+        self.measurement_model = resolved
         self.diffusion_model = diffusion_model
         self.setup()
         return self
