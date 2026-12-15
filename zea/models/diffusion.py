@@ -27,8 +27,7 @@ from zea.backend import _import_tf, jit
 from zea.backend.autograd import AutoGrad
 from zea.func.tensor import L2, fold_seed, fori_loop, materialize_seed, split_seed
 from zea.internal.registry import diffusion_guidance_registry, measurement_registry, model_registry
-from zea import log
-from zea.internal.utils import deprecated, fn_requires_argument
+from zea.internal.utils import deprecated, fn_requires_argument, warn_deprecated
 from zea.models.dense import get_time_conditional_dense_network
 from zea.models.dit import get_time_conditional_dit_network
 from zea.models.generative import DeepGenerativeModel
@@ -95,7 +94,10 @@ class DiffusionModel(DeepGenerativeModel):
             **kwargs: Additional arguments.
         """
         if "operator" in kwargs:
-            log.deprecated("DiffusionModel(operator=...) is deprecated, use measurement_model=...")
+            warn_deprecated(
+                "DiffusionModel(operator=...) is deprecated, use measurement_model=...",
+                stacklevel=2,
+            )
             measurement_model = kwargs.pop("operator")
 
         # Keep the time input in float32 until it reaches the sinusoidal embedding;
@@ -179,16 +181,17 @@ class DiffusionModel(DeepGenerativeModel):
         )
         return config
 
+    # Decorate the accessors, not the property, so type checkers flag reads and writes.
     @property
+    @deprecated("Use measurement_model instead.")
     def operator(self):
         """Deprecated alias for :attr:`measurement_model`."""
         return self.measurement_model
 
     @operator.setter
+    @deprecated("Use measurement_model instead.")
     def operator(self, value):
         self.measurement_model = value
-
-    operator = deprecated(replacement="measurement_model")(operator)
 
     def _build_measurement_model(self, measurement_model):
         if measurement_model is None or isinstance(measurement_model, MeasurementModel):
@@ -1271,16 +1274,17 @@ class DiffusionGuidance(abc.ABC):
     def measurement_model(self, value):
         self._measurement_model = value
 
+    # Decorate the accessors, not the property, so type checkers flag reads and writes.
     @property
+    @deprecated("Use measurement_model instead.")
     def operator(self):
         """Deprecated alias for :attr:`measurement_model`."""
         return self.measurement_model
 
     @operator.setter
+    @deprecated("Use measurement_model instead.")
     def operator(self, value):
         self.measurement_model = value
-
-    operator = deprecated(replacement="measurement_model")(operator)
 
     def bind(self, diffusion_model: DiffusionModel):
         """Bind the guidance to a diffusion model and call :meth:`setup`.

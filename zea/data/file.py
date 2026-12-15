@@ -2007,7 +2007,7 @@ class File(h5py.File):
         indices = (slice(None), np.array(selected_transmits))
         return self.dataset(key)[indices]
 
-    @deprecated(replacement="File.data.<key> with h5py slice indexing")
+    @deprecated("Use File.data.<key> with h5py slice indexing instead.")
     def load_data(
         self,
         data_type,
@@ -2527,7 +2527,7 @@ class File(h5py.File):
         _print_hdf5_attrs(self)
 
 
-@deprecated(replacement="File(...) with file.load_parameters() and file.data.<type>[...]")
+@deprecated("Use File(...) with file.load_parameters() and file.data.<type>[...] instead.")
 def load_file(
     path,
     data_type="raw_data",

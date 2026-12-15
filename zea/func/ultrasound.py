@@ -9,7 +9,7 @@ from zea.func.tensor import (
     extend_n_dims,
     split_into_windows,
 )
-from zea.internal.utils import deprecated
+from zea.internal.utils import deprecated, warn_deprecated
 from zea.utils import ProgressBar
 
 
@@ -344,16 +344,17 @@ def get_low_pass_iq_filter(num_taps, sampling_frequency, center_frequency, bandw
     # Design real-valued low-pass filter
     lpf = scipy.signal.firwin(num_taps, cutoff, pass_zero=True, fs=sampling_frequency)
     if center_frequency:
-        log.deprecated(
+        warn_deprecated(
             "The `center_frequency` argument of get_low_pass_iq_filter is deprecated, pass 0. "
-            "IQ data is baseband, so the passband should be centered at 0 Hz."
+            "IQ data is baseband, so the passband should be centered at 0 Hz.",
+            stacklevel=2,
         )
     # Time relative to the middle tap
     time_points = (np.arange(num_taps) - (num_taps - 1) / 2) / sampling_frequency
     return lpf * np.exp(1j * 2 * np.pi * center_frequency * time_points)
 
 
-@deprecated(replacement="keras.ops.view_as_real")
+@deprecated("Use keras.ops.view_as_real instead.")
 def complex_to_channels(complex_data, axis=-1):
     """Unroll complex data to separate channels.
 
@@ -380,7 +381,7 @@ def complex_to_channels(complex_data, axis=-1):
     return iq_data
 
 
-@deprecated(replacement="keras.ops.view_as_complex")
+@deprecated("Use keras.ops.view_as_complex instead.")
 def channels_to_complex(data):
     """Convert array with real and imaginary components at
     different channels to complex data array.
@@ -631,7 +632,7 @@ def compute_time_to_peak(waveform, center_frequency, waveform_sampling_frequency
     return t_peak
 
 
-@deprecated(replacement="zea.func.ultrasound.compute_time_to_peak")
+@deprecated("Use zea.func.ultrasound.compute_time_to_peak instead.")
 def compute_time_to_peak_stack(waveforms, center_frequencies, waveform_sampling_frequency=250e6):
     """Compute the time of the peak of each waveform in a stack of waveforms.
 

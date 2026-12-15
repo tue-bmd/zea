@@ -312,6 +312,12 @@ include = ["zea/ops/**/*.py", "zea/models/**/*.py", "zea/data/layers.py"]
 incompatible-method-override = "ignore"
 incompatible-mutable-override = "ignore"
 
+# Package __init__ files re-export deprecated names on purpose.
+[[tool.ty.overrides]]
+include = ["zea/**/__init__.py"]
+[tool.ty.overrides.rules]
+deprecated = "ignore"
+
 # torch declares `Module.forward` as a mutable attribute, which subclasses are meant to
 # override with a method. Only reported when torch is installed, so not in CI's typecheck.
 [[tool.ty.overrides]]

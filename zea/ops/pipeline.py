@@ -19,7 +19,7 @@ from zea.internal.core import DataTypes, ZEADecoderJSON, ZEAEncoderJSON, dict_to
 from zea.internal.ops_list import OperationList
 from zea.internal.precision import LOW_PRECISION_DTYPES
 from zea.internal.registry import beamformer_registry, ops_registry
-from zea.internal.utils import deprecated
+from zea.internal.utils import deprecated, warn_deprecated
 from zea.ops.base import Operation, get_ops
 from zea.ops.imports import import_ops_modules, parent_location
 from zea.ops.tensor import Normalize
@@ -347,7 +347,8 @@ class Pipeline:
         # Add beamforming ops
         operations.append(
             Beamform(
-                beamformer=beamformer,
+                # Resolved here so a deprecated name warns at the caller of from_default.
+                beamformer=_resolve_beamformer_name(beamformer, stacklevel=3),
                 num_patches=num_patches,
                 patch_size=patch_size,
                 enable_pfield=enable_pfield,
@@ -939,10 +940,10 @@ class Pipeline:
         return pipeline_from_config(config, trust_remote_code=trust_remote_code, **kwargs)
 
     @classmethod
-    @deprecated(replacement="Pipeline.from_path")
+    @deprecated("Use Pipeline.from_path instead.")
     def from_yaml(cls, file_path: str, **kwargs) -> "Pipeline":
         """Deprecated. Use :meth:`from_path` instead."""
-        return pipeline_from_yaml(file_path, **kwargs)
+        return _pipeline_from_yaml(file_path, **kwargs)
 
     @classmethod
     def from_json(cls, json_string: str, **kwargs) -> "Pipeline":
@@ -1374,6 +1375,28 @@ class PatchedGrid(Map):
         return config
 
 
+# Deprecated beamformer names, kept for backwards compatibility.
+_DEPRECATED_BEAMFORMER_NAMES = {
+    "das": "delay_and_sum",
+    "dmas": "delay_multiply_and_sum",
+}
+
+
+def _resolve_beamformer_name(beamformer, stacklevel=2):
+    """Map a deprecated beamformer name onto its replacement, with a deprecation warning.
+
+    ``stacklevel`` is passed to :func:`warn_deprecated`, counted from this function.
+    """
+    if beamformer not in _DEPRECATED_BEAMFORMER_NAMES:
+        return beamformer
+    new_name = _DEPRECATED_BEAMFORMER_NAMES[beamformer]
+    warn_deprecated(
+        f"Beamformer name '{beamformer}' is deprecated. Please use '{new_name}' instead.",
+        stacklevel=stacklevel,
+    )
+    return new_name
+
+
 @ops_registry("beamform")
 class Beamform(Pipeline):
     """Classical beamforming pipeline for ultrasound image formation.
@@ -1487,17 +1510,7 @@ class Beamform(Pipeline):
         self.enable_aligned_apodization = enable_aligned_apodization
         self.enable_receive_apodization = enable_receive_apodization
 
-        # for backwards compatibility
-        name_mapping = {
-            "das": "delay_and_sum",
-            "dmas": "delay_multiply_and_sum",
-        }
-        if beamformer in name_mapping:
-            log.deprecated(
-                f"Beamformer name '{beamformer}' is deprecated. "
-                f"Please use '{name_mapping[beamformer]}' instead."
-            )
-            self.beamformer_type = name_mapping[beamformer]
+        self.beamformer_type = _resolve_beamformer_name(beamformer, stacklevel=3)
 
         if self.beamformer_type not in beamformer_registry:
             raise ValueError(
@@ -3081,7 +3094,7 @@ def pipeline_from_json(json_string: str, **kwargs) -> Pipeline:
     return pipeline_from_config(pipeline_config, **kwargs)
 
 
-@deprecated(replacement="Pipeline.from_path")
+@deprecated("Use Pipeline.from_path instead.")
 def pipeline_from_yaml(yaml_path: str, **kwargs) -> Pipeline:  # pragma: no cover
     """
     Create a Pipeline instance from a YAML file.
@@ -3089,6 +3102,10 @@ def pipeline_from_yaml(yaml_path: str, **kwargs) -> Pipeline:  # pragma: no cove
     .. deprecated::
         Use :meth:`Pipeline.from_path` instead.
     """
+    return _pipeline_from_yaml(yaml_path, **kwargs)
+
+
+def _pipeline_from_yaml(yaml_path: str, **kwargs) -> Pipeline:
     with open(yaml_path, "r", encoding="utf-8") as f:
         pipeline_config = yaml.safe_load(f)
     return pipeline_from_config(Config(pipeline_config), **kwargs)
