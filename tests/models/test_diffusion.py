@@ -2,7 +2,7 @@
 
 End-to-end behaviour (fitting, sampling and posterior sampling) is covered in
 ``test_generative.py``; this module sticks to the individually testable parts:
-how an operator and a guidance strategy are wired up, the noise schedules, the
+how a measurement model and a guidance strategy are wired up, the noise schedules, the
 reverse-diffusion step, and the rank penalties used for dehazing.
 """
 
@@ -13,8 +13,9 @@ import numpy as np
 import pytest
 from keras import ops
 
-from zea.internal.operators import InpaintingOperator
+from zea import log
 from zea.models.diffusion import DPS, DiffusionModel, NuclearDiffusion
+from zea.models.measurement import IdentityMeasurement, InpaintingMeasurement
 
 TINY_DENSE = dict(
     input_shape=(2,),
@@ -26,7 +27,7 @@ TINY_DENSE = dict(
 @pytest.fixture
 def model():
     """A tiny 2D diffusion model, without guidance."""
-    return DiffusionModel(**TINY_DENSE, operator=None, guidance=None)
+    return DiffusionModel(**TINY_DENSE, measurement_model=None, guidance=None)
 
 
 class TestNetworkSelection:
@@ -40,7 +41,7 @@ class TestNetworkSelection:
             input_shape=(16, 16, 1),
             network_name="dit_time_conditional",
             network_kwargs=dict(patch_size=4, hidden_size=16, depth=1, num_heads=2),
-            operator=None,
+            measurement_model=None,
             guidance=None,
         )
 
@@ -51,7 +52,7 @@ class TestNetworkSelection:
             DiffusionModel(
                 input_shape=(8, 8, 1),
                 network_name="dense_time_conditional",
-                operator=None,
+                measurement_model=None,
                 guidance=None,
             )
 
@@ -60,51 +61,110 @@ class TestNetworkSelection:
             DiffusionModel(input_shape=(2,), network_name="not-a-network")
 
 
-class TestOperatorAndGuidanceWiring:
-    """Operator and guidance can be given as a name, a config dict, or an object."""
+class TestMeasurementModelAndGuidanceWiring:
+    """Measurement model and guidance can be given as a name, a config dict, or an object."""
 
     def test_by_name(self):
-        diffusion = DiffusionModel(**TINY_DENSE, operator="inpainting", guidance="dps")
+        diffusion = DiffusionModel(**TINY_DENSE, measurement_model="inpainting", guidance="dps")
 
-        assert isinstance(diffusion.operator, InpaintingOperator)
+        assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
         assert isinstance(diffusion.guidance_fn, DPS)
+        assert diffusion.guidance_fn.diffusion_model is diffusion
+        assert diffusion.guidance_fn.measurement_model is diffusion.measurement_model
 
     def test_by_object(self):
-        operator = InpaintingOperator()
-        diffusion = DiffusionModel(**TINY_DENSE, operator=operator, guidance=None)
+        measurement_model = InpaintingMeasurement()
+        diffusion = DiffusionModel(**TINY_DENSE, measurement_model=measurement_model, guidance=None)
 
-        assert diffusion.operator is operator
+        assert diffusion.measurement_model is measurement_model
 
     def test_by_config_dict(self):
         diffusion = DiffusionModel(
             **TINY_DENSE,
-            operator={"name": "inpainting"},
+            measurement_model={"name": "inpainting"},
             guidance={"name": "dps", "params": {"disable_jit": True}},
         )
 
-        assert isinstance(diffusion.operator, InpaintingOperator)
+        assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
         assert isinstance(diffusion.guidance_fn, DPS)
         assert diffusion.guidance_fn.disable_jit is True
 
-    def test_guidance_object_is_used_as_is(self):
-        operator = InpaintingOperator()
-        diffusion = DiffusionModel(**TINY_DENSE, operator=operator, guidance=None)
-        guidance = DPS(diffusion_model=diffusion, operator=operator)
+    def test_guidance_object_is_bound_to_the_model(self):
+        """A guidance object needs no model to be built: the model binds itself to it."""
+        measurement_model = IdentityMeasurement()
+        guidance = DPS(measurement_model, disable_jit=True)
 
-        rewired = DiffusionModel(**TINY_DENSE, operator=operator, guidance=guidance)
+        diffusion = DiffusionModel(**TINY_DENSE, guidance=guidance)
 
-        assert rewired.guidance_fn is guidance
+        assert diffusion.guidance_fn is guidance
+        assert guidance.diffusion_model is diffusion
+        assert diffusion.measurement_model is measurement_model
 
-    def test_guidance_without_an_operator_is_rejected(self):
-        """There is nothing to guide towards without a forward operator."""
-        with pytest.raises(AssertionError, match="Operator must be provided"):
-            DiffusionModel(**TINY_DENSE, operator=None, guidance="dps")
+    def test_guidance_object_takes_the_model_measurement_model(self):
+        measurement_model = InpaintingMeasurement()
+        guidance = DPS(disable_jit=True)
+
+        DiffusionModel(**TINY_DENSE, measurement_model=measurement_model, guidance=guidance)
+
+        assert guidance.measurement_model is measurement_model
+
+    def test_set_guidance(self, model):
+        model.set_guidance("dps", "inpainting")
+
+        assert isinstance(model.guidance_fn, DPS)
+        assert model.guidance_fn.diffusion_model is model
+
+        model.set_guidance(None)
+        assert model.guidance_fn is None
+
+    def test_set_guidance_keeps_the_model_measurement_model(self):
+        diffusion = DiffusionModel(**TINY_DENSE, measurement_model="inpainting", guidance=None)
+
+        diffusion.set_guidance("dds")
+
+        assert isinstance(diffusion.guidance_fn.measurement_model, InpaintingMeasurement)
+
+    def test_rebind_replaces_an_inherited_measurement_model(self, model):
+        guidance = DPS(disable_jit=True)
+        model.set_guidance(guidance, "inpainting")
+        model.set_guidance(guidance, IdentityMeasurement())
+
+        assert isinstance(guidance.measurement_model, IdentityMeasurement)
+
+    def test_assigned_measurement_model_survives_binding(self, model):
+        guidance = DPS(InpaintingMeasurement(), disable_jit=True)
+        guidance.measurement_model = IdentityMeasurement()
+        model.set_guidance(guidance)
+
+        assert isinstance(model.measurement_model, IdentityMeasurement)
+
+    def test_guidance_cannot_move_to_another_model(self, model):
+        guidance = DPS(InpaintingMeasurement(), disable_jit=True)
+        model.set_guidance(guidance)
+        model.set_guidance(guidance)  # rebinding the same model is fine
+
+        with pytest.raises(ValueError, match="already bound"):
+            DiffusionModel(**TINY_DENSE, guidance=guidance)
+
+    def test_guidance_rejects_the_diffusion_model(self, model):
+        """The old DPS(model, operator) form points to the new one."""
+        with pytest.raises(TypeError, match="no longer takes the diffusion model"):
+            DPS(model, InpaintingMeasurement())
+
+    def test_guidance_rejects_a_non_measurement_model(self):
+        with pytest.raises(TypeError, match="must be a MeasurementModel"):
+            DPS("inpainting")
+
+    def test_guidance_without_a_measurement_model_is_rejected(self):
+        """There is nothing to guide towards without a measurement model."""
+        with pytest.raises(ValueError, match="measurement model must be provided"):
+            DiffusionModel(**TINY_DENSE, measurement_model=None, guidance="dps")
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),
         [
-            ({"operator": 42}, "Invalid operator"),
-            ({"operator": "inpainting", "guidance": 42}, "Invalid guidance"),
+            ({"measurement_model": 42}, "Invalid measurement_model"),
+            ({"measurement_model": "inpainting", "guidance": 42}, "Invalid guidance"),
         ],
     )
     def test_rejects_anything_else(self, kwargs, match):
@@ -117,6 +177,45 @@ class TestOperatorAndGuidanceWiring:
 
         assert restored.get_config() == config
         assert config["network_name"] == "dense_time_conditional"
+
+
+class TestDeprecatedOperatorNames:
+    """The old operator names keep working and log a deprecation message."""
+
+    @pytest.fixture
+    def deprecations(self, monkeypatch):
+        messages = []
+        monkeypatch.setattr(log, "deprecated", lambda message, *a, **k: messages.append(message))
+        return messages
+
+    def test_operator_kwarg(self, deprecations):
+        diffusion = DiffusionModel(**TINY_DENSE, operator="inpainting", guidance="dps")
+
+        assert "measurement_model" in deprecations[0]
+        assert isinstance(diffusion.measurement_model, InpaintingMeasurement)
+
+    def test_operator_attribute(self, deprecations):
+        diffusion = DiffusionModel(**TINY_DENSE, measurement_model="inpainting", guidance="dps")
+
+        assert diffusion.operator is diffusion.measurement_model
+        assert diffusion.guidance_fn.operator is diffusion.measurement_model
+        assert len(deprecations) == 2
+
+        identity = IdentityMeasurement()
+        diffusion.operator = identity
+        diffusion.guidance_fn.operator = identity
+        assert diffusion.measurement_model is identity
+        assert diffusion.guidance_fn.measurement_model is identity
+
+    def test_old_module(self, deprecations):
+        import importlib
+        import sys
+
+        sys.modules.pop("zea.internal.operators", None)
+        operators = importlib.import_module("zea.internal.operators")
+
+        assert operators.InpaintingOperator is InpaintingMeasurement
+        assert "zea.models.measurement" in deprecations[0]
 
 
 @pytest.mark.parametrize("schedule", ["diffusion_schedule", "linear_diffusion_schedule"])

@@ -1,0 +1,2 @@
+- (Breaking) ``Operator`` is now :class:`~zea.models.measurement.MeasurementModel` in :mod:`zea.models.measurement` (e.g. ``InpaintingOperator`` is ``InpaintingMeasurement``), and ``DiffusionModel(operator=...)`` is ``measurement_model=...``. The old names still work for now (:gh:`761` by :user:`tristan-deep`)
+- (Breaking) Diffusion guidance no longer needs the model, e.g. ``DiffusionModel(guidance=DPS(InpaintingMeasurement()))``, and :meth:`~zea.models.diffusion.DiffusionModel.set_guidance` changes it later (:gh:`761` by :user:`tristan-deep`)

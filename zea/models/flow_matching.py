@@ -86,7 +86,7 @@ class FlowMatchingModel(DiffusionModel):
         network_kwargs=None,
         name="flow_matching_model",
         guidance="dps",
-        operator="inpainting",
+        measurement_model="inpainting",
         ema_val=0.999,
         min_t=0.0,
         max_t=1.0,
@@ -108,7 +108,9 @@ class FlowMatchingModel(DiffusionModel):
             guidance: Guidance method. Can be a string (e.g. ``"dps"``),
                 a dict with ``"name"`` and optional ``"params"`` keys, or a
                 :class:`~zea.models.diffusion.DiffusionGuidance` instance.
-            operator: Forward operator.  Same format as ``guidance``.
+            measurement_model: Measurement model used by the guidance. Same format
+                as ``guidance``, or a
+                :class:`~zea.models.measurement.MeasurementModel` object.
             ema_val: Exponential moving average coefficient for the inference
                 network weights. Default ``0.999``.
             min_t: Lower bound of the flow time interval. Default ``0.0``.
@@ -136,7 +138,7 @@ class FlowMatchingModel(DiffusionModel):
             network_kwargs=network_kwargs,
             name=name,
             guidance=guidance,
-            operator=operator,
+            measurement_model=measurement_model,
             ema_val=ema_val,
             min_t=min_t,
             max_t=max_t,
