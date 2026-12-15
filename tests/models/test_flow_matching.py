@@ -227,7 +227,7 @@ def test_flow_matching_posterior_sample_shape():
 
 
 def test_flow_matching_test_step_returns_losses():
-    """test_step returns a dict with v_loss and i_loss keys."""
+    """evaluate (the custom test step) reports v_loss and i_loss."""
     batch_size, n_features = 4, 2
     model = _make_minimal_flow_model((n_features,))
     model.compile(
@@ -235,8 +235,10 @@ def test_flow_matching_test_step_returns_losses():
         loss=keras.losses.MeanSquaredError(),
     )
 
-    data = keras.random.normal((batch_size, n_features))
-    metrics = model.test_step(data)
+    data = np.random.default_rng(DEFAULT_TEST_SEED).standard_normal((batch_size, n_features))
+    metrics = model.evaluate(
+        data.astype("float32"), batch_size=batch_size, verbose=0, return_dict=True
+    )
 
     assert "v_loss" in metrics
     assert "i_loss" in metrics
@@ -245,9 +247,7 @@ def test_flow_matching_test_step_returns_losses():
 
 
 def test_flow_matching_train_step_returns_losses():
-    """train_step returns a dict with v_loss and i_loss keys (TF only)."""
-    pytest.importorskip("tensorflow")
-
+    """fit (the custom train step) reports v_loss and i_loss."""
     batch_size, n_features = 4, 2
     model = _make_minimal_flow_model((n_features,))
     model.compile(
@@ -255,8 +255,9 @@ def test_flow_matching_train_step_returns_losses():
         loss=keras.losses.MeanSquaredError(),
     )
 
-    data = keras.random.normal((batch_size, n_features))
-    metrics = model.train_step(data)
+    data = np.random.default_rng(DEFAULT_TEST_SEED).standard_normal((batch_size, n_features))
+    history = model.fit(data.astype("float32"), batch_size=batch_size, epochs=1, verbose=0)
+    metrics = {name: values[-1] for name, values in history.history.items()}
 
     assert "v_loss" in metrics
     assert "i_loss" in metrics
