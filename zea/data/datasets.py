@@ -667,6 +667,25 @@ class Folder:
         _copy_h5_files(self.file_paths, self.folder_path, to_path, key, mode=mode)
 
 
+def _not_found_message(path, revision: str | None = None) -> str:
+    """Error message for a path that names no file or folder with HDF5 files.
+
+    A path ending in an HDF5 extension names one file, so the message says that the file
+    does not exist; any other path is taken as a folder (or, for ``hf://``, a repo)."""
+    path = str(path)
+    if path.startswith(HF_PREFIX):
+        # Classify by the parsed subpath, as the lookup does: hf://org/repo.h5 is a repo, and
+        # a trailing slash does not turn a file into a folder.
+        _, subpath = _hf_parse_path(path)
+        is_file = subpath is not None and subpath.lower().endswith(tuple(FILE_TYPES))
+        at = f" (revision '{revision}')" if revision is not None else ""
+        if is_file:
+            return f"File not found on Hugging Face{at}: {path}"
+        return f"No HDF5 files found in Hugging Face folder{at}: {path}"
+    is_file = path.lower().endswith(tuple(FILE_TYPES))
+    return f"{'File' if is_file else 'Folder'} not found: {path}"
+
+
 class Dataset(H5FileHandleCache):
     """Dataset class managing multiple :class:`~zea.data.file.File` objects."""
 
@@ -819,7 +838,7 @@ class Dataset(H5FileHandleCache):
         hf_files = _hf_list_h5_files(hf_path, **hf_kwargs)  # [(filename, size_bytes), ...]
 
         if not hf_files:
-            raise FileNotFoundError(f"No HDF5 files found in {hf_path}")
+            raise FileNotFoundError(_not_found_message(hf_path, self.revision))
 
         if len(hf_files) > 10 and not self.lazy:
             total_gb = sum(size for _, size in hf_files) / 1e9
@@ -869,6 +888,8 @@ class Dataset(H5FileHandleCache):
                 del folder
             elif file_path.is_file():
                 file_paths.append(str(file_path))
+            else:
+                raise FileNotFoundError(_not_found_message(file_path))
 
         return file_paths
 
