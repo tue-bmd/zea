@@ -1,0 +1,1 @@
+- The EMA network of :class:`~zea.models.diffusion.DiffusionModel` and :class:`~zea.models.flow_matching.FlowMatchingModel` starts as a copy of the network, instead of with its own random weights. (:gh:`723` by :user:`wesselvannierop`)

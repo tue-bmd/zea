@@ -2,6 +2,7 @@
 
 import math
 
+import keras
 import numpy as np
 import pytest
 from keras import ops
@@ -22,6 +23,23 @@ def test_sinusoidal_embedding_matches_the_closed_form():
     expected = np.concatenate([np.sin(angular_speeds), np.cos(angular_speeds)])
     assert embedding.shape == (1, 1, 1, dims)
     np.testing.assert_allclose(embedding[0, 0, 0], expected, rtol=1e-5, atol=1e-5)
+
+
+def test_sinusoidal_embedding_stays_accurate_in_float16():
+    """High-frequency trig math runs in float32 even when called with float16."""
+    x_np = np.array([[[[0.5678]]]], dtype="float16")
+    x = ops.convert_to_tensor(x_np, dtype="float16")
+    min_freq, max_freq, dims = 1.0, 1000.0, 32
+
+    embedding = sinusoidal_embedding(x, min_freq, max_freq, dims)
+
+    assert keras.backend.standardize_dtype(embedding.dtype) == "float16"
+    frequencies = np.exp(np.linspace(np.log(min_freq), np.log(max_freq), dims // 2))
+    angular_speeds = 2.0 * math.pi * frequencies * float(x_np.item())
+    expected = np.concatenate([np.sin(angular_speeds), np.cos(angular_speeds)])
+    np.testing.assert_allclose(
+        ops.convert_to_numpy(embedding)[0, 0, 0], expected, rtol=2e-3, atol=2e-3
+    )
 
 
 class TestResidualBlock:
