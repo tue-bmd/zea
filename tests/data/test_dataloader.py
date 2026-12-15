@@ -975,6 +975,24 @@ def test_auto_seed_generation(dummy_hdf5):
     assert loader.seed is not None
 
 
+def test_auto_seed_follows_global_seed(dummy_hdf5):
+    """Test that the auto-generated seed is reproducible after setting the global seed."""
+    seeds = []
+    for _ in range(2):
+        keras.utils.set_random_seed(42)
+        seeds.append(Dataloader(dummy_hdf5, key="data", validate=False).seed)
+    assert seeds[0] == seeds[1]
+
+
+def test_shuffle_with_seed_zero(dummy_hdf5, monkeypatch):
+    """Test that shuffle(seed=0) uses seed 0 instead of drawing a new one."""
+    loader = Dataloader(dummy_hdf5, key="data", validate=False)
+    seeds = []
+    monkeypatch.setattr(loader, "_build_pipeline", lambda seed: seeds.append(seed))
+    loader.shuffle(seed=0)
+    assert seeds == [0]
+
+
 def test_dataset_property(dummy_hdf5):
     """Test the .dataset property returns the underlying MapDataset."""
     loader = Dataloader(

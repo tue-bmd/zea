@@ -1,0 +1,1 @@
+- :meth:`zea.Dataloader.shuffle` now respects ``seed=0`` instead of drawing a random seed. (:gh:`762` by :user:`tristan-deep`)
