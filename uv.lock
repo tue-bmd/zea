@@ -9368,7 +9368,7 @@ requires-dist = [
     { name = "simpleitk", marker = "extra == 'convert'", specifier = ">=2.2.1" },
     { name = "tensorflow", marker = "extra == 'backends'", specifier = ">=2.16.1" },
     { name = "torch", marker = "extra == 'backends'", specifier = ">=2.2" },
-    { name = "tqdm", specifier = ">=4" },
+    { name = "tqdm", specifier = ">=4.54" },
     { name = "tyro", specifier = ">=1.0" },
     { name = "wget", specifier = ">=3.2" },
 ]
