@@ -1,5 +1,6 @@
 """Testing for `zea.data.datasets` module."""
 
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -759,3 +760,39 @@ class TestParallelSweep:
 
         pool.assert_called_once()
         assert results == [f.upper() for f in files]
+
+
+@pytest.mark.parametrize(
+    "hf_path, message",
+    [
+        (
+            "hf://org/myrepo/data/missing.hdf5",
+            "File not found on Hugging Face: hf://org/myrepo/data/missing.hdf5",
+        ),
+        (
+            "hf://org/myrepo/empty_folder",
+            "No HDF5 files found in Hugging Face folder: hf://org/myrepo/empty_folder",
+        ),
+        (  # a repo whose name ends in .h5 is still a repo
+            "hf://org/repo.h5",
+            "No HDF5 files found in Hugging Face folder: hf://org/repo.h5",
+        ),
+        (  # a trailing slash does not make a file a folder
+            "hf://org/myrepo/data/missing.h5/",
+            "File not found on Hugging Face: hf://org/myrepo/data/missing.h5/",
+        ),
+    ],
+)
+def test_dataset_hf_path_not_found(hf_path, message):
+    """A missing hf:// file is reported as a missing file, not as an empty folder."""
+    with patch("zea.data.datasets._hf_list_h5_files", return_value=[]):
+        with pytest.raises(FileNotFoundError, match=re.escape(message)):
+            Dataset(hf_path, lazy=True)
+
+
+@pytest.mark.parametrize("name, kind", [("missing.hdf5", "File"), ("missing_folder", "Folder")])
+def test_dataset_local_path_not_found(tmp_path, name, kind):
+    """A local path that does not exist is named in the error, not silently skipped."""
+    path = tmp_path / name
+    with pytest.raises(FileNotFoundError, match=re.escape(f"{kind} not found: {path}")):
+        Dataset(path)
