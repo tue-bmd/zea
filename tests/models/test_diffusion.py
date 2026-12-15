@@ -128,6 +128,13 @@ class TestMeasurementModelAndGuidanceWiring:
 
         assert isinstance(guidance.measurement_model, IdentityMeasurement)
 
+    def test_assigned_measurement_model_survives_binding(self, model):
+        guidance = DPS(InpaintingMeasurement(), disable_jit=True)
+        guidance.measurement_model = IdentityMeasurement()
+        model.set_guidance(guidance)
+
+        assert isinstance(model.measurement_model, IdentityMeasurement)
+
     def test_guidance_cannot_move_to_another_model(self, model):
         guidance = DPS(InpaintingMeasurement(), disable_jit=True)
         model.set_guidance(guidance)

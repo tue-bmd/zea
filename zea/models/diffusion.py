@@ -225,7 +225,9 @@ class DiffusionModel(DeepGenerativeModel):
                 f"DiffusionGuidance object, got {guidance}"
             )
 
-        guidance.bind(self, measurement_model)
+        if measurement_model is not None:
+            self.measurement_model = measurement_model
+        guidance.bind(self)
         self.guidance_fn = guidance
         self.measurement_model = guidance.measurement_model
 
@@ -1055,7 +1057,6 @@ class DiffusionGuidance(abc.ABC):
 
     # Set by bind(), before setup() and any guidance call.
     diffusion_model: DiffusionModel
-    measurement_model: MeasurementModel
 
     def __init__(
         self,
@@ -1090,10 +1091,20 @@ class DiffusionGuidance(abc.ABC):
                 f"got {type(measurement_model).__name__}."
             )
 
-        self._own_measurement_model = measurement_model
-        self.measurement_model = measurement_model  # ty: ignore[invalid-assignment]
+        self._measurement_model = measurement_model
         self.disable_jit = disable_jit
         self.diffusion_model = None  # ty: ignore[invalid-assignment]
+
+    @property
+    def measurement_model(self) -> MeasurementModel:
+        """Its own measurement model, else the one of the bound diffusion model."""
+        if self._measurement_model is None and self.diffusion_model is not None:
+            return self.diffusion_model.measurement_model
+        return self._measurement_model  # ty: ignore[invalid-return-type]
+
+    @measurement_model.setter
+    def measurement_model(self, value):
+        self._measurement_model = value
 
     @property
     def operator(self):
@@ -1106,13 +1117,12 @@ class DiffusionGuidance(abc.ABC):
 
     operator = deprecated(replacement="measurement_model")(operator)
 
-    def bind(self, diffusion_model: DiffusionModel, measurement_model=None):
+    def bind(self, diffusion_model: DiffusionModel):
         """Bind the guidance to a diffusion model and call :meth:`setup`.
 
         Args:
-            diffusion_model: The diffusion model to guide.
-            measurement_model: Used if the guidance has no measurement model of its own.
-                Falls back to the measurement model of ``diffusion_model``.
+            diffusion_model: The diffusion model to guide. Its measurement model is
+                used if the guidance has none of its own.
 
         Returns:
             The guidance itself.
@@ -1121,15 +1131,8 @@ class DiffusionGuidance(abc.ABC):
             raise ValueError(
                 "This guidance is already bound to another diffusion model, create a new one."
             )
-        # An inherited measurement model is resolved again on every bind.
-        resolved = self._own_measurement_model
-        if resolved is None:
-            resolved = measurement_model
-        if resolved is None:
-            resolved = diffusion_model.measurement_model
-        if resolved is None:
+        if self._measurement_model is None and diffusion_model.measurement_model is None:
             raise ValueError("A measurement model must be provided for guidance.")
-        self.measurement_model = resolved
         self.diffusion_model = diffusion_model
         self.setup()
         return self
