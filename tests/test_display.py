@@ -106,6 +106,41 @@ def test_scan_convert_in_process_smoke():
     assert np.asarray(out3d).ndim == 3
 
 
+@pytest.mark.parametrize(
+    "shape, limits",
+    [
+        ((32, 16), {"lateral_angle_limits": (-0.5, 0.5), "distance_to_apex": 0.25}),
+        (
+            (16, 10, 10),
+            {"lateral_angle_limits": (-0.4, 0.4), "elevation_angle_limits": (-0.3, 0.3)},
+        ),
+    ],
+)
+def test_scan_convert_precomputed_coordinates_report_same_extent(shape, limits):
+    """Precomputed coordinates give the same image and extent as computing them."""
+    image = np.random.default_rng(DEFAULT_TEST_SEED).random(shape).astype(np.float32)
+    limits = {"rlims": (0.5, 1), **limits}
+
+    expected_image, expected = display.scan_convert(image, **limits)
+    compute = (
+        display.compute_scan_convert_2d_coordinates
+        if image.ndim == 2
+        else display.compute_scan_convert_3d_coordinates
+    )
+    coordinates, _ = compute(image.shape, **limits)
+    out_image, params = display.scan_convert(image, coordinates=coordinates, **limits)
+
+    np.testing.assert_array_equal(np.asarray(out_image), np.asarray(expected_image))
+    lims = ("xlims", "zlims") if image.ndim == 2 else ("xlims", "ylims", "zlims")
+    assert set(lims) <= params.keys()
+    for key in lims:
+        np.testing.assert_allclose(np.asarray(params[key]), np.asarray(expected[key]))
+
+    # Without limits there is nothing to report.
+    _, params = display.scan_convert(image, coordinates=coordinates)
+    assert params == {}
+
+
 def test_frustum_conversions():
     """xyz_to_frustum inverts frustum_to_xyz, and the 2D pair matches elevation 0."""
     radius, polar, elevation = np.array([2.0]), np.array([0.3]), np.array([-0.2])
