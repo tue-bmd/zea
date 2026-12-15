@@ -46,12 +46,12 @@ def test_transpose_is_adjoint(measurement_model, kwargs):
 
 def test_fourier_blur_removes_high_frequencies():
     measurement_model = FourierBlurMeasurement(shape=SHAPE, cutoff_freq=0.1)
-    checkerboard = 2.0 * (np.indices(SHAPE[1:3]).sum(axis=0) % 2) - 1  # zero mean
-    data = np.broadcast_to(checkerboard[None, ..., None], SHAPE).astype("float32")
+    checkerboard = 2.0 * (np.indices(SHAPE[1:3]).sum(axis=0) % 2) - 1
+    data = np.broadcast_to(0.5 + checkerboard[None, ..., None], SHAPE).astype("float32")
 
     blurred = ops.convert_to_numpy(measurement_model.forward(data))
 
-    np.testing.assert_allclose(blurred, 0.0, atol=1e-3)
+    np.testing.assert_allclose(blurred, 0.5, atol=1e-3)
 
 
 def test_fourier_blur_rejects_1d_shape():
