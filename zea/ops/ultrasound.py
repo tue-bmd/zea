@@ -475,7 +475,8 @@ class ScanConvert(Operation):
                 if None, the resolution is computed based on the input data.
             coordinates (Tensor): Coordinates for scan convertion. If None, will be computed
                 based on the limits above and resolution. If provided, this
-                operation can be jitted.
+                operation can be jitted. The reported ``extent`` is still derived from the
+                limits, so it assumes coordinates from ``compute_scan_convert_*_coordinates``.
             fill_value (float): Value to fill the image with outside the defined region.
             distance_to_apex (float): Distance from the apex of the polar grid to the
                 transducer surface. Only shifts z in the reported ``extent`` so it reads as a

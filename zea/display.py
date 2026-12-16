@@ -570,7 +570,8 @@ def scan_convert_2d(
             per pixel.
         coordinates (ndarray, optional): Precomputed coordinates for scan conversion.
             If provided, it will be used instead of computing new coordinates based on
-            the input image shape and ranges.
+            the input image shape and ranges. The reported ``extent`` is still derived from
+            the limits, so it assumes coordinates from ``compute_scan_convert_*_coordinates``.
         fill_value (float, optional): The value to fill in for coordinates
             outside the input image ranges. Defaults to 0.0. When set to NaN,
             no interpolation at the edges will happen.
@@ -796,7 +797,8 @@ def scan_convert_3d(
             per pixel.
         coordinates (ndarray, optional): Precomputed coordinates for scan conversion.
             If provided, it will be used instead of computing new coordinates based on
-            the input image shape and ranges.
+            the input image shape and ranges. The reported ``extent`` is still derived from
+            the limits, so it assumes coordinates from ``compute_scan_convert_*_coordinates``.
         fill_value (float, optional): The value to fill in for coordinates
             outside the input image ranges. Defaults to 0.0. When set to NaN,
             no interpolation at the edges will happen.
