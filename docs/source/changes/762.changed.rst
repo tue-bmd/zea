@@ -1,1 +1,0 @@
-- :class:`zea.Dataloader` draws its default seed from NumPy's global random state, so ``keras.utils.set_random_seed`` makes shuffling reproducible. (:gh:`762` by :user:`tristan-deep`)

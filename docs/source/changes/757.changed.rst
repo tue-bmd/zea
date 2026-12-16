@@ -1,1 +1,0 @@
-- (Breaking) The scan conversion functions and :class:`zea.ops.ScanConvert` return ``extent`` ``(xmin, xmax, ymin, ymax, zmin, zmax)`` instead of ``x_lim`` / ``y_lim`` / ``z_lim``, laid out like :attr:`zea.Parameters.extent`, so they no longer read as the beamforming grid's ``xlims`` / ``zlims`` (:gh:`757` by :user:`tristan-deep`)
