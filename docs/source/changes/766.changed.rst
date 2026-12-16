@@ -1,1 +1,0 @@
-- (Breaking) Removed APIs deprecated since v0.1.3 or earlier, such as ``load_file``, ``File.load_data``, ``Scan`` and ``Config.from_yaml``. See the pull request for the full list and what to use instead (:gh:`766` by :user:`tristan-deep`)

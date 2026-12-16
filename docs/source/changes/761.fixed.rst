@@ -1,1 +1,0 @@
-- :class:`~zea.models.measurement.FourierBlurMeasurement` works on the TensorFlow backend (:gh:`761` by :user:`tristan-deep`)
