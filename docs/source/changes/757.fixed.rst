@@ -1,0 +1,1 @@
+- :func:`zea.display.scan_convert_3d` and :class:`zea.ops.ScanConvert` on volumes now use ``distance_to_apex``, so the reported z extent is a depth below the transducer as in 2D (:gh:`757` by :user:`tristan-deep`)

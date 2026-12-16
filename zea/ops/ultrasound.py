@@ -419,9 +419,7 @@ class ScanConvert(Operation):
     STATIC_PARAMS = ["fill_value"]
     ADD_OUTPUT_KEYS = [
         "resolution",
-        "x_lim",
-        "y_lim",
-        "z_lim",
+        "extent",
         "rlims",
         "lateral_angle_limits",
         "elevation_angle_limits",
@@ -477,10 +475,11 @@ class ScanConvert(Operation):
                 if None, the resolution is computed based on the input data.
             coordinates (Tensor): Coordinates for scan convertion. If None, will be computed
                 based on the limits above and resolution. If provided, this
-                operation can be jitted.
+                operation can be jitted. The reported ``extent`` is still derived from the
+                limits, so it assumes coordinates from ``compute_scan_convert_*_coordinates``.
             fill_value (float): Value to fill the image with outside the defined region.
             distance_to_apex (float): Distance from the apex of the polar grid to the
-                transducer surface. Only shifts the reported ``z_lim`` so it reads as a
+                transducer surface. Only shifts z in the reported ``extent`` so it reads as a
                 depth below the transducer; the image itself is unchanged.
 
         """

@@ -92,7 +92,7 @@ def test_scan_convert_in_process_smoke():
     )
     assert np.asarray(out2d_novec).ndim == 2
 
-    # distance_to_apex only relabels z_lim, but keep the branch covered in-process too.
+    # distance_to_apex only relabels z in the extent, but keep the branch covered in-process too.
     _, params_apex = display.scan_convert_2d(
         img2d, rlims=(0.5, 1), lateral_angle_limits=(-0.5, 0.5), distance_to_apex=0.25
     )
@@ -104,6 +104,42 @@ def test_scan_convert_in_process_smoke():
     )
     assert isinstance(params3d, dict)
     assert np.asarray(out3d).ndim == 3
+
+
+@pytest.mark.parametrize(
+    "shape, limits",
+    [
+        ((32, 16), {"lateral_angle_limits": (-0.5, 0.5), "distance_to_apex": 0.25}),
+        (
+            (16, 10, 10),
+            {
+                "lateral_angle_limits": (-0.4, 0.4),
+                "elevation_angle_limits": (-0.3, 0.3),
+                "distance_to_apex": 0.25,
+            },
+        ),
+    ],
+)
+def test_scan_convert_precomputed_coordinates_report_same_extent(shape, limits):
+    """Precomputed coordinates give the same image and extent as computing them."""
+    image = np.random.default_rng(DEFAULT_TEST_SEED).random(shape).astype(np.float32)
+    limits = {"rlims": (0.5, 1), **limits}
+
+    expected_image, expected = display.scan_convert(image, **limits)
+    compute = (
+        display.compute_scan_convert_2d_coordinates
+        if image.ndim == 2
+        else display.compute_scan_convert_3d_coordinates
+    )
+    coordinates, _ = compute(image.shape, **limits)
+    out_image, params = display.scan_convert(image, coordinates=coordinates, **limits)
+
+    np.testing.assert_array_equal(np.asarray(out_image), np.asarray(expected_image))
+    np.testing.assert_allclose(np.asarray(params["extent"]), np.asarray(expected["extent"]))
+
+    # Without limits there is nothing to report.
+    _, params = display.scan_convert(image, coordinates=coordinates)
+    assert params == {}
 
 
 def test_frustum_conversions():
@@ -255,7 +291,7 @@ def test_cartesian_to_polar_matrix_inverts_scan_convert_2d():
         polar, rlims, lateral_angle_limits, resolution=0.5, fill_value=np.nan
     )
     resolution = float(info["resolution"])
-    apex_column = -float(info["x_lim"][0]) / resolution
+    apex_column = -float(info["extent"][0]) / resolution
     back = display.cartesian_to_polar_matrix(
         np.nan_to_num(np.asarray(cart)),
         tip=(apex_column, 0.0),
@@ -920,7 +956,7 @@ def test_histogram_match_invalid_arguments():
 
 
 @backend_equality_check(decimal=6)
-def test_scan_convert_2d_distance_to_apex_only_relabels_z_lim():
+def test_scan_convert_2d_distance_to_apex_only_relabels_z_extent():
     """``distance_to_apex`` reports z as a depth below the transducer rather than from
     the apex rho is measured from. It must not touch the image itself."""
     from keras import ops
@@ -938,24 +974,14 @@ def test_scan_convert_2d_distance_to_apex_only_relabels_z_lim():
     )
 
     np.testing.assert_array_equal(ops.convert_to_numpy(apex), ops.convert_to_numpy(shifted))
-    np.testing.assert_allclose(
-        [ops.convert_to_numpy(value) for value in params_shifted["z_lim"]],
-        [ops.convert_to_numpy(value) - distance_to_apex for value in params_apex["z_lim"]],
-        atol=1e-9,
-    )
+    extent_apex = ops.convert_to_numpy(params_apex["extent"])
+    extent_shifted = ops.convert_to_numpy(params_shifted["extent"])
+    np.testing.assert_allclose(extent_shifted[4:], extent_apex[4:] - distance_to_apex, atol=1e-9)
     # Lateral position is shared by both frames: the apex sits directly below x = 0.
-    np.testing.assert_array_equal(
-        [ops.convert_to_numpy(value) for value in params_shifted["x_lim"]],
-        [ops.convert_to_numpy(value) for value in params_apex["x_lim"]],
-    )
+    np.testing.assert_array_equal(extent_shifted[:4], extent_apex[:4])
 
     # The reported extent is pure geometry, so every backend must agree on it exactly.
-    return np.array(
-        [
-            ops.convert_to_numpy(value)
-            for value in (*params_shifted["z_lim"], *params_shifted["x_lim"])
-        ]
-    )
+    return extent_shifted
 
 
 @pytest.mark.parametrize("i, j", [(0, 64), (60, 30), (255, 100), (200, 127)])
@@ -1030,3 +1056,71 @@ def test_scan_convert_reports_steps_under_the_limit_names():
     np.testing.assert_allclose(float(params_3d["d_lateral_angle"]), 1.0 / 7, rtol=1e-5)
     np.testing.assert_allclose(float(params_3d["d_elevation_angle"]), 0.5 / 7, rtol=1e-5)
     assert not {"d_rho", "d_theta", "d_phi"} & (params_2d.keys() | params_3d.keys())
+
+
+def test_scan_convert_extent_matches_polar_parameters_extent():
+    """The scan-converted image covers the polar grid's extent, not its xlims / zlims."""
+    from zea import Parameters
+    from zea.probes import create_curved_probe_geometry
+
+    parameters = Parameters(
+        probe_geometry=create_curved_probe_geometry(n_el=128, pitch=0.508e-3, radius=41e-3),
+        grid_type="polar",
+        lateral_angle_limits=(-0.6, 0.6),
+        zlims=(0.0, 0.08),
+        grid_size_z=64,
+        grid_size_x=32,
+        sampling_frequency=20e6,
+        n_ax=2048,
+    )
+    _, params = display.scan_convert_2d(
+        np.ones((64, 32), dtype=np.float32),
+        parameters.rlims,
+        parameters.lateral_angle_limits,
+        distance_to_apex=parameters.distance_to_apex,
+    )
+    np.testing.assert_allclose(np.asarray(params["extent"]), parameters.extent, atol=1e-6)
+
+
+def test_scan_convert_3d_distance_to_apex_only_relabels_z_extent():
+    """Like 2D, ``distance_to_apex`` shifts z in the 3D extent and leaves the volume alone."""
+    volume = np.random.default_rng(DEFAULT_TEST_SEED).random((16, 10, 10)).astype(np.float32)
+    limits = {
+        "rlims": (0.5, 1),
+        "lateral_angle_limits": (-0.4, 0.4),
+        "elevation_angle_limits": (-0.3, 0.3),
+    }
+    apex, params_apex = display.scan_convert_3d(volume, **limits)
+    shifted, params_shifted = display.scan_convert_3d(volume, **limits, distance_to_apex=0.25)
+
+    np.testing.assert_array_equal(np.asarray(shifted), np.asarray(apex))
+    extent_apex = np.asarray(params_apex["extent"])
+    extent_shifted = np.asarray(params_shifted["extent"])
+    np.testing.assert_allclose(extent_shifted[4:], extent_apex[4:] - 0.25, atol=1e-6)
+    np.testing.assert_array_equal(extent_shifted[:4], extent_apex[:4])
+
+
+@backend_equality_check(decimal=5)
+def test_scan_convert_op_jit_reports_extent_with_precomputed_coordinates():
+    """Under JIT, ScanConvert with precomputed coordinates still reports the extent."""
+    from keras import ops as kops
+
+    from zea import display, ops
+
+    image = np.random.default_rng(DEFAULT_TEST_SEED).random((1, 32, 16)).astype(np.float32)
+    limits = {"rlims": (0.5, 1), "lateral_angle_limits": (-0.5, 0.5)}
+    coordinates, expected = display.compute_scan_convert_2d_coordinates(image.shape[1:], **limits)
+
+    op = ops.ScanConvert(with_batch_dim=True, jit_compile=True)
+    out = op(data=image, coordinates=coordinates, **limits)
+
+    extent = kops.convert_to_numpy(out["extent"])
+    np.testing.assert_allclose(extent, kops.convert_to_numpy(expected["extent"]), atol=1e-6)
+    return extent
+
+
+def test_frustum_conversions_reject_mismatched_sizes():
+    with pytest.raises(ValueError, match="should be the same"):
+        display.frustum_to_xz(np.ones(3), np.ones(2))
+    with pytest.raises(ValueError, match="should be the same"):
+        display.frustum_to_xyz(np.ones(3), np.ones(3), np.ones(2))
