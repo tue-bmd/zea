@@ -112,7 +112,11 @@ def test_scan_convert_in_process_smoke():
         ((32, 16), {"lateral_angle_limits": (-0.5, 0.5), "distance_to_apex": 0.25}),
         (
             (16, 10, 10),
-            {"lateral_angle_limits": (-0.4, 0.4), "elevation_angle_limits": (-0.3, 0.3)},
+            {
+                "lateral_angle_limits": (-0.4, 0.4),
+                "elevation_angle_limits": (-0.3, 0.3),
+                "distance_to_apex": 0.25,
+            },
         ),
     ],
 )
@@ -1076,3 +1080,21 @@ def test_scan_convert_extent_matches_polar_parameters_extent():
         distance_to_apex=parameters.distance_to_apex,
     )
     np.testing.assert_allclose(np.asarray(params["extent"]), parameters.extent, atol=1e-6)
+
+
+def test_scan_convert_3d_distance_to_apex_only_relabels_z_extent():
+    """Like 2D, ``distance_to_apex`` shifts z in the 3D extent and leaves the volume alone."""
+    volume = np.random.default_rng(DEFAULT_TEST_SEED).random((16, 10, 10)).astype(np.float32)
+    limits = {
+        "rlims": (0.5, 1),
+        "lateral_angle_limits": (-0.4, 0.4),
+        "elevation_angle_limits": (-0.3, 0.3),
+    }
+    apex, params_apex = display.scan_convert_3d(volume, **limits)
+    shifted, params_shifted = display.scan_convert_3d(volume, **limits, distance_to_apex=0.25)
+
+    np.testing.assert_array_equal(np.asarray(shifted), np.asarray(apex))
+    extent_apex = np.asarray(params_apex["extent"])
+    extent_shifted = np.asarray(params_shifted["extent"])
+    np.testing.assert_allclose(extent_shifted[4:], extent_apex[4:] - 0.25, atol=1e-6)
+    np.testing.assert_array_equal(extent_shifted[:4], extent_apex[:4])

@@ -633,7 +633,7 @@ def scan_convert_2d(
 
 
 def _scan_convert_3d_extent(
-    image_shape, rlims, lateral_angle_limits, elevation_angle_limits, dtype
+    image_shape, rlims, lateral_angle_limits, elevation_angle_limits, dtype, distance_to_apex=0.0
 ):
     """Frustum grid and the ``extent`` ``(xmin, xmax, ymin, ymax, zmin, zmax)`` of its
     scan-converted volume, laid out like :attr:`~zea.Parameters.extent`."""
@@ -646,7 +646,7 @@ def _scan_convert_3d_extent(
     )
     grids = frustum_to_xyz(*ops.meshgrid(rho, theta, phi, indexing="ij"))
     x_lim, y_lim, z_lim = ([ops.min(g), ops.max(g)] for g in grids)
-    extent = ops.stack([*x_lim, *y_lim, *z_lim])
+    extent = ops.stack([*x_lim, *y_lim, z_lim[0] - distance_to_apex, z_lim[1] - distance_to_apex])
     return rho, theta, phi, x_lim, y_lim, z_lim, extent
 
 
@@ -657,6 +657,7 @@ def compute_scan_convert_3d_coordinates(
     elevation_angle_limits: Tuple[float, float] | None = None,
     resolution: Union[float, None] = None,
     dtype: str = "float32",
+    distance_to_apex: float = 0.0,
     *,
     rho_range=None,
     theta_range=None,
@@ -677,6 +678,9 @@ def compute_scan_convert_3d_coordinates(
         resolution (float, optional): Output voxel size. Derived from the volume when
             not given.
         dtype (str, optional): Dtype of the coordinates. Defaults to ``"float32"``.
+        distance_to_apex (float, optional): Distance from the apex ``rlims`` is measured
+            from to the transducer surface. Only shifts z in the reported ``extent``.
+            Defaults to 0.0.
         rho_range (tuple, optional): Deprecated, use ``rlims``.
         theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``.
         phi_range (tuple, optional): Deprecated, use ``elevation_angle_limits``.
@@ -706,7 +710,7 @@ def compute_scan_convert_3d_coordinates(
     )
 
     rho, theta, phi, x_lim, y_lim, z_lim, extent = _scan_convert_3d_extent(
-        image_shape, rlims, lateral_angle_limits, elevation_angle_limits, dtype
+        image_shape, rlims, lateral_angle_limits, elevation_angle_limits, dtype, distance_to_apex
     )
 
     d_rho = rho[1] - rho[0]
@@ -767,6 +771,7 @@ def scan_convert_3d(
     coordinates: Union[None, np.ndarray] = None,
     fill_value: float = 0.0,
     order: int = 1,
+    distance_to_apex: float = 0.0,
     *,
     rho_range=None,
     theta_range=None,
@@ -796,6 +801,10 @@ def scan_convert_3d(
             outside the input image ranges. Defaults to 0.0. When set to NaN,
             no interpolation at the edges will happen.
         order (int, optional): The order of the spline interpolation. Defaults to 1.
+        distance_to_apex (float, optional): Distance from the apex ``rlims`` is measured
+            from to the transducer surface. Only shifts z in the reported ``extent`` so it
+            reads as a depth below the transducer; the volume itself is unchanged.
+            Defaults to 0.0.
         rho_range (tuple, optional): Deprecated, use ``rlims``.
         theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``.
         phi_range (tuple, optional): Deprecated, use ``elevation_angle_limits``.
@@ -839,11 +848,17 @@ def scan_convert_3d(
             elevation_angle_limits,
             resolution,
             dtype=image.dtype,
+            distance_to_apex=distance_to_apex,
         )
     elif all(v is not None for v in (rlims, lateral_angle_limits, elevation_angle_limits)):
         # Report the converted extent for precomputed coordinates too
         *_, extent = _scan_convert_3d_extent(
-            image.shape, rlims, lateral_angle_limits, elevation_angle_limits, image.dtype
+            image.shape,
+            rlims,
+            lateral_angle_limits,
+            elevation_angle_limits,
+            image.dtype,
+            distance_to_apex,
         )
         parameters = {"extent": extent}
 
@@ -875,7 +890,7 @@ def scan_convert(
     A 2D image goes to :func:`scan_convert_2d` with ``rlims`` and ``lateral_angle_limits``; a 3D
     volume goes to :func:`scan_convert_3d`, which adds ``elevation_angle_limits``. The polar
     angle ``atan(x / z)`` means the same in both, so a 3D frustum extends the 2D sector in
-    elevation. ``distance_to_apex`` applies to 2D images only.
+    elevation. ``distance_to_apex`` only shifts z in the reported ``extent``.
 
     ``rho_range``, ``theta_range`` and ``phi_range`` are deprecated aliases of ``rlims``,
     ``lateral_angle_limits`` and ``elevation_angle_limits``.
@@ -908,6 +923,7 @@ def scan_convert(
             coordinates,
             fill_value,
             order,
+            distance_to_apex=distance_to_apex,
         )
     else:
         raise ValueError(
