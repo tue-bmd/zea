@@ -96,6 +96,7 @@ from . import (
     lista,
     lpips,
     lv_segmentation,
+    measurement,
     presets,
     regional_quality,
     speckle2self,

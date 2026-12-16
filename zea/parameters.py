@@ -121,7 +121,7 @@ from zea.data.spec import ProbeSpec, ScanSpec
 from zea.display import compute_scan_convert_2d_coordinates
 from zea.func.ultrasound import compute_time_to_peak
 from zea.internal.parameters import BaseParameters, MissingDependencyError, cache_with_dependencies
-from zea.internal.utils import deprecated
+from zea.internal.utils import warn_deprecated
 from zea.probes import Probe, fit_curved_probe_radius
 
 
@@ -352,7 +352,7 @@ class Parameters(BaseParameters):
         if name not in cls._RENAMED_PARAMS:
             return name
         new = cls._RENAMED_PARAMS[name]
-        log.deprecated(f"Parameter `{name}` is deprecated, use `{new}` instead.")
+        warn_deprecated(f"Parameter `{name}` is deprecated, use `{new}` instead.")
         return new
 
     @classmethod
@@ -1466,17 +1466,3 @@ class Parameters(BaseParameters):
             self.set_transmits(value)
         else:
             return super().__setattr__(name, value)
-
-
-class Scan(Parameters):
-    """Deprecated alias for :class:`Parameters`.
-
-    ``Scan`` was renamed to :class:`zea.Parameters` (which now holds the merged
-    probe and scan parameters). This subclass is kept temporarily to ease the
-    transition: instantiating it emits a :class:`DeprecationWarning` pointing to
-    :class:`zea.Parameters`. It will be removed in a future release.
-    """
-
-    @deprecated(replacement="zea.Parameters")
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)

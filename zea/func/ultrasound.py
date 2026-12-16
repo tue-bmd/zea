@@ -9,7 +9,7 @@ from zea.func.tensor import (
     extend_n_dims,
     split_into_windows,
 )
-from zea.internal.utils import deprecated
+from zea.internal.utils import deprecated, warn_deprecated
 from zea.utils import ProgressBar
 
 
@@ -344,60 +344,14 @@ def get_low_pass_iq_filter(num_taps, sampling_frequency, center_frequency, bandw
     # Design real-valued low-pass filter
     lpf = scipy.signal.firwin(num_taps, cutoff, pass_zero=True, fs=sampling_frequency)
     if center_frequency:
-        log.deprecated(
+        warn_deprecated(
             "The `center_frequency` argument of get_low_pass_iq_filter is deprecated, pass 0. "
-            "IQ data is baseband, so the passband should be centered at 0 Hz."
+            "IQ data is baseband, so the passband should be centered at 0 Hz.",
+            stacklevel=2,
         )
     # Time relative to the middle tap
     time_points = (np.arange(num_taps) - (num_taps - 1) / 2) / sampling_frequency
     return lpf * np.exp(1j * 2 * np.pi * center_frequency * time_points)
-
-
-@deprecated(replacement="keras.ops.view_as_real")
-def complex_to_channels(complex_data, axis=-1):
-    """Unroll complex data to separate channels.
-
-    .. deprecated::
-        Use :func:`keras.ops.view_as_real` instead. Note that ``keras.ops.view_as_real``
-        always appends the real/imaginary components as the last axis.
-
-    Args:
-        complex_data (complex ndarray): complex input data.
-        axis (int, optional): on which axis to extend. Defaults to -1.
-
-    Returns:
-        ndarray: real array with real and imaginary components
-            unrolled over two channels at axis.
-    """
-    # assert ops.iscomplex(complex_data).any()
-    q_data = ops.imag(complex_data)
-    i_data = ops.real(complex_data)
-
-    i_data = ops.expand_dims(i_data, axis=axis)
-    q_data = ops.expand_dims(q_data, axis=axis)
-
-    iq_data = ops.concatenate((i_data, q_data), axis=axis)
-    return iq_data
-
-
-@deprecated(replacement="keras.ops.view_as_complex")
-def channels_to_complex(data):
-    """Convert array with real and imaginary components at
-    different channels to complex data array.
-
-    .. deprecated::
-        Use :func:`keras.ops.view_as_complex` instead.
-
-    Args:
-        data (ndarray): input data, with at 0 index of axis
-            real component and 1 index of axis the imaginary.
-
-    Returns:
-        ndarray: complex array with real and imaginary components.
-    """
-    assert data.shape[-1] == 2, "Data must have two channels."
-    data = ops.cast(data, "complex64")
-    return data[..., 0] + 1j * data[..., 1]
 
 
 def hilbert(x, N: int | None = None, axis=-1):
@@ -631,7 +585,7 @@ def compute_time_to_peak(waveform, center_frequency, waveform_sampling_frequency
     return t_peak
 
 
-@deprecated(replacement="zea.func.ultrasound.compute_time_to_peak")
+@deprecated("Use zea.func.ultrasound.compute_time_to_peak instead.")
 def compute_time_to_peak_stack(waveforms, center_frequencies, waveform_sampling_frequency=250e6):
     """Compute the time of the peak of each waveform in a stack of waveforms.
 
@@ -915,7 +869,7 @@ def dehaze_nuclear_diffusion(
     Args:
         hazy_video: Input hazy video as a tensor of shape ``(frames, height, width, channels)``.
         diffusion_model: Pre-trained diffusion model configured with Nuclear Diffusion guidance
-            (``guidance="nuclear-dps"``) and haze operator (``operator="linear_interp"``).
+            (``guidance="nuclear-dps"``) and haze measurement model (``measurement_model="linear_interp"``).
         n_steps: Number of diffusion steps for posterior sampling. More steps generally
             produce better quality but take longer. Default is 5000.
         initial_step: Starting step for progressive blending in the diffusion process.
@@ -948,7 +902,7 @@ def dehaze_nuclear_diffusion(
 
     .. note::
         This function requires a diffusion model with Nuclear Diffusion guidance.
-        Initialize your model with ``guidance="nuclear-dps"`` and ``operator="linear_interp"``.
+        Initialize your model with ``guidance="nuclear-dps"`` and ``measurement_model="linear_interp"``.
 
     .. citation:: stevens2026nuclear
 

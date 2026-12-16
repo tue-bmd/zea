@@ -17,7 +17,6 @@ from zea.data.file import (
     _format_selection,
     _GroupProxy,
     _StringDataset,
-    load_file,
 )
 from zea.data.legacy_file import dict_to_sorted_list
 from zea.data.spec import FileSpec, Image, ScanSpec, Segmentation
@@ -258,21 +257,6 @@ def test_image_only_dataset_load_parameters(tmp_path):
         assert isinstance(f.load_parameters(), Parameters), (
             "load_parameters should return a Parameters object for image-only files"
         )
-
-
-def test_load_file_function(dummy_file):
-    """Test the load_file function."""
-    selected_transmits = [0, 2, 4]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        data, scan = load_file(dummy_file, indices=(slice(2), selected_transmits))
-
-    assert data.shape[0] == 2, "Data should have 2 frames"
-    assert data.shape[1] == 3, "Data should have 3 selected transmits"
-    assert isinstance(scan, Parameters), "load_file should return a Parameters object"
-    assert scan.selected_transmits == selected_transmits, (
-        "Selected transmits should match expected value"
-    )
 
 
 def test_dict_to_sorted_list():
@@ -1297,26 +1281,6 @@ class TestZeaVersion:
         with File(path, "w") as f:
             f.create_dataset("data", data=np.zeros((1,), dtype=np.float32))
         assert path.is_file()
-
-
-def test_load_file_image_type(tmp_path):
-    """load_file with data_type='image' must return the values array, not crash
-    trying to slice an h5py.Group directly."""
-    path = tmp_path / "with_image.hdf5"
-    generate_example_dataset(
-        path,
-        add_optional_dtypes=True,
-        n_frames=2,
-        grid_size_z=8,
-        grid_size_x=8,
-        image_dtype=np.uint8,
-    )
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        data, scan = load_file(path, data_type="image")
-    assert isinstance(data, np.ndarray), "load_file should return ndarray for image type"
-    assert data.shape[0] == 2, "should load all 2 frames"
 
 
 # ---------------------------------------------------------------------------

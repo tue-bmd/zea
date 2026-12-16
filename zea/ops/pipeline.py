@@ -19,7 +19,6 @@ from zea.internal.core import DataTypes, ZEADecoderJSON, ZEAEncoderJSON, dict_to
 from zea.internal.ops_list import OperationList
 from zea.internal.precision import LOW_PRECISION_DTYPES
 from zea.internal.registry import beamformer_registry, ops_registry
-from zea.internal.utils import deprecated
 from zea.ops.base import Operation, get_ops
 from zea.ops.imports import import_ops_modules, parent_location
 from zea.ops.tensor import Normalize
@@ -939,12 +938,6 @@ class Pipeline:
         return pipeline_from_config(config, trust_remote_code=trust_remote_code, **kwargs)
 
     @classmethod
-    @deprecated(replacement="Pipeline.from_path")
-    def from_yaml(cls, file_path: str, **kwargs) -> "Pipeline":
-        """Deprecated. Use :meth:`from_path` instead."""
-        return pipeline_from_yaml(file_path, **kwargs)
-
-    @classmethod
     def from_json(cls, json_string: str, **kwargs) -> "Pipeline":
         """Create a pipeline from a JSON string.
 
@@ -1486,18 +1479,6 @@ class Beamform(Pipeline):
         self.enable_pfield = enable_pfield
         self.enable_aligned_apodization = enable_aligned_apodization
         self.enable_receive_apodization = enable_receive_apodization
-
-        # for backwards compatibility
-        name_mapping = {
-            "das": "delay_and_sum",
-            "dmas": "delay_multiply_and_sum",
-        }
-        if beamformer in name_mapping:
-            log.deprecated(
-                f"Beamformer name '{beamformer}' is deprecated. "
-                f"Please use '{name_mapping[beamformer]}' instead."
-            )
-            self.beamformer_type = name_mapping[beamformer]
 
         if self.beamformer_type not in beamformer_registry:
             raise ValueError(
@@ -3079,19 +3060,6 @@ def pipeline_from_json(json_string: str, **kwargs) -> Pipeline:
     """
     pipeline_config = Config(json.loads(json_string, cls=ZEADecoderJSON))
     return pipeline_from_config(pipeline_config, **kwargs)
-
-
-@deprecated(replacement="Pipeline.from_path")
-def pipeline_from_yaml(yaml_path: str, **kwargs) -> Pipeline:  # pragma: no cover
-    """
-    Create a Pipeline instance from a YAML file.
-
-    .. deprecated::
-        Use :meth:`Pipeline.from_path` instead.
-    """
-    with open(yaml_path, "r", encoding="utf-8") as f:
-        pipeline_config = yaml.safe_load(f)
-    return pipeline_from_config(Config(pipeline_config), **kwargs)
 
 
 def _pipeline_to_serializable_dict(pipeline: Pipeline, compact=True) -> dict:

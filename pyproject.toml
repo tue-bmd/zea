@@ -43,7 +43,7 @@ dependencies = [
     "matplotlib >=3.10",
     "scipy >=1.13",
     "pillow >=12.2.0",
-    "tqdm >=4",
+    "tqdm >=4.54",
     "pyyaml >=6",
     "decorator >=5",
     "huggingface_hub >=2.0",
@@ -311,6 +311,12 @@ include = ["zea/ops/**/*.py", "zea/models/**/*.py", "zea/data/layers.py"]
 [tool.ty.overrides.rules]
 incompatible-method-override = "ignore"
 incompatible-mutable-override = "ignore"
+
+# Package __init__ files re-export deprecated names on purpose.
+[[tool.ty.overrides]]
+include = ["zea/**/__init__.py"]
+[tool.ty.overrides.rules]
+deprecated = "ignore"
 
 # torch declares `Module.forward` as a mutable attribute, which subclasses are meant to
 # override with a method. Only reported when torch is installed, so not in CI's typecheck.

@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Any, List, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, List, cast
 
 import h5py
 import numpy as np
@@ -34,7 +34,6 @@ from zea.data.spec import (
 )
 from zea.internal.checks import _DATA_TYPES
 from zea.internal.preset_utils import HF_PREFIX, _hf_resolve_path, _hf_stream_open
-from zea.internal.utils import deprecated
 
 _ZEA_ISSUES_URL = "https://github.com/tue-bmd/zea/issues"
 
@@ -2007,48 +2006,6 @@ class File(h5py.File):
         indices = (slice(None), np.array(selected_transmits))
         return self.dataset(key)[indices]
 
-    @deprecated(replacement="File.data.<key> with h5py slice indexing")
-    def load_data(
-        self,
-        data_type,
-        indices: Tuple[Union[list, slice, int], ...] | List[int] | int | slice | None = None,
-    ) -> np.ndarray:
-        """Load data from the file.
-
-        .. deprecated::
-           Use ``file.data.<key>`` with standard h5py slice indexing instead::
-
-               with File(path) as f:
-                   raw = f.data.raw_data[:]  # all frames
-                   raw = f.data.raw_data[0]  # first frame
-                   raw = f.data.raw_data[0, [0, 2]]  # frame 0, transmits 0 and 2
-
-        .. include:: ../common/file_indexing.rst
-
-        Args:
-            data_type (str): The type of data to load. Options are 'raw_data', 'aligned_data',
-                'beamformed_data', 'envelope_data', 'image' and 'image_sc'.
-            indices (optional): The indices to load. Defaults to ``None`` in
-                which case all data is loaded.
-        """
-        key = self.format_key(data_type)
-        if indices is None or (isinstance(indices, str) and indices == "all"):
-            indices = slice(None)
-
-        from zea.data.chunk_reader import RemoteReadError
-
-        data = self.dataset(key)
-        try:
-            data = data[indices]
-        except (RemoteReadError, FileNotFoundError):
-            raise  # a failed streamed read, not a bad index: keep it an OSError for callers
-        except (OSError, IndexError) as exc:
-            raise ValueError(
-                f"Invalid indices {indices} for key {key}. {key} has shape {data.shape}."
-            ) from exc
-
-        return data
-
     @property
     def probe_name(self):
         """Reads the probe name from the data file and returns it."""
@@ -2525,65 +2482,6 @@ class File(h5py.File):
         metadata is shown inline where available.
         """
         _print_hdf5_attrs(self)
-
-
-@deprecated(replacement="File(...) with file.load_parameters() and file.data.<type>[...]")
-def load_file(
-    path,
-    data_type="raw_data",
-    indices: Tuple[Union[list, slice, int], ...] | List[int] | int | slice | None = None,
-    scan_kwargs: dict | None = None,
-) -> Tuple[np.ndarray, "Parameters"]:
-    """Loads a zea data files (h5py file).
-
-    Returns the data together with a parameters object containing the parameters
-    of the acquisition. Probe information is available via ``parameters.to_probe_dict()``
-    or ``File.probe``.
-
-    Additionally, it can load a specific subset of frames / transmits.
-
-    .. include:: ../common/file_indexing.rst
-
-    Args:
-        path (str, pathlike): The path to the hdf5 file.
-        data_type (str, optional): The type of data to load. Defaults to
-            'raw_data'. Other options are 'aligned_data', 'beamformed_data',
-            'envelope_data', 'image' and 'image_sc'.
-        indices (optional): The indices to load. Defaults to None in
-            which case all frames are loaded.
-        scan_kwargs (Config, dict, optional): Additional keyword arguments
-            to pass to :meth:`File.load_parameters`. These will override the
-            parameters from the file if they are present. Defaults to None.
-
-    Returns:
-        (np.ndarray): The raw data of shape (n_frames, n_tx, n_ax, n_el, n_ch).
-        (Parameters): A parameters object containing the parameters of the acquisition.
-    """
-    # Define the additional keyword parameters from the scan object
-    if scan_kwargs is None:
-        scan_kwargs = {}
-
-    with File(path, mode="r") as file:
-        # Load the desired frames from the file
-        _key = file.format_key(data_type)
-        _indices = indices if indices is not None else slice(None)
-        item = file.dataset(_key)
-        if isinstance(item, _GroupProxy):
-            data = item.values[_indices]
-        else:
-            data = item[_indices]
-
-        # extract transmits from indices
-        # we only have to do this when the data has a n_tx dimension
-        # in that case we also have update scan parameters to match
-        # the number of selected transmits
-        if data_type in ["raw_data", "aligned_data"]:
-            if isinstance(indices, tuple) and len(indices) > 1:
-                scan_kwargs["selected_transmits"] = indices[1]
-
-        parameters = file.load_parameters(**scan_kwargs)
-
-        return data, parameters
 
 
 # A dataset with this many elements or fewer has its actual values printed;
