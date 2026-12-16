@@ -198,17 +198,9 @@ jobs:
           set -euo pipefail
 
           body=$(cat <<EOF
-          Bump zea version to \`${NEW}\`.
+          Bump zea \`${CURRENT}\` → \`${NEW}\` (by the [Release PR](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/release-pr.yaml) workflow): version in \`pyproject.toml\` and \`uv.lock\`, changelog fragments moved into \`changelog.rst\`.
 
-          Prepared by the [Release PR](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/release-pr.yaml) workflow: \`${CURRENT}\` → \`${NEW}\`.
-
-          - \`pyproject.toml\`: \`version = "${NEW}"\`
-          - \`uv.lock\`: refreshed
-          - \`docs/source/changelog.rst\`: the fragments in \`docs/source/changes\` written under \`${TAG}\` and deleted (pre-releases leave them unchanged)
-
-          The release notes below are a snapshot, generated from the changelog when this PR was opened. To change them, edit \`docs/source/changelog.rst\` on this branch: the draft release is made from the merged changelog, so it includes those edits even though this description does not show them.
-
-          After merging, the [Draft Release](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/release-draft.yaml) workflow creates a draft GitHub release tagged \`${TAG}\` with these notes. Add a short highlights paragraph at the top if you like, then publish it. This will trigger the following workflows: \`publish.yaml\` (PyPI), \`docker.yaml\` (images) and \`release-tags.yaml\` (moves \`openh-rf-latest\`, then rebuilds its docs).
+          The notes below are a snapshot; to change them, edit \`docs/source/changelog.rst\` on this branch. Merging creates a [draft release](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/release-draft.yaml); publishing it releases to PyPI and Docker.
 
           ## Release notes
 
