@@ -1,6 +1,7 @@
 # When a "Release vX.Y.Z" PR from `release-pr.yaml` is merged, creates a draft
 # GitHub release for it, with the release notes generated from the changelog
-# (`.github/scripts/changelog.py`) plus a "Full Changelog" compare link.
+# (`.github/scripts/changelog.py`), any new contributors (from GitHub's generated
+# notes) and a "Full Changelog" compare link.
 #
 # The draft targets the merge commit on `main`, but the tag itself is only
 # created when a maintainer publishes the draft. That keeps everything that
@@ -81,8 +82,10 @@ jobs:
 
       - name: Generate release notes
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ steps.version.outputs.sha }}
         run: |
           set -euo pipefail
           python3 .github/scripts/changelog.py notes "${VERSION}" > "${RUNNER_TEMP}/notes.md"
@@ -90,6 +93,17 @@ jobs:
           # The most recent release tag before this one, skipping the rolling tag.
           previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "${TAG}" HEAD 2>/dev/null || true)
           if [ -n "${previous}" ]; then
+            # Take only the "New Contributors" section from GitHub's generated notes;
+            # GitHub leaves it out when there are none.
+            if generated=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+                -f tag_name="${TAG}" -f target_commitish="${SHA}" -f previous_tag_name="${previous}" --jq .body); then
+              contributors=$(awk '/^## New Contributors/{f=1} f && /^\*\*Full Changelog/{exit} f' <<< "${generated}")
+              if [ -n "${contributors}" ]; then
+                printf '\n%s\n' "${contributors}" >> "${RUNNER_TEMP}/notes.md"
+              fi
+            else
+              echo "::warning::could not fetch new contributors from GitHub; the draft has none listed"
+            fi
             printf '\n**Full Changelog**: %s/%s/compare/%s...%s\n' \
               "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${previous}" "${TAG}" >> "${RUNNER_TEMP}/notes.md"
           fi
