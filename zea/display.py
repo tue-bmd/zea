@@ -1284,6 +1284,15 @@ def inverse_scan_convert_2d(
     return polar_image
 
 
+def _same_static_size(*arrays):
+    """Whether the arrays have the same number of elements. Uses static shapes so it also
+    works while tracing; unknown dimensions are not checked."""
+    shapes = [ops.shape(a) for a in arrays]
+    if any(d is None for shape in shapes for d in shape):
+        return True
+    return len({int(np.prod(shape)) for shape in shapes}) == 1
+
+
 def frustum_to_xyz(radius, lateral_angle, elevation_angle):
     """Convert frustum coordinates (radius, lateral angle, elevation angle) to (x, y, z).
 
@@ -1300,7 +1309,7 @@ def frustum_to_xyz(radius, lateral_angle, elevation_angle):
         y (ndarray): Y coordinates of the converted points.
         z (ndarray): Z coordinates of the converted points.
     """
-    if ops.size(radius) != ops.size(lateral_angle) or ops.size(radius) != ops.size(elevation_angle):
+    if not _same_static_size(radius, lateral_angle, elevation_angle):
         raise ValueError(
             "Number of elements in radius, lateral_angle and elevation_angle should be the same"
         )
@@ -1324,7 +1333,7 @@ def frustum_to_xz(radius, lateral_angle):
         x (ndarray): X coordinates of the converted points.
         z (ndarray): Z coordinates of the converted points.
     """
-    if ops.size(radius) != ops.size(lateral_angle):
+    if not _same_static_size(radius, lateral_angle):
         raise ValueError("Number of elements in radius and lateral_angle should be the same")
 
     z = radius / ops.sqrt(1 + ops.tan(lateral_angle) ** 2)

@@ -1098,3 +1098,29 @@ def test_scan_convert_3d_distance_to_apex_only_relabels_z_extent():
     extent_shifted = np.asarray(params_shifted["extent"])
     np.testing.assert_allclose(extent_shifted[4:], extent_apex[4:] - 0.25, atol=1e-6)
     np.testing.assert_array_equal(extent_shifted[:4], extent_apex[:4])
+
+
+@backend_equality_check(decimal=5)
+def test_scan_convert_op_jit_reports_extent_with_precomputed_coordinates():
+    """Under JIT, ScanConvert with precomputed coordinates still reports the extent."""
+    from keras import ops as kops
+
+    from zea import display, ops
+
+    image = np.random.default_rng(DEFAULT_TEST_SEED).random((1, 32, 16)).astype(np.float32)
+    limits = {"rlims": (0.5, 1), "lateral_angle_limits": (-0.5, 0.5)}
+    coordinates, expected = display.compute_scan_convert_2d_coordinates(image.shape[1:], **limits)
+
+    op = ops.ScanConvert(with_batch_dim=True, jit_compile=True)
+    out = op(data=image, coordinates=coordinates, **limits)
+
+    extent = kops.convert_to_numpy(out["extent"])
+    np.testing.assert_allclose(extent, kops.convert_to_numpy(expected["extent"]), atol=1e-6)
+    return extent
+
+
+def test_frustum_conversions_reject_mismatched_sizes():
+    with pytest.raises(ValueError, match="should be the same"):
+        display.frustum_to_xz(np.ones(3), np.ones(2))
+    with pytest.raises(ValueError, match="should be the same"):
+        display.frustum_to_xyz(np.ones(3), np.ones(3), np.ones(2))
