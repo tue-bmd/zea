@@ -447,7 +447,8 @@ def _deprecated_mirrored_theta_range(lateral_angle_limits, theta_range, caller, 
 
 
 def _scan_convert_2d_extent(image_shape, rlims, lateral_angle_limits, dtype, distance_to_apex=0.0):
-    """Polar grid and the ``xlims`` / ``zlims`` of its scan-converted image."""
+    """Polar grid and the ``extent`` ``(xmin, xmax, ymin, ymax, zmin, zmax)`` of its
+    scan-converted image, laid out like :attr:`~zea.Parameters.extent`."""
     rho = ops.linspace(rlims[0], rlims[1], image_shape[-2], dtype=dtype)
     theta = ops.linspace(
         lateral_angle_limits[0], lateral_angle_limits[1], image_shape[-1], dtype=dtype
@@ -455,7 +456,10 @@ def _scan_convert_2d_extent(image_shape, rlims, lateral_angle_limits, dtype, dis
     x_grid, z_grid = frustum_to_xz(*ops.meshgrid(rho, theta, indexing="ij"))
     x_lim = [ops.min(x_grid), ops.max(x_grid)]
     z_lim = [ops.min(z_grid), ops.max(z_grid)]
-    extent = {"xlims": x_lim, "zlims": [z_lim[0] - distance_to_apex, z_lim[1] - distance_to_apex]}
+    y0 = ops.zeros_like(x_lim[0])
+    extent = ops.stack(
+        [x_lim[0], x_lim[1], y0, y0, z_lim[0] - distance_to_apex, z_lim[1] - distance_to_apex]
+    )
     return rho, theta, x_lim, z_lim, extent
 
 
@@ -475,7 +479,7 @@ def compute_scan_convert_2d_coordinates(
     The polar image has one row per radius and one column per lateral angle. The radius is
     measured from the apex of the polar grid, and the lateral angle is ``atan(x / z)``, from
     the z-axis in the x-z plane, positive towards +x. ``distance_to_apex`` says how far
-    the transducer sits in front of that apex, and is used only to report ``zlims`` as a
+    the transducer sits in front of that apex, and is used only to report the ``extent`` as a
     depth below the transducer (matching :attr:`~zea.Parameters.extent`). It must not
     enter the sampling grid: the returned coordinates index the polar image, so they stay
     in the apex frame.
@@ -493,8 +497,8 @@ def compute_scan_convert_2d_coordinates(
         theta_range (tuple, optional): Deprecated, use ``lateral_angle_limits``.
 
     Returns:
-        tuple: The sampling coordinates and a dict with ``resolution``, ``xlims``,
-        ``zlims``, ``rlims``, ``lateral_angle_limits``, ``dr`` and ``d_lateral_angle`` (the
+        tuple: The sampling coordinates and a dict with ``resolution``, ``extent``,
+        ``rlims``, ``lateral_angle_limits``, ``dr`` and ``d_lateral_angle`` (the
         radius and angle steps between rows and columns).
     """
     caller = "compute_scan_convert_2d_coordinates"
@@ -527,7 +531,7 @@ def compute_scan_convert_2d_coordinates(
     coordinates = _polar_sampling_coordinates(x_vec, z_vec, rho, theta)
     parameters = {
         "resolution": resolution,
-        **extent,
+        "extent": extent,
         "rlims": rlims,
         "lateral_angle_limits": lateral_angle_limits,
         "dr": d_rho,
@@ -572,7 +576,7 @@ def scan_convert_2d(
             no interpolation at the edges will happen.
         order (int, optional): The order of the spline interpolation. Defaults to 1.
         distance_to_apex (float, optional): Distance from the apex ``rlims`` is measured
-            from to the transducer surface. Only shifts the reported ``zlims`` so it
+            from to the transducer surface. Only shifts z in the reported ``extent`` so it
             reads as a depth below the transducer; the image itself is unchanged.
             Defaults to 0.0.
         rho_range (tuple, optional): Deprecated, use ``rlims``.
@@ -583,8 +587,9 @@ def scan_convert_2d(
             Has dimensions (grid_size_z, grid_size_x). Coordinates outside the input image
             ranges are set to ``fill_value``.
         parameters (dict): A dictionary containing information about the scan conversion.
-            Contains ``resolution``, ``xlims``, ``zlims``, ``rlims`` and
-            ``lateral_angle_limits``.
+            Contains ``resolution``, ``extent``, ``rlims`` and ``lateral_angle_limits``.
+            ``extent`` is the bounding box ``(xmin, xmax, ymin, ymax, zmin, zmax)`` of the
+            output image, laid out like :attr:`~zea.Parameters.extent`.
 
     Note:
         Polar grid is inferred from the input image shape and the supplied
@@ -614,9 +619,10 @@ def scan_convert_2d(
         )
     elif rlims is not None and lateral_angle_limits is not None:
         # Report the converted extent for precomputed coordinates too
-        *_, parameters = _scan_convert_2d_extent(
+        *_, extent = _scan_convert_2d_extent(
             image.shape, rlims, lateral_angle_limits, image.dtype, distance_to_apex
         )
+        parameters = {"extent": extent}
 
     scan_converted = _interpolate_batch(image, coordinates, fill_value, order=order, **kwargs)
 
@@ -629,7 +635,8 @@ def scan_convert_2d(
 def _scan_convert_3d_extent(
     image_shape, rlims, lateral_angle_limits, elevation_angle_limits, dtype
 ):
-    """Frustum grid and the ``xlims`` / ``ylims`` / ``zlims`` of its scan-converted volume."""
+    """Frustum grid and the ``extent`` ``(xmin, xmax, ymin, ymax, zmin, zmax)`` of its
+    scan-converted volume, laid out like :attr:`~zea.Parameters.extent`."""
     rho = ops.linspace(rlims[0], rlims[1], image_shape[-3], dtype=dtype)
     theta = ops.linspace(
         lateral_angle_limits[0], lateral_angle_limits[1], image_shape[-2], dtype=dtype
@@ -639,7 +646,8 @@ def _scan_convert_3d_extent(
     )
     grids = frustum_to_xyz(*ops.meshgrid(rho, theta, phi, indexing="ij"))
     x_lim, y_lim, z_lim = ([ops.min(g), ops.max(g)] for g in grids)
-    return rho, theta, phi, x_lim, y_lim, z_lim
+    extent = ops.stack([*x_lim, *y_lim, *z_lim])
+    return rho, theta, phi, x_lim, y_lim, z_lim, extent
 
 
 def compute_scan_convert_3d_coordinates(
@@ -697,7 +705,7 @@ def compute_scan_convert_3d_coordinates(
         "elevation_angle_limits[0] should be less than elevation_angle_limits[1]"
     )
 
-    rho, theta, phi, x_lim, y_lim, z_lim = _scan_convert_3d_extent(
+    rho, theta, phi, x_lim, y_lim, z_lim, extent = _scan_convert_3d_extent(
         image_shape, rlims, lateral_angle_limits, elevation_angle_limits, dtype
     )
 
@@ -739,9 +747,7 @@ def compute_scan_convert_3d_coordinates(
     coordinates = ops.stack([rho_idx, theta_idx, phi_idx], axis=0)
     parameters = {
         "resolution": resolution,
-        "xlims": x_lim,
-        "ylims": y_lim,
-        "zlims": z_lim,
+        "extent": extent,
         "rlims": rlims,
         "lateral_angle_limits": lateral_angle_limits,
         "elevation_angle_limits": elevation_angle_limits,
@@ -799,8 +805,10 @@ def scan_convert_3d(
             Has dimensions (grid_size_z, grid_size_x, n_y). Coordinates outside the input image
             ranges are set to ``fill_value``.
         parameters (dict): A dictionary containing information about the scan conversion.
-            Contains ``resolution``, ``xlims``, ``ylims``, ``zlims``, ``rlims``,
-            ``lateral_angle_limits`` and ``elevation_angle_limits``.
+            Contains ``resolution``, ``extent``, ``rlims``, ``lateral_angle_limits`` and
+            ``elevation_angle_limits``. ``extent`` is the bounding box
+            ``(xmin, xmax, ymin, ymax, zmin, zmax)`` of the output volume, laid out like
+            :attr:`~zea.Parameters.extent`.
 
     Note:
         Frustum grid is inferred from the input image shape and the supplied limits.
@@ -834,10 +842,10 @@ def scan_convert_3d(
         )
     elif all(v is not None for v in (rlims, lateral_angle_limits, elevation_angle_limits)):
         # Report the converted extent for precomputed coordinates too
-        *_, x_lim, y_lim, z_lim = _scan_convert_3d_extent(
+        *_, extent = _scan_convert_3d_extent(
             image.shape, rlims, lateral_angle_limits, elevation_angle_limits, image.dtype
         )
-        parameters = {"xlims": x_lim, "ylims": y_lim, "zlims": z_lim}
+        parameters = {"extent": extent}
 
     scan_converted = _interpolate_batch(image, coordinates, fill_value, order=order)
 

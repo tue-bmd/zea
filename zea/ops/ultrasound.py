@@ -419,9 +419,7 @@ class ScanConvert(Operation):
     STATIC_PARAMS = ["fill_value"]
     ADD_OUTPUT_KEYS = [
         "resolution",
-        "xlims",
-        "ylims",
-        "zlims",
+        "extent",
         "rlims",
         "lateral_angle_limits",
         "elevation_angle_limits",
@@ -480,7 +478,7 @@ class ScanConvert(Operation):
                 operation can be jitted.
             fill_value (float): Value to fill the image with outside the defined region.
             distance_to_apex (float): Distance from the apex of the polar grid to the
-                transducer surface. Only shifts the reported ``zlims`` so it reads as a
+                transducer surface. Only shifts z in the reported ``extent`` so it reads as a
                 depth below the transducer; the image itself is unchanged.
 
         """

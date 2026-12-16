@@ -154,7 +154,7 @@ are accepted and passed through unchanged.
 Defining a beamforming grid
 ----------------------------
 
-The extent of the final produced image is defined by :attr:`~zea.Parameters.xlims` and :attr:`~zea.Parameters.zlims`. For a cartesian beamforming grid (``grid_type="cartesian"``) this is also the extent of the beamforming grid. For a polar grid (``grid_type="polar"``) the rays fan out from an apex a distance :attr:`~zea.Parameters.distance_to_apex` *behind* the transducer surface. The ``rlims`` (radii from the apex) are then derived from :attr:`~zea.Parameters.zlims` and the ``distance_to_apex`` offset. The final image after scan conversion is then defined by :attr:`~zea.Parameters.xlims` and :attr:`~zea.Parameters.zlims` again.
+For a cartesian beamforming grid (``grid_type="cartesian"``), :attr:`~zea.Parameters.xlims` and :attr:`~zea.Parameters.zlims` are the extent of the grid and of the final image. For a polar grid (``grid_type="polar"``) the rays fan out from an apex a distance :attr:`~zea.Parameters.distance_to_apex` *behind* the transducer surface, between the :attr:`~zea.Parameters.lateral_angle_limits`. The ``rlims`` (radii from the apex) are :attr:`~zea.Parameters.zlims` plus ``distance_to_apex``, so ``zlims`` are depths along the central ray, and ``xlims`` is not used. The sector, and the image after scan conversion, cover :attr:`~zea.Parameters.extent`, the bounding box of the sector. Its width follows from the angles and its top can lie above ``zlims[0]``, because the corners of the inner arc are shallower than the central ray.
 
 .. raw:: html
 
