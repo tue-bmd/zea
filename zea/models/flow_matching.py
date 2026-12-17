@@ -30,7 +30,7 @@ import keras
 from keras import ops
 
 from zea.internal.registry import model_registry
-from zea.models.diffusion import DiffusionModel
+from zea.models.diffusion import DiffusionModel, _condition_kwargs
 from zea.models.preset_utils import register_presets
 from zea.models.presets import flow_matching_presets
 from zea.models.utils import LossTrackerWrapper
@@ -82,7 +82,7 @@ class FlowMatchingModel(DiffusionModel):
         self,
         input_shape,
         input_range=(0, 1),
-        network_name="unet_time_conditional",
+        network_name=None,
         network_kwargs=None,
         name="flow_matching_model",
         guidance="dps",
@@ -91,6 +91,9 @@ class FlowMatchingModel(DiffusionModel):
         min_t=0.0,
         max_t=1.0,
         solver="heun",
+        network=None,
+        ema_network=None,
+        conditional=False,
         **kwargs,
     ):
         """Initialize a flow matching model.
@@ -101,7 +104,8 @@ class FlowMatchingModel(DiffusionModel):
             input_range: Range of the input data. Default ``(0, 1)``.
             network_name: Network architecture. One of
                 ``"unet_time_conditional"``, ``"dense_time_conditional"``, or
-                ``"dit_time_conditional"`` (Diffusion Transformer).
+                ``"dit_time_conditional"`` (Diffusion Transformer). Default ``None``
+                is ``"unet_time_conditional"``, unless ``network`` is given.
             network_kwargs: Extra keyword arguments forwarded to the network
                 constructor.
             name: Model name. Default ``"flow_matching_model"``.
@@ -121,6 +125,14 @@ class FlowMatchingModel(DiffusionModel):
                 twice per step for higher accuracy and is purely an
                 inference-time choice (no retraining needed). See
                 :meth:`solver_step`.
+            network: Your own time-conditional network, used in place of the one
+                built from ``network_name``. See
+                :class:`~zea.models.diffusion.DiffusionModel`.
+            ema_network: Network for the exponential moving average of the weights
+                of ``network``. See :class:`~zea.models.diffusion.DiffusionModel`.
+            conditional: Whether training batches are ``(x, condition)``, with the
+                condition passed to the network. See
+                :class:`~zea.models.diffusion.DiffusionModel`.
             **kwargs: Additional arguments forwarded to
                 :class:`~zea.models.diffusion.DiffusionModel`.
         """
@@ -142,6 +154,9 @@ class FlowMatchingModel(DiffusionModel):
             ema_val=ema_val,
             min_t=min_t,
             max_t=max_t,
+            network=network,
+            ema_network=ema_network,
+            conditional=conditional,
             **kwargs,
         )
 
@@ -277,6 +292,7 @@ class FlowMatchingModel(DiffusionModel):
         signal_rates,
         training: bool,
         network=None,
+        condition=None,
     ):
         """Predict the velocity field and derive the clean-image estimate.
 
@@ -316,13 +332,20 @@ class FlowMatchingModel(DiffusionModel):
             training: Whether to call the network in training mode.
             network: Explicit network to use.  If ``None``, chosen based on
                 ``training`` (see :meth:`~DiffusionModel.call`).
+            condition: Extra network inputs of a conditional model (see
+                :meth:`~zea.models.diffusion.DiffusionModel.call`). Default ``None``.
 
         Returns:
             A ``(pred_noises_est, pred_images)`` tuple where
             ``pred_noises_est`` is :math:`\\hat{\\varepsilon}` and
             ``pred_images`` is :math:`\\hat{x}_0`.
         """
-        pred_velocities = self([noisy_images, noise_rates], training=training, network=network)
+        pred_velocities = self(
+            [noisy_images, noise_rates],
+            training=training,
+            network=network,
+            **_condition_kwargs(condition),
+        )
         # x̂₀ = x_t - t · v
         pred_images = noisy_images - noise_rates * pred_velocities
         # ε̂  = x̂₀ + v  (since v = ε − x₀  ⟹  ε = x₀ + v)
@@ -459,7 +482,7 @@ class FlowMatchingModel(DiffusionModel):
         Returns:
             tuple: ``(velocity_loss, image_loss)``.
         """
-        data, _, _ = keras.utils.unpack_x_y_sample_weight(data)
+        data, condition = self._unpack_training_batch(data)
         batch_size, *input_shape = ops.shape(data)
         n_dims = len(input_shape)
 
@@ -474,7 +497,9 @@ class FlowMatchingModel(DiffusionModel):
         # Target velocity: v = ε − x₀
         target_velocities = noises - data
 
-        pred_velocities = self([noisy_data, noise_rates], training=training)
+        pred_velocities = self(
+            [noisy_data, noise_rates], training=training, **_condition_kwargs(condition)
+        )
         pred_images = noisy_data - noise_rates * pred_velocities
         return self.loss(target_velocities, pred_velocities), self.loss(data, pred_images)
 

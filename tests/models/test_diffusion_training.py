@@ -200,3 +200,158 @@ def _check_empty_metrics_train(model_name):
 @run_in_backend("jax")
 def test_empty_metrics_train_jax(model_name):
     _check_empty_metrics_train(model_name)
+
+
+def _custom_network(conditional, name="custom"):
+    """A functional time-conditional network on 2-vectors, with a 1-vector condition."""
+    inputs = [keras.Input((2,)), keras.Input((1,))] + ([keras.Input((1,))] if conditional else [])
+    hidden = keras.layers.Dense(8, activation="relu", name="hidden")(
+        keras.layers.Concatenate()(inputs)
+    )
+    return keras.Model(inputs, keras.layers.Dense(2)(hidden), name=name)
+
+
+def _make_custom_model(model_name, conditional, ema=False):
+    from zea.models.diffusion import DiffusionModel
+    from zea.models.flow_matching import FlowMatchingModel
+
+    model_class = {"diffusion": DiffusionModel, "flow_matching": FlowMatchingModel}[model_name]
+    network = _custom_network(conditional)
+    ema_network = None
+    if ema:
+        ema_network = _custom_network(conditional, name="custom_ema")
+        ema_network.set_weights(network.get_weights())
+    return model_class(
+        input_shape=(2,), network=network, ema_network=ema_network, conditional=conditional
+    )
+
+
+def _check_custom_network_trains(model_name, conditional, ema):
+    keras.utils.set_random_seed(DEFAULT_TEST_SEED)
+    model = _make_custom_model(model_name, conditional, ema)
+    model.compile(
+        optimizer=keras.optimizers.SGD(LEARNING_RATE), loss=keras.losses.MeanSquaredError()
+    )
+    assert model.network.name == "custom"
+    assert model.ema_network.name == ("custom_ema" if ema else "custom")
+    variables = {id(v) for v in model.trainable_variables}
+    assert variables == {id(v) for v in model.network.trainable_variables}
+
+    x = _data()
+    condition = np.linspace(-1, 1, len(x), dtype="float32")[:, None]
+    before = model.network.get_weights()
+    if conditional:
+        model.fit(x, condition, batch_size=8, shuffle=False, verbose=0)
+    else:
+        model.fit(x, batch_size=8, shuffle=False, verbose=0)
+    after = model.network.get_weights()
+
+    # The kernel of the hidden layer has a row per input feature: x (2), time (1), condition (1)
+    rows_trained = ~np.isclose(before[0], after[0]).all(axis=1)
+    assert rows_trained[:3].all()
+    if conditional:
+        assert rows_trained[3], "the condition did not reach the network"
+    for b, a, ema_weight in zip(before, after, model.ema_network.get_weights()):
+        np.testing.assert_allclose(
+            ema_weight, model.ema_val * b + (1 - model.ema_val) * a, atol=1e-6
+        )
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@pytest.mark.parametrize("conditional, ema", [(False, False), (True, True)])
+@run_in_backend("tensorflow")
+def test_custom_network_trains_tensorflow(model_name, conditional, ema):
+    _check_custom_network_trains(model_name, conditional, ema)
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@pytest.mark.parametrize("conditional, ema", [(False, False), (True, True)])
+@run_in_backend("jax")
+def test_custom_network_trains_jax(model_name, conditional, ema):
+    _check_custom_network_trains(model_name, conditional, ema)
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+def test_custom_network_round_trips_through_config(model_name):
+    model = _make_custom_model(model_name, conditional=False)
+    config = model.get_config()
+    assert config["network_name"] is None
+    restored = type(model).from_config(config)
+    assert [w.shape for w in restored.network.weights] == [w.shape for w in model.network.weights]
+    assert restored.network is not model.network
+    assert restored.sample(n_samples=2, n_steps=2, seed=DEFAULT_TEST_SEED).shape == (2, 2)
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+def test_default_config_is_unchanged(model_name):
+    config = _make_model(model_name).get_config()
+    assert config["network_name"] == "dense_time_conditional"
+    assert "network" not in config and "conditional" not in config
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@run_in_backend("jax")
+def test_unconditional_model_ignores_targets(model_name):
+    model = _make_model(model_name)
+    model.compile(optimizer="sgd", loss=keras.losses.MeanSquaredError())
+    x = _data()
+    # Targets of any shape are ignored, as before conditioning existed
+    model.fit(x, np.zeros((len(x), 5), "float32"), batch_size=8, verbose=0)
+
+
+def test_ema_network_must_match_the_network():
+    from zea.models.flow_matching import FlowMatchingModel
+
+    with pytest.raises(ValueError, match="ema_network"):
+        FlowMatchingModel(
+            input_shape=(2,),
+            network=_custom_network(conditional=False),
+            ema_network=_custom_network(conditional=True),
+        )
+
+
+def test_conditional_model_needs_a_condition():
+    model = _make_custom_model("flow_matching", conditional=True)
+    with pytest.raises(ValueError, match="condition"):
+        model._unpack_training_batch((_data(),))
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@run_in_backend("jax")
+def test_subclass_without_condition_argument_trains(model_name):
+    """A subclass that overrides ``denoise`` as before conditioning existed still trains."""
+    base = type(_make_model(model_name))
+
+    class OldStyleModel(base):
+        def denoise(self, noisy_images, noise_rates, signal_rates, training, network=None):
+            return super().denoise(noisy_images, noise_rates, signal_rates, training, network)
+
+    model = OldStyleModel(
+        input_shape=(2,),
+        network_name="dense_time_conditional",
+        network_kwargs={"widths": [8], "output_dim": 2},
+    )
+    model.compile(optimizer="sgd", loss=keras.losses.MeanSquaredError())
+    _fit_one_step(model)
+    assert model.sample(n_samples=2, n_steps=2, seed=DEFAULT_TEST_SEED).shape == (2, 2)
+
+
+@pytest.mark.parametrize(
+    "build_kwargs",
+    [{"network_name": "unet_time_conditional"}, {"network_kwargs": {"widths": [8]}}],
+)
+def test_network_and_network_name_are_exclusive(build_kwargs):
+    from zea.models.flow_matching import FlowMatchingModel
+
+    with pytest.raises(ValueError, match="not both"):
+        FlowMatchingModel(
+            input_shape=(2,), network=_custom_network(conditional=False), **build_kwargs
+        )
+
+
+def test_network_name_defaults_to_the_unet():
+    from zea.models.flow_matching import FlowMatchingModel
+
+    model = FlowMatchingModel(input_shape=(8, 8, 1), network_kwargs={"widths": [8, 16]})
+    assert model.network_name == "unet_time_conditional"
+    assert model.get_config()["network_name"] == "unet_time_conditional"

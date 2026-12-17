@@ -1,0 +1,1 @@
+- :class:`zea.models.diffusion.DiffusionModel` and :class:`zea.models.flow_matching.FlowMatchingModel` train and sample with your own network through ``network=`` (and ``ema_network=``), and pass a training condition to it with ``conditional=True`` (:gh:`774` by :user:`tristan-deep`)
