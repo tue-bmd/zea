@@ -334,3 +334,24 @@ def test_subclass_without_condition_argument_trains(model_name):
     model.compile(optimizer="sgd", loss=keras.losses.MeanSquaredError())
     _fit_one_step(model)
     assert model.sample(n_samples=2, n_steps=2, seed=DEFAULT_TEST_SEED).shape == (2, 2)
+
+
+@pytest.mark.parametrize(
+    "build_kwargs",
+    [{"network_name": "unet_time_conditional"}, {"network_kwargs": {"widths": [8]}}],
+)
+def test_network_and_network_name_are_exclusive(build_kwargs):
+    from zea.models.flow_matching import FlowMatchingModel
+
+    with pytest.raises(ValueError, match="not both"):
+        FlowMatchingModel(
+            input_shape=(2,), network=_custom_network(conditional=False), **build_kwargs
+        )
+
+
+def test_network_name_defaults_to_the_unet():
+    from zea.models.flow_matching import FlowMatchingModel
+
+    model = FlowMatchingModel(input_shape=(8, 8, 1), network_kwargs={"widths": [8, 16]})
+    assert model.network_name == "unet_time_conditional"
+    assert model.get_config()["network_name"] == "unet_time_conditional"

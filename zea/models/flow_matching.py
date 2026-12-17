@@ -82,7 +82,7 @@ class FlowMatchingModel(DiffusionModel):
         self,
         input_shape,
         input_range=(0, 1),
-        network_name="unet_time_conditional",
+        network_name=None,
         network_kwargs=None,
         name="flow_matching_model",
         guidance="dps",
@@ -104,7 +104,8 @@ class FlowMatchingModel(DiffusionModel):
             input_range: Range of the input data. Default ``(0, 1)``.
             network_name: Network architecture. One of
                 ``"unet_time_conditional"``, ``"dense_time_conditional"``, or
-                ``"dit_time_conditional"`` (Diffusion Transformer).
+                ``"dit_time_conditional"`` (Diffusion Transformer). Default ``None``
+                is ``"unet_time_conditional"``, unless ``network`` is given.
             network_kwargs: Extra keyword arguments forwarded to the network
                 constructor.
             name: Model name. Default ``"flow_matching_model"``.

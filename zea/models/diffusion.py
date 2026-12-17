@@ -73,7 +73,7 @@ class DiffusionModel(DeepGenerativeModel):
         input_range=(0, 1),
         min_signal_rate=0.02,
         max_signal_rate=0.95,
-        network_name="unet_time_conditional",
+        network_name=None,
         network_kwargs=None,
         name="diffusion_model",
         guidance="dps",
@@ -96,7 +96,8 @@ class DiffusionModel(DeepGenerativeModel):
             max_signal_rate: Maximum signal rate for the diffusion schedule.
             network_name: Name of the network architecture to use. Options are
                 "unet_time_conditional", "dense_time_conditional", or
-                "dit_time_conditional" (Diffusion Transformer).
+                "dit_time_conditional" (Diffusion Transformer). Default ``None``
+                is "unet_time_conditional", unless ``network`` is given.
             network_kwargs: Additional keyword arguments for the network.
             name: Name of the model.
             guidance: Guidance method to use. Can be a string, a dict with
@@ -111,9 +112,8 @@ class DiffusionModel(DeepGenerativeModel):
             network: Your own time-conditional network, a Keras model called as
                 ``network([noisy_images, times])``, or as
                 ``network([noisy_images, times, *condition])`` when ``conditional``.
-                Replaces the network built from ``network_name`` and ``network_kwargs``,
-                which are then ignored. Default ``None`` builds the network from
-                ``network_name``.
+                Use it instead of ``network_name`` and ``network_kwargs``. Default
+                ``None`` builds the network from ``network_name``.
             ema_network: Network that holds the exponential moving average of the
                 weights of ``network``, with the same weights in the same order. Its
                 weights are used as given, so start it from those of ``network``.
@@ -144,7 +144,11 @@ class DiffusionModel(DeepGenerativeModel):
         self.input_range = input_range
         self.min_signal_rate = min_signal_rate
         self.max_signal_rate = max_signal_rate
-        self.network_name = None if network is not None else network_name
+        if network is not None and (network_name is not None or network_kwargs):
+            raise ValueError("Pass either network, or network_name and network_kwargs, not both.")
+        if network is None and network_name is None:
+            network_name = "unet_time_conditional"
+        self.network_name = network_name
         self.network_kwargs = network_kwargs or {}
         self.conditional = conditional
         self.ema_val = ema_val
