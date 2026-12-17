@@ -314,3 +314,23 @@ def test_conditional_model_needs_a_condition():
     model = _make_custom_model("flow_matching", conditional=True)
     with pytest.raises(ValueError, match="condition"):
         model._unpack_training_batch((_data(),))
+
+
+@pytest.mark.parametrize("model_name", MODEL_NAMES)
+@run_in_backend("jax")
+def test_subclass_without_condition_argument_trains(model_name):
+    """A subclass that overrides ``denoise`` as before conditioning existed still trains."""
+    base = type(_make_model(model_name))
+
+    class OldStyleModel(base):
+        def denoise(self, noisy_images, noise_rates, signal_rates, training, network=None):
+            return super().denoise(noisy_images, noise_rates, signal_rates, training, network)
+
+    model = OldStyleModel(
+        input_shape=(2,),
+        network_name="dense_time_conditional",
+        network_kwargs={"widths": [8], "output_dim": 2},
+    )
+    model.compile(optimizer="sgd", loss=keras.losses.MeanSquaredError())
+    _fit_one_step(model)
+    assert model.sample(n_samples=2, n_steps=2, seed=DEFAULT_TEST_SEED).shape == (2, 2)

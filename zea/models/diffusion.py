@@ -46,6 +46,15 @@ def _as_list(condition):
     return list(condition) if isinstance(condition, (list, tuple)) else [condition]
 
 
+def _condition_kwargs(condition):
+    """``condition`` as keyword arguments, empty without one.
+
+    So subclasses that override ``denoise`` or ``call`` without a ``condition``
+    argument keep working for unconditional models.
+    """
+    return {} if condition is None else {"condition": condition}
+
+
 def _current_value(scope, variable, fallback):
     """The value ``variable`` holds in a ``StatelessScope``, or ``fallback`` if unassigned."""
     value = scope.get_current_value(variable)
@@ -514,7 +523,7 @@ class DiffusionModel(DeepGenerativeModel):
         noisy_data = signal_rates * data + noise_rates * noises
 
         pred_noises, pred_images = self.denoise(
-            noisy_data, noise_rates, signal_rates, training=training, condition=condition
+            noisy_data, noise_rates, signal_rates, training=training, **_condition_kwargs(condition)
         )
         return self.loss(noises, pred_noises), self.loss(data, pred_images)
 
@@ -763,7 +772,10 @@ class DiffusionModel(DeepGenerativeModel):
         """
 
         pred_noises = self(
-            [noisy_images, noise_rates**2], training=training, network=network, condition=condition
+            [noisy_images, noise_rates**2],
+            training=training,
+            network=network,
+            **_condition_kwargs(condition),
         )
         pred_images = (noisy_images - noise_rates * pred_noises) / signal_rates
 

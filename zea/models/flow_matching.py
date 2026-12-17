@@ -30,7 +30,7 @@ import keras
 from keras import ops
 
 from zea.internal.registry import model_registry
-from zea.models.diffusion import DiffusionModel
+from zea.models.diffusion import DiffusionModel, _condition_kwargs
 from zea.models.preset_utils import register_presets
 from zea.models.presets import flow_matching_presets
 from zea.models.utils import LossTrackerWrapper
@@ -340,7 +340,10 @@ class FlowMatchingModel(DiffusionModel):
             ``pred_images`` is :math:`\\hat{x}_0`.
         """
         pred_velocities = self(
-            [noisy_images, noise_rates], training=training, network=network, condition=condition
+            [noisy_images, noise_rates],
+            training=training,
+            network=network,
+            **_condition_kwargs(condition),
         )
         # x̂₀ = x_t - t · v
         pred_images = noisy_images - noise_rates * pred_velocities
@@ -493,7 +496,9 @@ class FlowMatchingModel(DiffusionModel):
         # Target velocity: v = ε − x₀
         target_velocities = noises - data
 
-        pred_velocities = self([noisy_data, noise_rates], training=training, condition=condition)
+        pred_velocities = self(
+            [noisy_data, noise_rates], training=training, **_condition_kwargs(condition)
+        )
         pred_images = noisy_data - noise_rates * pred_velocities
         return self.loss(target_velocities, pred_velocities), self.loss(data, pred_images)
 
