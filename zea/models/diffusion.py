@@ -41,6 +41,11 @@ from zea.utils import ProgressBar
 tf = _import_tf()
 
 
+def _as_list(condition):
+    """A condition as a list of network inputs."""
+    return list(condition) if isinstance(condition, (list, tuple)) else [condition]
+
+
 def _current_value(scope, variable, fallback):
     """The value ``variable`` holds in a ``StatelessScope``, or ``fallback`` if unassigned."""
     value = scope.get_current_value(variable)
@@ -67,6 +72,9 @@ class DiffusionModel(DeepGenerativeModel):
         ema_val=0.999,
         min_t=0.0,
         max_t=1.0,
+        network=None,
+        ema_network=None,
+        conditional=False,
         **kwargs,
     ):
         """Initialize a diffusion model.
@@ -91,6 +99,23 @@ class DiffusionModel(DeepGenerativeModel):
             ema_val: Exponential moving average value for the network weights.
             min_t: Minimum diffusion time for sampling during training.
             max_t: Maximum diffusion time for sampling during training.
+            network: Your own time-conditional network, a Keras model called as
+                ``network([noisy_images, times])``, or as
+                ``network([noisy_images, times, *condition])`` when ``conditional``.
+                Replaces the network built from ``network_name`` and ``network_kwargs``,
+                which are then ignored. Default ``None`` builds the network from
+                ``network_name``.
+            ema_network: Network that holds the exponential moving average of the
+                weights of ``network``, with the same weights in the same order. Its
+                weights are used as given, so start it from those of ``network``.
+                Only used with ``network``. Default ``None`` clones ``network`` with
+                ``keras.models.clone_model`` and copies its weights; pass it for a
+                network that ``clone_model`` cannot rebuild.
+            conditional: If ``True``, training batches are ``(x, condition)`` and the
+                condition (a tensor, or a tuple or list of tensors) is passed to the
+                network as extra inputs after the time. Sampling does not take a
+                condition, so a conditional network needs a default for it. Default
+                ``False`` ignores anything after ``x`` in a batch, as before.
             **kwargs: Additional arguments.
         """
         if "operator" in kwargs:
@@ -110,15 +135,20 @@ class DiffusionModel(DeepGenerativeModel):
         self.input_range = input_range
         self.min_signal_rate = min_signal_rate
         self.max_signal_rate = max_signal_rate
-        self.network_name = network_name
+        self.network_name = None if network is not None else network_name
         self.network_kwargs = network_kwargs or {}
+        self.conditional = conditional
         self.ema_val = ema_val
 
         # reverse diffusion (i.e. sampling) goes from t = max_t to t = min_t
         self.min_t = min_t
         self.max_t = max_t
 
-        if network_name == "unet_time_conditional":
+        if network is not None:
+            if isinstance(network, dict):  # from get_config
+                network = keras.saving.deserialize_keras_object(network)
+            self.network = network
+        elif network_name == "unet_time_conditional":
             self.network = get_time_conditional_unetwork(
                 image_shape=self.input_shape,
                 **self.network_kwargs,
@@ -139,8 +169,14 @@ class DiffusionModel(DeepGenerativeModel):
 
         # Also initialize the exponential moving average network. `clone_model`
         # creates fresh (random) weights, so copy them over from the network.
-        self.ema_network = keras.models.clone_model(self.network)
-        self.ema_network.set_weights(self.network.get_weights())
+        if network is None or ema_network is None:
+            ema_network = keras.models.clone_model(self.network)
+            ema_network.set_weights(self.network.get_weights())
+        elif [tuple(w.shape) for w in ema_network.weights] != [
+            tuple(w.shape) for w in self.network.weights
+        ]:
+            raise ValueError("ema_network must have the weights of network, in the same order.")
+        self.ema_network = ema_network
         self.ema_network.trainable = False
 
         self.image_loss_tracker = LossTrackerWrapper("i_loss")
@@ -179,6 +215,11 @@ class DiffusionModel(DeepGenerativeModel):
                 "ema_val": self.ema_val,
             }
         )
+        # Only written when used, so configs of built-in networks are unchanged.
+        if self.network_name is None:
+            config["network"] = keras.saving.serialize_keras_object(self.network)
+        if self.conditional:
+            config["conditional"] = True
         return config
 
     # Decorate the accessors, not the property, so type checkers flag reads and writes.
@@ -252,7 +293,7 @@ class DiffusionModel(DeepGenerativeModel):
         self.guidance_fn = guidance
         self.measurement_model = guidance.measurement_model
 
-    def call(self, inputs, training: bool = False, network=None, **kwargs):
+    def call(self, inputs, training: bool = False, network=None, condition=None, **kwargs):
         """Call the score network.
 
         If network is not provided, will use the exponential moving
@@ -266,6 +307,8 @@ class DiffusionModel(DeepGenerativeModel):
             network: Explicit network to call.  If ``None``, the EMA network
                 is used during inference and the online network during
                 training.
+            condition: Extra network inputs, appended to ``inputs``: a tensor, or
+                a tuple or list of tensors. Default ``None`` adds none.
             **kwargs: Extra keyword arguments forwarded to the network.
 
         Returns:
@@ -273,6 +316,8 @@ class DiffusionModel(DeepGenerativeModel):
         """
         if network is None:
             network = self.network if training else self.ema_network
+        if condition is not None:
+            inputs = [*inputs, *_as_list(condition)]
 
         # Under mixed precision the network computes in float16, but the diffusion
         # maths around it (and the loss) must run in the variable dtype (float32).
@@ -449,7 +494,7 @@ class DiffusionModel(DeepGenerativeModel):
         Returns:
             tuple: ``(noise_loss, image_loss)``.
         """
-        data, _, _ = keras.utils.unpack_x_y_sample_weight(data)
+        data, condition = self._unpack_training_batch(data)
         batch_size, *input_shape = ops.shape(data)
         n_dims = len(input_shape)
 
@@ -469,9 +514,22 @@ class DiffusionModel(DeepGenerativeModel):
         noisy_data = signal_rates * data + noise_rates * noises
 
         pred_noises, pred_images = self.denoise(
-            noisy_data, noise_rates, signal_rates, training=training
+            noisy_data, noise_rates, signal_rates, training=training, condition=condition
         )
         return self.loss(noises, pred_noises), self.loss(data, pred_images)
+
+    def _unpack_training_batch(self, data):
+        """Split a training batch into the clean data and the condition.
+
+        The condition is the second element of a ``(x, condition)`` batch when
+        :attr:`conditional`, else ``None`` (and anything after ``x`` is ignored).
+        """
+        data, condition, _ = keras.utils.unpack_x_y_sample_weight(data)
+        if not self.conditional:
+            return data, None
+        if condition is None:
+            raise ValueError("A conditional model trains on (x, condition) batches.")
+        return data, condition
 
     def train_step(self, *args):
         """Custom train step so we can call model.fit() on the diffusion model.
@@ -678,6 +736,7 @@ class DiffusionModel(DeepGenerativeModel):
         signal_rates,
         training: bool,
         network=None,
+        condition=None,
     ):
         """Predict the noise component and derive the clean-image estimate.
 
@@ -694,6 +753,8 @@ class DiffusionModel(DeepGenerativeModel):
             training: Whether to call the network in training mode.
             network: Explicit network to use.  If ``None``, chosen based on
                 ``training`` (see :meth:`call`).
+            condition: Extra network inputs of a conditional model (see
+                :meth:`~DiffusionModel.call`). Default ``None``.
 
         Returns:
             A ``(pred_noises, pred_images)`` tuple where ``pred_noises`` is
@@ -701,7 +762,9 @@ class DiffusionModel(DeepGenerativeModel):
             estimate of ``x_0``.
         """
 
-        pred_noises = self([noisy_images, noise_rates**2], training=training, network=network)
+        pred_noises = self(
+            [noisy_images, noise_rates**2], training=training, network=network, condition=condition
+        )
         pred_images = (noisy_images - noise_rates * pred_noises) / signal_rates
 
         return pred_noises, pred_images
