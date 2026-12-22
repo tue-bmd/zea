@@ -9,8 +9,11 @@ import hashlib
 import inspect
 import os
 import platform
+import sys
 import tempfile
+import warnings
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -82,107 +85,190 @@ def first_not_none_item(arr):
     return non_none_items[0] if non_none_items else None
 
 
-def deprecated(replacement=None):
-    """Decorator to mark a function, method, or attribute as deprecated.
+_deprecation_call_sites = set()
+
+
+def warn_deprecated(message, stacklevel=1):
+    """Report a deprecation as a :class:`DeprecationWarning` and with :func:`zea.log.deprecated`.
+
+    The log message is shown once per call site, so deprecated calls in a loop log once.
 
     Args:
-        replacement (str, optional): The name of the replacement function, method, or attribute.
+        message (str): The message.
+        stacklevel (int): Which frame made the deprecated call, as in :func:`warnings.warn`:
+            1 is the caller of this function, 2 its caller, and so on.
+    """
+    warnings.warn(message, DeprecationWarning, stacklevel=stacklevel + 1)
+    if log._warnings_suppressed.get():
+        return  # don't use up the call site while the log is muted
+    frame = sys._getframe(1)
+    # Walk up to the requested frame, stopping at the outermost one if the stack is shallower.
+    for _ in range(stacklevel - 1):
+        if frame.f_back is None:
+            break
+        frame = frame.f_back
+    call_site = (message, frame.f_code.co_filename, frame.f_lineno)
+    if call_site not in _deprecation_call_sites:
+        _deprecation_call_sites.add(call_site)
+        log.deprecated(message)
+
+
+def deprecated_alias(value, old_value, old, new, caller):
+    """Map the deprecated keyword argument ``old`` onto its replacement ``new``.
+
+    Args:
+        value: The value passed as ``new``.
+        old_value: The value passed as ``old``.
+        old (str): The deprecated argument name.
+        new (str): The name of its replacement.
+        caller (str): The name of the function, for the messages.
 
     Returns:
-        callable: The decorated function, method, or property.
+        ``old_value`` (with a deprecation warning) when given, else ``value``.
 
     Raises:
-        DeprecationWarning: A warning is issued when the deprecated item is called or accessed.
+        TypeError: If both ``old`` and ``new`` are given.
+    """
+    if old_value is None:
+        return value
+    if value is not None:
+        raise TypeError(f"{caller}() got both {new!r} and its deprecated alias {old!r}.")
+    warn_deprecated(f"{caller}({old}=...) is deprecated, use {new}=... instead.", stacklevel=3)
+    return old_value
+
+
+class _DeprecatedProperty(property):
+    """A property that reports a deprecation on every get, set and delete."""
+
+    message = ""
+
+    def __get__(self, obj, objtype=None):
+        if obj is not None:
+            warn_deprecated(self.message, stacklevel=2)
+        return super().__get__(obj, objtype)
+
+    def __set__(self, obj, value):
+        warn_deprecated(self.message, stacklevel=2)
+        super().__set__(obj, value)
+
+    def __delete__(self, obj):
+        warn_deprecated(self.message, stacklevel=2)
+        super().__delete__(obj)
+
+    # property.getter/setter/deleter return a copy; keep the message on it.
+    def getter(self, fget):
+        return self._keep_message(super().getter(fget))
+
+    def setter(self, fset):
+        return self._keep_message(super().setter(fset))
+
+    def deleter(self, fdel):
+        return self._keep_message(super().deleter(fdel))
+
+    def _keep_message(self, prop):
+        prop.message = self.message
+        return prop
+
+
+def _deprecated(message, /):
+    """Mark a function, method, class or property as deprecated.
+
+    Using it reports a :class:`DeprecationWarning` and logs the message once per call site,
+    see :func:`warn_deprecated`. Type checkers see :func:`typing_extensions.deprecated`
+    (PEP 702), so editors flag uses of deprecated functions and classes.
+
+    Args:
+        message (str): What to use instead, e.g. ``"Use new_function instead."``.
+
+    Returns:
+        callable: The decorator.
 
     Example:
         >>> from zea.internal.utils import deprecated
-        >>> class MyClass:
-        ...     @deprecated(replacement="new_method")
-        ...     def old_method(self):
-        ...         print("This is the old method.")
-        ...
-        ...     @deprecated(replacement="new_attribute")
-        ...     def __init__(self):
-        ...         self._old_attribute = "Old value"
-        ...
-        ...     @deprecated(replacement="new_property")
-        ...     @property
-        ...     def old_property(self):
-        ...         return self._old_attribute
+        >>> @deprecated("Use new_function instead.")
+        ... def old_function():
+        ...     return "old"
 
-        >>> # Using the deprecated method
+        >>> class MyClass:
+        ...     def __init__(self):
+        ...         self.new_attribute = "value"
+        ...
+        ...     @deprecated("Use new_attribute instead.")
+        ...     @property
+        ...     def old_attribute(self):
+        ...         return self.new_attribute
+        ...
+        ...     @old_attribute.setter
+        ...     def old_attribute(self, value):
+        ...         self.new_attribute = value
+
+        >>> old_function()
+        'old'
         >>> obj = MyClass()
-        >>> obj.old_method()
-        This is the old method.
-        >>> # Accessing the deprecated attribute
-        >>> print(obj.old_property)
-        Old value
-        >>> # Setting value to the deprecated attribute
-        >>> obj.old_property = "New value"
+        >>> obj.old_attribute = "new"
+        >>> obj.new_attribute
+        'new'
     """
 
     def decorator(item):
-        if callable(item):
-            # If it's a function or method
-            @functools.wraps(item)
-            def wrapper(*args, **kwargs):
-                if replacement:
-                    log.deprecated(
-                        f"Call to deprecated {item.__name__}. Use {replacement} instead."
-                    )
-                else:
-                    log.deprecated(f"Call to deprecated {item.__name__}.")
-                return item(*args, **kwargs)
+        if isinstance(item, property):
+            prop = _DeprecatedProperty(item.fget, item.fset, item.fdel, item.__doc__)
+            prop.message = f"{item.fget.__qualname__} is deprecated. {message}"
+            return prop
 
-            # Preserve the original signature so introspection-based tooling (e.g.
-            # keras.Operation's auto get_config, which uses inspect.getfullargspec)
-            # still sees the real parameters instead of this wrapper's *args/**kwargs.
-            wrapper.__signature__ = inspect.signature(item)  # ty: ignore[unresolved-attribute]
-            return wrapper
-        elif isinstance(item, property):
-            # If it's a property of a class
-            def getter(self):
-                if replacement:
-                    log.deprecated(
-                        f"Access to deprecated attribute {item.fget.__name__}, "
-                        f"use {replacement} instead."
-                    )
-                else:
-                    log.deprecated(f"Access to deprecated attribute {item.fget.__name__}.")
-                return item.fget(self)
+        if not callable(item):
+            raise TypeError(
+                "@deprecated can only be applied to functions, methods, classes or properties."
+            )
+        full_message = f"{item.__qualname__} is deprecated. {message}"
 
-            def setter(self, value):
-                if replacement:
-                    log.deprecated(
-                        f"Setting value to deprecated attribute {item.fget.__name__}, "
-                        f"use {replacement} instead."
-                    )
-                else:
-                    log.deprecated(f"Setting value to deprecated attribute {item.fget.__name__}.")
+        if isinstance(item, type):
+            if item.__init__ is not object.__init__:
+                # Wrap __init__, so copying and unpickling (which skip __init__) don't warn.
+                original_init = item.__init__
 
-                if item.fset is None:
-                    raise AttributeError(f"{item.fget.__name__} is read-only")
-                item.fset(self, value)
+                @functools.wraps(original_init)
+                def __init__(self, *args, **kwargs):
+                    warn_deprecated(full_message, stacklevel=2)
+                    original_init(self, *args, **kwargs)
 
-            def deleter(self):
-                if replacement:
-                    log.deprecated(
-                        f"Deleting deprecated attribute {item.fget.__name__}, "
-                        f"use {replacement} instead."
-                    )
-                else:
-                    log.deprecated(f"Deleting deprecated attribute {item.fget.__name__}.")
+                __init__.__signature__ = inspect.signature(original_init)  # ty: ignore[missing-attribute]
+                item.__init__ = __init__
+            else:
+                # Classes that inherit object.__init__ (e.g. tuple subclasses) take their
+                # arguments in __new__; wrap it, as typing_extensions.deprecated does.
+                original_new = item.__new__
 
-                if item.fdel is None:
-                    raise AttributeError(f"{item.fget.__name__} cannot be deleted")
-                item.fdel(self)
+                @functools.wraps(original_new)
+                def __new__(cls, /, *args, **kwargs):
+                    warn_deprecated(full_message, stacklevel=2)
+                    if original_new is not object.__new__:
+                        return original_new(cls, *args, **kwargs)
+                    if cls.__init__ is object.__init__ and (args or kwargs):
+                        raise TypeError(f"{cls.__name__}() takes no arguments")
+                    return original_new(cls)
 
-            return property(getter, setter, deleter)
+                item.__new__ = staticmethod(__new__)
+            item.__deprecated__ = full_message
+            return item
 
-        else:
-            raise TypeError("Decorator can only be applied to functions, methods, or properties.")
+        @functools.wraps(item)
+        def wrapper(*args, **kwargs):
+            warn_deprecated(full_message, stacklevel=2)
+            return item(*args, **kwargs)
+
+        # Keep the real signature for introspection, e.g. keras.Operation's get_config.
+        wrapper.__signature__ = inspect.signature(item)  # ty: ignore[missing-attribute]
+        wrapper.__deprecated__ = full_message  # ty: ignore[missing-attribute]
+        return wrapper
 
     return decorator
+
+
+if TYPE_CHECKING:
+    from typing_extensions import deprecated
+else:
+    deprecated = _deprecated
 
 
 @contextlib.contextmanager
@@ -225,6 +311,36 @@ def atomic_write(path, suffix=None):
         # Includes KeyboardInterrupt/SystemExit: clean up the partial temp file.
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def load_json_cache(path, max_age: float):
+    """The JSON stored at `path` by :func:`store_json_cache`, or ``None`` if it is missing,
+    unreadable or older than `max_age` seconds."""
+    import json
+    import time
+
+    path = Path(path)
+    try:
+        if time.time() - path.stat().st_mtime >= max_age:
+            return None
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def store_json_cache(path, data) -> None:
+    """Store `data` as JSON at `path`, readable only by this user, for
+    :func:`load_json_cache`. A failure is logged, not raised: the cache is optional."""
+    import json
+
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # atomic_write goes through mkstemp, so the file is private to this user (0600).
+        with atomic_write(path, suffix=".part") as tmp:
+            tmp.write_text(json.dumps(data))
+    except OSError as exc:
+        log.debug(f"Could not write the cache file {path}: {exc}")
 
 
 def calculate_file_hash(file_path, omit_line_str=None):

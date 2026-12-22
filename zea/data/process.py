@@ -181,7 +181,7 @@ def _run_passthrough(
             data_key = f.format_key(key)
             _dset = f.dataset(data_key)
             # A map-style key such as "image" resolves to a group, not a dataset: read its
-            # values child, the same way load_file does.
+            # values child.
             if isinstance(_dset, _GroupProxy):
                 _dset = _dset.values
             arr = np.asarray(_dset[:n_frames] if n_frames is not None else _dset[:])

@@ -10,6 +10,18 @@ from 45 patients with ground-truth left-ventricle segmentation masks at
 end-diastole (ED) and end-systole (ES).  Volumes are stored as NIfTI
 (``.nii.gz``) files with isotropic voxel spacing.
 
+Each converted file holds the scan-converted (Cartesian) volume and the same volume
+resampled onto a polar ``(radius, lateral angle, elevation angle)`` grid (``image_polar``),
+which can be scan converted back with :func:`zea.display.scan_convert_3d`. CETUS does not
+include the acquisition geometry, so the scan frustum (apex, angle ranges and depth) is estimated
+from every volume with :func:`zea.tools.fit_scan_cone.detect_frustum_parameters`.
+The volumes come from three scanners. The sectors of 30 volumes (15 patients) are not a
+frustum (a pyramid) but a fan of 2-D sectors tilted in elevation. For these the
+polar grid is a frustum that encloses the whole sector, so parts of it lie outside the
+sector, and ``custom/polar_geometry/sector_type`` is ``"fan"`` instead of ``"pyramid"``.
+Sector corners that were cropped off the original Cartesian volumes are background in the
+polar volume too. Pass ``--no-polar`` to store only the Cartesian volumes.
+
 Dataset splits:
 
 * **Train** - patients 1-30
@@ -41,22 +53,27 @@ Dataset splits:
 
 from __future__ import annotations
 
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from tqdm import tqdm
 
 from zea import log
+from zea.data.convert.frustum import cartesian_coordinates, polar_volume, validate_existing_output
 from zea.data.convert.utils import (
     check_output_dir_ownership,
     download_from_girder,
     require_output_dir_ownership,
+    run_conversion_tasks,
     sitk_load,
     upload_dataset_to_hf,
     write_dataset_card,
 )
 from zea.data.file import File
+from zea.tools.fit_scan_cone import detect_frustum_parameters
+
+# Default shape (n_r, n_lateral_angles, n_elevation_angles) of the polar volume. The radial
+# step is then close to the 0.58 mm voxel size of the Cartesian volumes.
+DEFAULT_POLAR_SHAPE = (256, 128, 128)
 
 # Citation text for inclusion in every converted file
 CETUS_CITATION = (
@@ -120,14 +137,29 @@ def _detect_background_level(volume: np.ndarray) -> float:
     return bg_level
 
 
-def process_cetus(source_path, output_path, overwrite=False):
+def process_cetus(source_path, output_path, overwrite=False, polar_shape=DEFAULT_POLAR_SHAPE):
     """Convert a single CETUS patient time-point to a zea HDF5 file.
 
-    Each file stores the 3D B-mode volume as ``image`` (scan-converted image).
+    Each file stores the 3D B-mode volume as ``image`` (scan-converted image) and the
+    same volume resampled onto a polar ``(radius, lateral angle, elevation angle)`` grid as
+    ``image_polar``.
+    The polar grid spans the scan frustum detected with
+    :func:`~zea.tools.fit_scan_cone.detect_frustum_parameters` and is sampled with
+    trilinear interpolation. Its ranges are stored as custom elements in the
+    ``polar_geometry`` group: ``rlims`` (m), ``lateral_angle_limits`` and
+    ``elevation_angle_limits`` (rad), and the ``apex`` as a fractional ``(z, x, y)`` voxel
+    index into ``image``. The group also holds the ``sector_type`` string: ``"pyramid"`` if
+    the sector is the frustum itself,
+    ``"fan"`` if it is a fan of tilted 2-D sectors that the frustum encloses, so that
+    ``image_polar`` has empty regions at its lateral-angle edges, or ``"unknown"``. With
+    ``polar_shape=None`` only ``image`` is stored, without ``image_polar`` and
+    ``polar_geometry``.
+
     If a corresponding ground truth segmentation file exists, it is stored as a
-    ``Segmentation`` map under ``data/segmentation``. Both maps share a
-    per-voxel coordinate grid (shape ``(D, H, W, 3)``) derived from the NIfTI
-    voxel spacing.
+    ``Segmentation`` map under ``data/segmentation`` and shares the per-voxel coordinates
+    of ``image``. All coordinates are ``[x, y, z]`` positions in metres with the estimated
+    apex at the origin, also when no polar volume is stored, so the scan frustum is always
+    detected.
 
     Patient ID and citation are stored in the ``metadata`` group.
     License information is embedded in the file description.
@@ -137,6 +169,13 @@ def process_cetus(source_path, output_path, overwrite=False):
         output_path (str or Path): Path to the output ``.hdf5`` file.
         overwrite (bool, optional): Whether to overwrite an existing output file.
             Defaults to False.
+        polar_shape (tuple or None, optional): Shape
+            ``(n_r, n_lateral_angles, n_elevation_angles)`` of the polar volume, or None to
+            store only the Cartesian volume. Defaults to :data:`DEFAULT_POLAR_SHAPE`.
+
+    Raises:
+        ValueError: If the scan frustum cannot be detected or an existing output does not
+            match the requested polar mode and shape.
     """
     source_path = Path(source_path)
     output_path = Path(output_path)
@@ -146,16 +185,17 @@ def process_cetus(source_path, output_path, overwrite=False):
         if overwrite:
             output_path.unlink()
         else:
+            validate_existing_output(output_path, polar_shape)
             log.info("Output file %s already exists. Skipping.", log.yellow(output_path))
             return
 
     # Load B-mode volume
     volume, metadata = sitk_load(source_path)
-    # volume shape: (depth, height, width) — 3D
+    # volume shape: (depth, height, width) = (z, x, y), with the apex at the top.
 
-    # Voxel spacing in meters (NIfTI stores in mm-like units depending on header;
-    # CETUS uses meters based on the spacing values ~0.0005763)
-    voxel_spacing = np.array(metadata["spacing"], dtype=np.float64)
+    # Voxel spacing in meters (CETUS stores it in metres, ~0.0005763). SimpleITK lists the
+    # spacing in image (x, y, z) order, which is the reverse of the NumPy axes.
+    voxel_spacing = np.array(metadata["spacing"][::-1], dtype=np.float64)
 
     # The CETUS volumes have a background padding value that is nonzero and varies per file.
     # Here we detect it from the histogram and create a binary mask so that
@@ -164,8 +204,16 @@ def process_cetus(source_path, output_path, overwrite=False):
     bg_mask = volume.astype(int) == bg_level
 
     # Convert B-mode intensity [0, 255] to dB range [-60, 0].
-    volume_db = (volume / 255.0) * 60.0 - 60.0
+    volume_db = volume.astype(np.float32) * np.float32(60.0 / 255.0) - np.float32(60.0)
     volume_db[bg_mask] = -60.0
+
+    # Estimate the scan frustum from the voxels that hold data. Its apex is the origin of the
+    # coordinates, also without a polar volume. Besides the background level, the raw volumes
+    # have zeros in the last plane(s) along each axis. Both are at the -60 dB floor, so only
+    # voxels above it count as data. Otherwise the zero planes join the sector wherever it
+    # touches those borders.
+    frustum = detect_frustum_parameters(volume_db > -60.0, spacing=voxel_spacing)
+    log.debug("%s: detected scan frustum %s", source_path.name, frustum)
 
     # Store as image with shape (n_frames, depth, height, width).
     # For 3D volumes, n_frames=1 (single time point: ED or ES).
@@ -181,23 +229,21 @@ def process_cetus(source_path, output_path, overwrite=False):
     time_point = stem.split("_")[-1]  # "ED" or "ES"
     patient_name = stem.split("_")[0]  # e.g. "patient01"
 
-    # Build data dict
-    D, H, W = volume.shape
-
-    # Build per-voxel coordinate grid from voxel spacing.
-    # Shape: (1, D, H, W, 3) — valid for both image (1,D,H,W) and segmentation (1,D,H,W,1).
-    d_range = np.arange(D, dtype=np.float32) * voxel_spacing[0]
-    h_range = np.arange(H, dtype=np.float32) * voxel_spacing[1]
-    w_range = np.arange(W, dtype=np.float32) * voxel_spacing[2]
-    d_grid, h_grid, w_grid = np.meshgrid(d_range, h_range, w_range, indexing="ij")
-    coordinates = np.stack([d_grid, h_grid, w_grid], axis=-1)  # (D, H, W, 3)
+    # Per-voxel [x, y, z] positions, shared by image (1, D, H, W) and segmentation
+    # (1, D, H, W, 1), in the same apex-centred frame as the polar coordinates.
+    coordinates = cartesian_coordinates(volume.shape, frustum["apex"], voxel_spacing)
 
     data = {
         "image": {
-            "values": image_values.astype(np.float32),
+            "values": image_values,
             "coordinates": coordinates,
-        }
+        },
     }
+    custom = []
+    if polar_shape is not None:
+        data["image_polar"], custom = polar_volume(
+            volume_db, frustum, polar_shape, voxel_spacing, source_path.name
+        )
 
     if gt_path.exists():
         gt_volume, _ = sitk_load(gt_path)
@@ -211,9 +257,14 @@ def process_cetus(source_path, output_path, overwrite=False):
         }
 
     # Build description for this file
+    polar_note = (
+        ", with a polar resampling on an estimated scan frustum (image_polar)"
+        if polar_shape is not None
+        else ""
+    )
     file_description = (
         f"CETUS dataset - {patient_name} {time_point} - "
-        f"3D echocardiographic volume converted to zea format. "
+        f"3D echocardiographic volume converted to zea format{polar_note}. "
         f"Voxel spacing: {voxel_spacing.tolist()} m. "
         f"License: {CETUS_LICENSE}. "
         f"Citation: {CETUS_CITATION}"
@@ -234,7 +285,10 @@ def process_cetus(source_path, output_path, overwrite=False):
         # - Philips system refered as iE33, using a X5-1 probe;
         # - Siemens system refered as SC2000, using 4Z1c probe.
         description=file_description,
+        custom=custom,
         overwrite=overwrite,
+        # image_polar is not a built-in data field, which File.create warns about.
+        ignore_warnings=polar_shape is not None,
     )
 
 
@@ -242,19 +296,15 @@ def _process_task(task):
     """Unpack a task tuple and invoke process_cetus in a worker process.
 
     Args:
-        task (tuple): ``(source_file_str, output_file_str)``
+        task (tuple): ``(source_file_str, output_file_str, polar_shape)``, with
+            ``polar_shape`` None to store only the Cartesian volume.
     """
-    source_file_str, output_file_str = task
+    source_file_str, output_file_str, polar_shape = task
     source_file = Path(source_file_str)
     output_file = Path(output_file_str)
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
-
-    try:
-        process_cetus(source_file, output_file, overwrite=False)
-    except Exception:
-        log.error("Error processing %s", log.yellow(source_file))
-        raise
+    process_cetus(source_file, output_file, overwrite=False, polar_shape=polar_shape)
 
 
 def download_cetus(  # pragma: no cover
@@ -303,12 +353,34 @@ def convert_cetus(args):
               Girder server.
             - no_hyperthreading (bool, optional): If True, run tasks serially instead
               of using a process pool.
+            - polar_shape (tuple, optional): Shape
+              ``(n_r, n_lateral_angles, n_elevation_angles)`` of the polar volumes. Defaults
+              to :data:`DEFAULT_POLAR_SHAPE`.
+            - no_polar (bool, optional): If True, store only the Cartesian volumes,
+              without ``image_polar``. Defaults to False.
             - upload (bool, optional): If True, upload the converted dataset to
               HuggingFace Hub after conversion. Only for zea maintainers with push
               access to the repository.
+
+    Raises:
+        ValueError: If ``polar_shape`` is invalid, or ``no_polar`` and ``upload`` are both
+            set: the dataset on the Hub includes the polar volumes.
+        RuntimeError: If any file failed to convert, after the other files are written and
+            before anything is uploaded. Each failure is logged with its file name.
     """
     cetus_source_folder = Path(args.src)
     cetus_output_folder = Path(args.dst)
+    if getattr(args, "no_polar", False):
+        if getattr(args, "upload", False):
+            raise ValueError(
+                "--no-polar cannot be combined with --upload: the CETUS dataset on the Hub "
+                "includes the polar volumes."
+            )
+        polar_shape = None
+    else:
+        polar_shape = tuple(getattr(args, "polar_shape", DEFAULT_POLAR_SHAPE))
+        if len(polar_shape) != 3 or min(polar_shape) < 2:
+            raise ValueError(f"polar_shape must be three sizes of at least 2, got {polar_shape}")
 
     check_output_dir_ownership(cetus_output_folder, _HF_REPO_ID)
 
@@ -351,7 +423,7 @@ def convert_cetus(args):
         output_file = cetus_output_folder / split / patient_name / output_name
         output_file.parent.mkdir(parents=True, exist_ok=True)
 
-        tasks.append((str(source_file), str(output_file)))
+        tasks.append((str(source_file), str(output_file), polar_shape))
 
     if not tasks:
         log.info("No CETUS files found to process.")
@@ -359,40 +431,26 @@ def convert_cetus(args):
 
     log.info(f"Found {len(tasks)} files to convert.")
 
-    if getattr(args, "no_hyperthreading", False):
-        log.info("Running tasks serially (no ProcessPoolExecutor)")
-        for t in tqdm(tasks, desc="Processing files (serial)"):
-            try:
-                _process_task(t)
-            except Exception as exc:
-                log.error("Failed to process %s: %s", log.yellow(t[0]), exc)
-        log.info(
-            "Conversion complete. %d files written to %s",
-            len(tasks),
-            log.yellow(cetus_output_folder),
-        )
+    failures = run_conversion_tasks(
+        _process_task, tasks, no_hyperthreading=getattr(args, "no_hyperthreading", False)
+    )
 
-        write_dataset_card(cetus_output_folder, _DATASET_CARD)
-
-        if getattr(args, "upload", False):
-            upload_cetus(cetus_output_folder, revision=args.revision)
-        return
-
-    # Parallel processing
-    with ProcessPoolExecutor() as exe:
-        futures = [exe.submit(_process_task, t) for t in tasks]
-        for future in tqdm(futures, desc="Processing files"):
-            try:
-                future.result()
-            except Exception as exc:
-                log.error("Failed to process a file: %s", exc)
     log.info(
-        "Conversion complete. %d files written to %s",
+        "Conversion complete. %d of %d files converted or already present in %s.",
+        len(tasks) - len(failures),
         len(tasks),
         log.yellow(cetus_output_folder),
     )
 
+    # Written even after failures, so that a rerun into this folder passes the ownership check.
     write_dataset_card(cetus_output_folder, _DATASET_CARD)
+
+    if failures:
+        raise RuntimeError(
+            f"{len(failures)} of {len(tasks)} CETUS files failed to convert: "
+            f"{', '.join(Path(source).name for source in sorted(failures))}. "
+            "See the errors above."
+        )
 
     if getattr(args, "upload", False):
         upload_cetus(cetus_output_folder, revision=args.revision)
@@ -483,12 +541,50 @@ test/
 Each HDF5 file follows the
 [zea data format](https://github.com/tue-bmd/zea) and contains:
 
-- `data/image/values` - B-mode volume in dB, shape `(1, depth, height, width)`
-- `data/image/coordinates` - voxel positions in metres, shape `(depth, height, width, 3)`
-- `data/segmentation/values` - binary LV endocardium mask, shape `(1, depth, height, width, 1)`
+- `data/image/values` - B-mode volume in dB, shape `(1, z, x, y)`, with depth `z` first
+- `data/image/coordinates` - voxel positions `[x, y, z]` in metres with the estimated apex
+  at the origin, shape `(z, x, y, 3)`
+- `data/image_polar/values` - the B-mode volume resampled onto a polar grid, in dB, shape
+  `(1, radius, lateral angle, elevation angle)`, `(1, 256, 128, 128)` by default
+  (`--polar-shape`). This and the `polar_geometry` elements below are left out when
+  converting with `--no-polar`.
+- `data/image_polar/coordinates` - `[x, y, z]` position in metres of every polar sample, in
+  the same frame as `data/image/coordinates`, shape `(radius, lateral angle, elevation angle, 3)`
+- `custom/polar_geometry/rlims`, `lateral_angle_limits`, `elevation_angle_limits` - extent of
+  the polar grid (metres and radians), and `custom/polar_geometry/apex` - the apex as a
+  `(z, x, y)` voxel index into `data/image`
+- `custom/polar_geometry/sector_type` - shape of the imaging sector: `pyramid` or `fan` (see
+  below)
+- `data/segmentation/values` - binary LV endocardium mask, shape `(1, z, x, y, 1)`
 - `data/segmentation/labels` - `["endocardium"]`
 - `metadata/subject/id` - patient name (e.g. `patient01`)
 - `metadata/annotations/label` - time point: `["ED"]` or `["ES"]`
+
+## Polar volumes
+
+CETUS ships only the scan-converted (Cartesian) volumes, without the acquisition geometry.
+For every volume, the scan frustum (apex, lateral and elevation angle limits, and
+depth) is estimated from the voxels that hold data, with
+`zea.tools.fit_scan_cone.detect_frustum_parameters`. The volume is then resampled onto a
+regular `(radius, lateral angle, elevation angle)` grid with trilinear interpolation, using the zea
+frustum convention (lateral angle `atan(x / z)`, elevation angle `atan(y / z)`). It can be
+scan converted back with `zea.display.scan_convert_3d` and the limits in
+`custom/polar_geometry`.
+
+This is an inverse scan conversion, so it adds an interpolation step and only approximates
+the original beam geometry. The sector comes in two shapes, stored as
+`custom/polar_geometry/sector_type`:
+
+- `pyramid` (60 volumes, 30 patients): the sector is a frustum, which the polar grid fits.
+- `fan` (30 volumes, 15 patients): the sector is a fan of 2-D sectors tilted in
+  elevation, which is narrowest laterally at zero elevation. The polar grid is a frustum
+  that encloses the whole sector, so about 5-10% of it lies outside the sector, in curved
+  regions at its lateral-angle edges.
+
+Samples outside the source array are filled with -60 dB. Background padding inside the
+array, including cropped sector corners, is also -60 dB before resampling. Near the sector
+boundary, trilinear interpolation can blend this padding with signal, producing values
+above -60 dB even on the padding side. Exact equality with -60 dB is not a sector mask.
 
 ## License
 

@@ -1,7 +1,12 @@
+import atexit
 import json
 import os
+import shutil
+import sys
+import tempfile
 import urllib.request
 import zipfile
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +17,28 @@ from zea.internal.utils import atomic_write
 
 # Girder API base URL shared by CAMUS and CETUS collections
 GIRDER_API = "https://humanheart-project.creatis.insa-lyon.fr/database/api/v1"
+
+
+def import_pydicom(dataset: str):
+    """Import and return ``pydicom``, with a hint to install ``zea[convert]`` if it is missing.
+
+    Args:
+        dataset: Name of the dataset being converted, used in the error message.
+
+    Returns:
+        The ``pydicom`` module.
+
+    Raises:
+        ImportError: If ``pydicom`` is not installed.
+    """
+    try:
+        import pydicom
+    except ImportError as exc:
+        raise ImportError(
+            f"pydicom is not installed. Install it with `pip install 'zea[convert]'` to convert "
+            f"the {dataset} dataset."
+        ) from exc
+    return pydicom
 
 
 def sitk_load(filepath: str | Path, squeeze: bool = False):
@@ -55,6 +82,55 @@ def sitk_load(filepath: str | Path, squeeze: bool = False):
     if squeeze:
         im_array = np.squeeze(im_array)
     return im_array, metadata
+
+
+def run_conversion_tasks(worker, tasks, no_hyperthreading=False, max_workers=None):
+    """Run ``worker(task)`` for every task, in a process pool or serially, and collect failures.
+
+    A failed task does not stop the others. Each failure is logged with the task's source,
+    its first element.
+
+    Args:
+        worker (callable): Top-level function that converts one task, so that it can be pickled.
+        tasks (list[tuple]): Tasks, each starting with the source path.
+        no_hyperthreading (bool, optional): Run serially instead of in a process pool.
+            Defaults to False.
+        max_workers (int, optional): Upper bound on worker processes in the pool.
+            Defaults to ``os.cpu_count() or 1``.
+
+    Returns:
+        dict: Source of every failed task -> its exception.
+    """
+    failures = {}
+    if no_hyperthreading:
+        log.info("Running tasks serially (no ProcessPoolExecutor)")
+        for task in tqdm(tasks, desc="Processing files (serial)"):
+            try:
+                worker(task)
+            except Exception as exc:
+                failures[task[0]] = exc
+                log.error("Failed to convert %s: %s", log.yellow(task[0]), exc)
+        return failures
+
+    pool_workers = (os.cpu_count() or 1) if max_workers is None else int(max_workers)
+    if pool_workers < 1:
+        raise ValueError(f"max_workers must be at least 1, got {pool_workers}")
+
+    # No more workers than tasks: the default is one per CPU, all forked up front.
+    num_workers = min(len(tasks), pool_workers)
+    # Explicit worker counts bypass ProcessPoolExecutor's default Windows cap.
+    if sys.platform == "win32":
+        num_workers = min(num_workers, 61)
+    with ProcessPoolExecutor(max_workers=num_workers) as exe:
+        futures = {exe.submit(worker, task): task for task in tasks}
+        for future in tqdm(as_completed(futures), total=len(futures), desc="Processing files"):
+            try:
+                future.result()
+            except Exception as exc:
+                source = futures[future][0]
+                failures[source] = exc
+                log.error("Failed to convert %s: %s", log.yellow(source), exc)
+    return failures
 
 
 def load_avi(file_path, mode="L"):
@@ -155,6 +231,27 @@ def unzip(src: Path, dst: Path) -> Path:
     already_unzipped_filepath.touch()
 
     return dst
+
+
+def unzip_beside(src: Path) -> Path:
+    """Unzips a .zip file next to itself, or into a fresh temp dir if its folder is read-only.
+
+    Args:
+        src (Path): Path to the .zip file to unzip.
+
+    Returns:
+        Path: Path to the unzipped directory.
+    """
+    if os.access(src.parent, os.W_OK):
+        return unzip(src, src.with_suffix(""))
+
+    # A fresh private dir each run, as reusing a predictable path in the shared temp dir
+    # would let another user plant a forged extraction.
+    tmp_dir = Path(tempfile.mkdtemp(prefix="zea_unzipped_"))
+    # Registered before extracting, so a failed or partial extraction is removed too.
+    atexit.register(shutil.rmtree, tmp_dir, ignore_errors=True)
+    log.warning(f"{src.parent} is not writable, unzipping to {tmp_dir} instead.")
+    return unzip(src, tmp_dir)
 
 
 def download_file(url: str, destination: str | Path) -> Path:  # pragma: no cover

@@ -123,6 +123,31 @@ def test_metrics_class():
     return results_no_avg["mse"]
 
 
+def test_metrics_class_image_range():
+    """Metrics class gives the same results for the same images in a different image_range."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    y_true = rng.uniform(-1, 1, (2, 32, 32, 1)).astype(np.float32)
+    y_pred = np.clip(y_true + 0.2 * rng.normal(size=y_true.shape), -1, 1).astype(np.float32)
+
+    METRIC_NAMES = ["mse", "psnr", "lpips"]
+    # clip=True is a no-op here (data within range), but also covers the clipping branch
+    results = metrics.Metrics(METRIC_NAMES, [-1, 1], clip=True)(
+        y_true, y_pred, average_batches=False
+    )
+    results_255 = metrics.Metrics(METRIC_NAMES, [0, 255])(
+        (y_true + 1) * 127.5, (y_pred + 1) * 127.5, average_batches=False
+    )
+
+    for name in METRIC_NAMES:
+        np.testing.assert_allclose(
+            results[name],
+            results_255[name],
+            rtol=1e-4,
+            atol=1e-4,
+            err_msg=f"Metric {name} depends on image_range",
+        )
+
+
 @backend_equality_check(decimal=2)
 def test_metrics_class_batch_size():
     """Test Metrics class with batch_size parameter"""
@@ -158,6 +183,29 @@ def test_metrics_class_batch_size():
 
     # Compare backends for a single metric
     return results_with_batch_size["mse"]
+
+
+def test_batched_metric_reshapes_inputs_with_their_own_channels():
+    """A batched metric gets grayscale and RGB batches paired image by image, like LPIPS needs."""
+    rng = np.random.default_rng(DEFAULT_TEST_SEED)
+    y_true = rng.random((2, 3, 8, 8, 1)).astype(np.float32)
+    y_pred = rng.random((2, 3, 8, 8, 3)).astype(np.float32)
+
+    def batched_mse(a, b):  # broadcasts the single channel, like LPIPS does
+        return ops.mean(ops.square(a - b), axis=(1, 2, 3))
+
+    out = metrics.Metrics._call_metric_fn(
+        batched_mse,
+        ops.convert_to_tensor(y_true),
+        ops.convert_to_tensor(y_pred),
+        average_batches=False,
+        return_numpy=True,
+        device=None,
+        batched=True,
+    )
+
+    expected = np.mean((y_true - y_pred) ** 2, axis=(-3, -2, -1))
+    np.testing.assert_allclose(out, expected, rtol=1e-5)
 
 
 def test_metrics_registry():

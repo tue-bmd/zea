@@ -1,5 +1,6 @@
 """Testing for `zea.data.datasets` module."""
 
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -479,8 +480,8 @@ def test_dataloader_lazy_hf_reads_the_requested_revision(tmp_path):
     np.testing.assert_array_equal(sample, expected)
 
 
-def test_dataloader_warns_when_stream_exceeds_chunk_cache():
-    """Streaming more than the chunk cache holds re-fetches every epoch, so it warns."""
+def test_dataloader_notes_when_stream_exceeds_chunk_cache():
+    """Streaming more than the chunk cache holds re-downloads every epoch, so it says so."""
     from zea.data import dataloader as dataloader_module
     from zea.data.dataloader import H5DataSource
 
@@ -489,31 +490,52 @@ def test_dataloader_warns_when_stream_exceeds_chunk_cache():
     with (
         patch("zea.data.datasets._hf_list_h5_files", return_value=[("file1.hdf5", oversized)]),
         patch("zea.data.datasets.Dataset.load_file_shapes", return_value=_FAKE_SHAPES),
-        patch.object(dataloader_module, "_warned_about_streaming", False),
+        patch.object(dataloader_module, "_noted_streaming", False),
+        patch.object(dataloader_module.chunk_cache, "ENABLED", True),
         patch("zea.data.dataloader.log") as mock_log,
     ):
         H5DataSource("hf://org/myrepo", key="data/image", lazy=True)
-        # Only the first loader warns: the message is about the data, not the loader.
+        # Only the first loader notes it: the message is about the data, not the loader.
         H5DataSource("hf://org/myrepo", key="data/image", lazy=True)
 
-    assert mock_log.warning.call_count == 1
-    assert "chunk cache" in mock_log.warning.call_args[0][0]
+    mock_log.warning.assert_not_called()
+    assert mock_log.info.call_count == 1
+    assert "chunk cache" in mock_log.info.call_args[0][0]
 
 
-def test_dataloader_does_not_warn_when_stream_fits_chunk_cache():
-    """A dataset the cache can hold streams without complaint."""
+def test_dataloader_does_not_note_when_stream_fits_chunk_cache():
+    """A dataset the cache can hold streams without comment."""
     from zea.data import dataloader as dataloader_module
     from zea.data.dataloader import H5DataSource
 
     with (
         patch("zea.data.datasets._hf_list_h5_files", return_value=[("file1.hdf5", 1024)]),
         patch("zea.data.datasets.Dataset.load_file_shapes", return_value=_FAKE_SHAPES),
-        patch.object(dataloader_module, "_warned_about_streaming", False),
+        patch.object(dataloader_module, "_noted_streaming", False),
         patch("zea.data.dataloader.log") as mock_log,
     ):
         H5DataSource("hf://org/myrepo", key="data/image", lazy=True)
 
-    mock_log.warning.assert_not_called()
+    mock_log.info.assert_not_called()
+
+
+def test_dataloader_does_not_note_when_chunk_cache_is_off():
+    """Without a chunk cache there is nothing to exceed."""
+    from zea.data import dataloader as dataloader_module
+    from zea.data.dataloader import H5DataSource
+
+    oversized = dataloader_module.chunk_cache.MAX_BYTES + 1
+
+    with (
+        patch("zea.data.datasets._hf_list_h5_files", return_value=[("file1.hdf5", oversized)]),
+        patch("zea.data.datasets.Dataset.load_file_shapes", return_value=_FAKE_SHAPES),
+        patch.object(dataloader_module, "_noted_streaming", False),
+        patch.object(dataloader_module.chunk_cache, "ENABLED", False),
+        patch("zea.data.dataloader.log") as mock_log,
+    ):
+        H5DataSource("hf://org/myrepo", key="data/image", lazy=True)
+
+    mock_log.info.assert_not_called()
 
 
 def test_dataset_hf_large_warns_about_gb_size(tmp_path):
@@ -643,3 +665,134 @@ class TestValidation:
 
         with pytest.raises(ValueError, match="broken.hdf5"):
             Folder(folder, validate=True)
+
+
+class TestSweepWorkers:
+    """The parallel per-file sweeps use a bounded, configurable number of workers."""
+
+    def test_default_is_bounded(self, monkeypatch):
+        from zea.data import datasets
+
+        monkeypatch.delenv("ZEA_FIND_H5_SHAPES_WORKERS", raising=False)
+        monkeypatch.setattr(datasets.os, "cpu_count", lambda: 256)
+        assert datasets._sweep_workers(10_000) == datasets._DEFAULT_SWEEP_WORKERS
+
+    def test_environment_variable(self, monkeypatch):
+        from zea.data import datasets
+
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_WORKERS", "5")
+        monkeypatch.setattr(datasets.os, "cpu_count", lambda: 256)
+        assert datasets._sweep_workers(10_000) == 5
+
+    def test_never_more_than_cores_or_files(self, monkeypatch):
+        from zea.data import datasets
+
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_WORKERS", "64")
+        monkeypatch.setattr(datasets.os, "cpu_count", lambda: 8)
+        assert datasets._sweep_workers(10_000) == 8
+        assert datasets._sweep_workers(3) == 3
+
+    def test_bad_value_falls_back(self, monkeypatch):
+        from zea.data import datasets
+
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_WORKERS", "lots")
+        monkeypatch.setattr(datasets.os, "cpu_count", lambda: 256)
+        assert datasets._sweep_workers(10_000) == datasets._DEFAULT_SWEEP_WORKERS
+
+
+class TestParallelSweep:
+    """Remote files are swept in a thread pool; local files in forked processes on Linux, and
+    serially elsewhere unless ``ZEA_FIND_H5_SHAPES_PARALLEL=processes``."""
+
+    @pytest.mark.parametrize(
+        "fork, setting, start_method",
+        [
+            (False, "1", "serial"),
+            (True, "1", "fork"),
+            (False, "processes", None),  # the platform's default start method
+            (False, "0", "serial"),
+        ],
+    )
+    def test_local_files(self, dummy_dataset_path, monkeypatch, fork, setting, start_method):
+        """Local files never use the thread pool, and results keep file order."""
+        import sys
+
+        from zea.data import datasets
+
+        if fork and not sys.platform.startswith("linux"):
+            pytest.skip("local sweeps fork on Linux only")
+        folder = Path(dummy_dataset_path)
+        TestValidation._broken_file(folder / "broken.hdf5")
+        files = sorted(str(p) for p in folder.glob("*.hdf5")) * 4
+        monkeypatch.setattr(datasets, "_PARALLEL_MIN_FILES", 2)
+        monkeypatch.setattr(datasets, "_FORK_LOCAL_SWEEPS", fork)
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_PARALLEL", setting)
+        # Spawned workers each import zea, so keep the pool small.
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_WORKERS", "2")
+        with (
+            patch.object(datasets, "ThreadPoolExecutor", wraps=datasets.ThreadPoolExecutor) as pool,
+            patch.object(
+                datasets.multiprocessing, "get_context", wraps=datasets.multiprocessing.get_context
+            ) as get_context,
+        ):
+            results = datasets._map_over_files(datasets._validate_h5_file, files, "sweep")
+
+        pool.assert_not_called()
+        if start_method == "serial":
+            get_context.assert_not_called()
+        else:
+            get_context.assert_called_once_with(start_method)
+        assert [error is None for error in results] == [
+            not f.endswith("broken.hdf5") for f in files
+        ]
+
+    def test_remote_files_use_the_pool_in_order(self, monkeypatch):
+        """hf:// paths go through the pool, wrapped to fetch blocks outside h5py."""
+        from zea.data import datasets
+
+        files = [f"hf://org/repo/f{i}.hdf5" for i in range(8)]
+        monkeypatch.setattr(datasets, "_PARALLEL_MIN_FILES", 2)
+        monkeypatch.setenv("ZEA_FIND_H5_SHAPES_PARALLEL", "1")
+        with patch.object(
+            datasets, "ThreadPoolExecutor", wraps=datasets.ThreadPoolExecutor
+        ) as pool:
+            results = datasets._map_over_files(str.upper, files, "sweep")
+
+        pool.assert_called_once()
+        assert results == [f.upper() for f in files]
+
+
+@pytest.mark.parametrize(
+    "hf_path, message",
+    [
+        (
+            "hf://org/myrepo/data/missing.hdf5",
+            "File not found on Hugging Face: hf://org/myrepo/data/missing.hdf5",
+        ),
+        (
+            "hf://org/myrepo/empty_folder",
+            "No HDF5 files found in Hugging Face folder: hf://org/myrepo/empty_folder",
+        ),
+        (  # a repo whose name ends in .h5 is still a repo
+            "hf://org/repo.h5",
+            "No HDF5 files found in Hugging Face folder: hf://org/repo.h5",
+        ),
+        (  # a trailing slash does not make a file a folder
+            "hf://org/myrepo/data/missing.h5/",
+            "File not found on Hugging Face: hf://org/myrepo/data/missing.h5/",
+        ),
+    ],
+)
+def test_dataset_hf_path_not_found(hf_path, message):
+    """A missing hf:// file is reported as a missing file, not as an empty folder."""
+    with patch("zea.data.datasets._hf_list_h5_files", return_value=[]):
+        with pytest.raises(FileNotFoundError, match=re.escape(message)):
+            Dataset(hf_path, lazy=True)
+
+
+@pytest.mark.parametrize("name, kind", [("missing.hdf5", "File"), ("missing_folder", "Folder")])
+def test_dataset_local_path_not_found(tmp_path, name, kind):
+    """A local path that does not exist is named in the error, not silently skipped."""
+    path = tmp_path / name
+    with pytest.raises(FileNotFoundError, match=re.escape(f"{kind} not found: {path}")):
+        Dataset(path)

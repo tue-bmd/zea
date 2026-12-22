@@ -26,12 +26,12 @@ from keras import ops
 from zea.backend import _import_tf, jit
 from zea.backend.autograd import AutoGrad
 from zea.func.tensor import L2, fold_seed, fori_loop, materialize_seed, split_seed
-from zea.internal.operators import Operator
-from zea.internal.registry import diffusion_guidance_registry, model_registry, operator_registry
-from zea.internal.utils import fn_requires_argument
+from zea.internal.registry import diffusion_guidance_registry, measurement_registry, model_registry
+from zea.internal.utils import deprecated, fn_requires_argument, warn_deprecated
 from zea.models.dense import get_time_conditional_dense_network
 from zea.models.dit import get_time_conditional_dit_network
 from zea.models.generative import DeepGenerativeModel
+from zea.models.measurement import MeasurementModel
 from zea.models.preset_utils import register_presets
 from zea.models.presets import diffusion_model_presets
 from zea.models.unet import get_time_conditional_unetwork
@@ -39,6 +39,12 @@ from zea.models.utils import LossTrackerWrapper
 from zea.utils import ProgressBar
 
 tf = _import_tf()
+
+
+def _current_value(scope, variable, fallback):
+    """The value ``variable`` holds in a ``StatelessScope``, or ``fallback`` if unassigned."""
+    value = scope.get_current_value(variable)
+    return fallback if value is None else value
 
 
 @model_registry(name="diffusion")
@@ -57,7 +63,7 @@ class DiffusionModel(DeepGenerativeModel):
         network_kwargs=None,
         name="diffusion_model",
         guidance="dps",
-        operator="inpainting",
+        measurement_model="inpainting",
         ema_val=0.999,
         min_t=0.0,
         max_t=1.0,
@@ -76,15 +82,28 @@ class DiffusionModel(DeepGenerativeModel):
                 "dit_time_conditional" (Diffusion Transformer).
             network_kwargs: Additional keyword arguments for the network.
             name: Name of the model.
-            guidance: Guidance method to use. Can be a string, or dict with
-                "name" and "params" keys. Additionally, can be a `DiffusionGuidance` object.
-            operator: Operator to use. Can be a string, or dict with
-                "name" and "params" keys. Additionally, can be a `Operator` object.
+            guidance: Guidance method to use. Can be a string, a dict with
+                ``"name"`` and ``"params"`` keys, or a :class:`DiffusionGuidance` object.
+            measurement_model: Measurement model :math:`y = A(x) + n` used by the
+                guidance. Same format as ``guidance``, or a
+                :class:`~zea.models.measurement.MeasurementModel` object. Ignored when
+                the guidance object already has its own measurement model.
             ema_val: Exponential moving average value for the network weights.
             min_t: Minimum diffusion time for sampling during training.
             max_t: Maximum diffusion time for sampling during training.
             **kwargs: Additional arguments.
         """
+        if "operator" in kwargs:
+            warn_deprecated(
+                "DiffusionModel(operator=...) is deprecated, use measurement_model=...",
+                stacklevel=2,
+            )
+            measurement_model = kwargs.pop("operator")
+
+        # Keep the time input in float32 until it reaches the sinusoidal embedding;
+        # inner layers of self.network and self.ema_network still cast to the
+        # active mixed-precision compute dtype.
+        kwargs.setdefault("autocast", False)
         super().__init__(name=name, **kwargs)
 
         self.input_shape = input_shape
@@ -118,12 +137,20 @@ class DiffusionModel(DeepGenerativeModel):
         else:
             raise ValueError("Invalid network name provided.")
 
-        # Also initialize the exponential moving average network
+        # Also initialize the exponential moving average network. `clone_model`
+        # creates fresh (random) weights, so copy them over from the network.
         self.ema_network = keras.models.clone_model(self.network)
+        self.ema_network.set_weights(self.network.get_weights())
         self.ema_network.trainable = False
 
         self.image_loss_tracker = LossTrackerWrapper("i_loss")
         self.noise_loss_tracker = LossTrackerWrapper("n_loss")
+
+        # Seeds the noise and diffusion times of the train and test steps, on every
+        # backend (a jitted JAX step cannot use unseeded random ops). Its state is a
+        # non-trainable variable, so it advances with the training state; layers do
+        # not save it, so checkpoints are unchanged.
+        self.train_seed_generator = keras.random.SeedGenerator()
 
         # for storing intermediate results (i.e. diffusion trajectory)
         self.track_progress_interval = 1
@@ -134,8 +161,8 @@ class DiffusionModel(DeepGenerativeModel):
 
         # for guidance / conditional sampling
         self.guidance_fn = None
-        self.operator = None
-        self._init_operator_and_guidance(operator, guidance)
+        self.measurement_model = None
+        self.set_guidance(guidance, measurement_model)
 
     def get_config(self):
         config = super().get_config()
@@ -154,49 +181,76 @@ class DiffusionModel(DeepGenerativeModel):
         )
         return config
 
-    def _init_operator_and_guidance(self, operator, guidance):
-        if operator is not None:
-            if isinstance(operator, str):
-                operator_class = operator_registry[operator]
-                self.operator = operator_class()
-            elif isinstance(operator, Operator):
-                self.operator = operator
-            elif isinstance(operator, dict):
-                operator_class = operator_registry[operator["name"]]
-                if "params" not in operator:
-                    operator["params"] = {}
-                if (
-                    fn_requires_argument(operator_class.__init__, "image_range")
-                    and "image_range" not in operator["params"]
-                ):
-                    operator["params"]["image_range"] = self.input_range
-                self.operator = operator_class(**operator["params"])
-            else:
-                raise ValueError(
-                    f"Invalid operator provided, must be a string, dict or "
-                    f"Operator object, got {operator}"
-                )
+    # Decorate the accessors, not the property, so type checkers flag reads and writes.
+    @property
+    @deprecated("Use measurement_model instead.")
+    def operator(self):
+        """Deprecated alias for :attr:`measurement_model`."""
+        return self.measurement_model
 
-        if guidance is not None:
-            assert operator is not None, "Operator must be provided for guidance"
-            if isinstance(guidance, str):
-                guidance_class = diffusion_guidance_registry[guidance]
-                self.guidance_fn = guidance_class(
-                    diffusion_model=self,
-                    operator=self.operator,
-                )
-            elif isinstance(guidance, DiffusionGuidance):
-                self.guidance_fn = guidance
-            elif isinstance(guidance, dict):
-                guidance_class = diffusion_guidance_registry[guidance["name"]]
-                self.guidance_fn = guidance_class(
-                    diffusion_model=self, operator=self.operator, **guidance["params"]
-                )
-            else:
-                raise ValueError(
-                    f"Invalid guidance provided, must be a string, dict or "
-                    f"DiffusionGuidance object, got {guidance}"
-                )
+    @operator.setter
+    @deprecated("Use measurement_model instead.")
+    def operator(self, value):
+        self.measurement_model = value
+
+    def _build_measurement_model(self, measurement_model):
+        if measurement_model is None or isinstance(measurement_model, MeasurementModel):
+            return measurement_model
+        if isinstance(measurement_model, str):
+            return measurement_registry[measurement_model]()
+        if isinstance(measurement_model, dict):
+            cls = measurement_registry[measurement_model["name"]]
+            params = dict(measurement_model.get("params", {}))
+            if fn_requires_argument(cls.__init__, "image_range") and "image_range" not in params:
+                params["image_range"] = self.input_range
+            return cls(**params)
+        raise ValueError(
+            "Invalid measurement_model provided, must be a string, dict or "
+            f"MeasurementModel object, got {measurement_model}"
+        )
+
+    def set_guidance(self, guidance, measurement_model=None):
+        """Set the guidance method and measurement model used by :meth:`posterior_sample`.
+
+        A :class:`DiffusionGuidance` object can be built without the model; it is bound
+        to this model here.
+
+        .. code-block:: python
+
+            model = DiffusionModel.from_preset("diffusion-echonet-dynamic")
+            model.set_guidance(DPS(InpaintingMeasurement(), disable_jit=True))
+
+        Args:
+            guidance: A string, a dict with ``"name"`` and ``"params"`` keys, a
+                :class:`DiffusionGuidance` object, or ``None`` to disable guidance.
+            measurement_model: A string, a dict with ``"name"`` and ``"params"`` keys,
+                or a :class:`~zea.models.measurement.MeasurementModel`. Used when the
+                guidance does not have its own measurement model.
+        """
+        measurement_model = self._build_measurement_model(measurement_model)
+
+        if guidance is None:
+            self.guidance_fn = None
+            if measurement_model is not None:
+                self.measurement_model = measurement_model
+            return
+
+        if isinstance(guidance, str):
+            guidance = diffusion_guidance_registry[guidance]()
+        elif isinstance(guidance, dict):
+            guidance_class = diffusion_guidance_registry[guidance["name"]]
+            guidance = guidance_class(**guidance.get("params", {}))
+        elif not isinstance(guidance, DiffusionGuidance):
+            raise ValueError(
+                f"Invalid guidance provided, must be a string, dict or "
+                f"DiffusionGuidance object, got {guidance}"
+            )
+
+        if measurement_model is not None:
+            self.measurement_model = measurement_model
+        guidance.bind(self)
+        self.guidance_fn = guidance
+        self.measurement_model = guidance.measurement_model
 
     def call(self, inputs, training: bool = False, network=None, **kwargs):
         """Call the score network.
@@ -220,7 +274,9 @@ class DiffusionModel(DeepGenerativeModel):
         if network is None:
             network = self.network if training else self.ema_network
 
-        return network(inputs, training=training, **kwargs)
+        # Under mixed precision the network computes in float16, but the diffusion
+        # maths around it (and the loss) must run in the variable dtype (float32).
+        return ops.cast(network(inputs, training=training, **kwargs), self.variable_dtype)
 
     def sample(self, n_samples=1, n_steps=20, seed=None, **kwargs):
         """Sample from the model.
@@ -285,7 +341,8 @@ class DiffusionModel(DeepGenerativeModel):
                 `SeqDiff <https://arxiv.org/abs/2409.05399>`_.
                 Must be of shape ``(n_samples, *input_shape)``.
             seed: Random seed generator.
-            **kwargs: Additional arguments to pass to the guidance function and the operator.
+            **kwargs: Additional arguments to pass to the guidance function and the
+                measurement model.
                 Examples are omega, mask, etc.
 
         Returns:
@@ -332,46 +389,138 @@ class DiffusionModel(DeepGenerativeModel):
         """Metrics for training."""
         return [*self.noise_loss_tracker, *self.image_loss_tracker]
 
-    def train_step(self, data):
-        """Custom train step so we can call model.fit() on the diffusion model.
-        Note:
-            - Only implemented for the TensorFlow backend.
-        """
-        if tf is None:
-            raise NotImplementedError(
-                "DiffusionModel.train_step is only implemented for the TensorFlow backend."
-            )
+    @property
+    def _loss_trackers(self):
+        """Trackers for the losses of :meth:`_training_losses`, in the same order."""
+        return (self.noise_loss_tracker, self.image_loss_tracker)
 
-        # Get batch size and image shape
+    def compile(self, *args, metrics=None, weighted_metrics=None, **kwargs):
+        """Compile the model, and prepare its state for the JAX training step.
+
+        The train and test steps call ``self.loss`` directly, never the
+        ``CompileLoss`` Keras wraps it in. Keras-JAX builds that wrapper before
+        ``fit`` by calling the model on a raw data batch, which this model cannot
+        take, so it is marked built. The loss trackers create their metrics on first
+        update, which a jitted step cannot do, so under JAX they are created here.
+        Compiled metrics are not supported: the train and test steps report only the
+        loss trackers.
+        """
+        error = ValueError(f"{type(self).__name__} does not support compiled metrics.")
+        if metrics or weighted_metrics:
+            raise error
+        # Empty metrics are dropped: Keras would still build them on the raw batch
+        super().compile(*args, **kwargs)
+        # Metrics passed positionally
+        if self._compile_metrics is not None:
+            raise error
+        if self._compile_loss is not None:
+            self._compile_loss.built = True
+        if keras.backend.backend() == "jax":
+            for tracker in self._loss_trackers:
+                tracker.build()
+
+    def compile_from_config(self, config):
+        """Compile the model from a saved compile config.
+
+        Keras skips this, with a warning, for any model that overrides ``compile``.
+        The optimizer is built so the weights file's optimizer state loads into it;
+        an unbuilt one makes ``load_weights`` skip that state, with a warning.
+
+        Args:
+            config (dict): The serialized ``compile`` arguments, as returned by
+                ``get_compile_config``.
+        """
+        self.compile(**keras.saving.deserialize_keras_object(config))
+        if self.built:
+            self.optimizer.build(self.trainable_variables)
+
+    def _training_losses(self, data, training: bool, seed=None):
+        """Noise and image loss of one batch at random diffusion times.
+
+        The first loss is the one trained on.
+
+        Args:
+            data (Tensor | tuple): Clean batch of shape ``(batch, *input_shape)``,
+                bare or as Keras' ``(x,)`` tuple.
+            training (bool): Whether to call the network in training mode.
+            seed (SeedGenerator, optional): Seeds the noise and times. Required
+                under JAX; ``None`` keeps the backend's global random state.
+
+        Returns:
+            tuple: ``(noise_loss, image_loss)``.
+        """
+        data, _, _ = keras.utils.unpack_x_y_sample_weight(data)
         batch_size, *input_shape = ops.shape(data)
         n_dims = len(input_shape)
 
-        # Generate random noise
-        noises = keras.random.normal(shape=ops.shape(data))
+        noises = keras.random.normal(shape=ops.shape(data), seed=seed)
 
         # Sample uniform random diffusion times in [min_t, max_t]
         diffusion_times = keras.random.uniform(
-            shape=ops.stack([batch_size, *([1] * n_dims)]),
+            # A tuple, not a stacked tensor: JAX needs a static shape
+            shape=(batch_size, *([1] * n_dims)),
             minval=self.min_t,
             maxval=self.max_t,
+            seed=seed,
         )
         noise_rates, signal_rates = self.diffusion_schedule(diffusion_times)
 
         # Mix data and noises
         noisy_data = signal_rates * data + noise_rates * noises
 
-        with tf.GradientTape() as tape:
-            pred_noises, pred_images = self.denoise(
-                noisy_data, noise_rates, signal_rates, training=True
+        pred_noises, pred_images = self.denoise(
+            noisy_data, noise_rates, signal_rates, training=training
+        )
+        return self.loss(noises, pred_noises), self.loss(data, pred_images)
+
+    def train_step(self, *args):
+        """Custom train step so we can call model.fit() on the diffusion model.
+
+        Keras calls it as ``train_step(data)`` on TensorFlow and as
+        ``train_step(state, data)`` on JAX, which expects ``(logs, state)`` back.
+        Other backends are not implemented.
+        """
+        if keras.backend.backend() == "jax":
+            return self._train_step_jax(*args)
+        if tf is None:
+            raise NotImplementedError(
+                "DiffusionModel.train_step is only implemented for the TensorFlow and JAX backends."
             )
-            noise_loss = self.loss(noises, pred_noises)
-            image_loss = self.loss(data, pred_images)
+        return self._train_step_tf(*args)
 
-        gradients = tape.gradient(noise_loss, self.network.trainable_weights)
-        self.optimizer.apply_gradients(zip(gradients, self.network.trainable_weights))
+    def test_step(self, *args):
+        """Custom test step so we can call model.fit() on the diffusion model.
 
-        self.noise_loss_tracker.update_state(noise_loss)
-        self.image_loss_tracker.update_state(image_loss)
+        Called as :meth:`train_step` is, per backend.
+        """
+        if keras.backend.backend() == "jax":
+            return self._test_step_jax(*args)
+        return self._test_step_tf(*args)
+
+    def _loss_to_train_on(self, losses):
+        """The mean of the first of ``losses``, plus the losses of ``add_loss`` and regularizers.
+
+        Must be called right after :meth:`_training_losses`, in the same scope,
+        since ``self.losses`` holds the losses of the latest call of the model.
+        """
+        # Reduced, for a loss callable that returns per-sample values
+        loss = ops.mean(losses[0])
+        for extra_loss in self.losses:
+            loss = loss + ops.cast(extra_loss, loss.dtype)
+        return loss
+
+    def _train_step_tf(self, data):
+        trainable_variables = self.trainable_variables
+        with tf.GradientTape() as tape:
+            losses = self._training_losses(data, training=True, seed=self.train_seed_generator)
+            # Scaled for mixed precision; `apply_gradients` unscales the gradients.
+            loss = self.optimizer.scale_loss(self._loss_to_train_on(losses))
+
+        gradients = tape.gradient(loss, trainable_variables)
+        self.optimizer.apply_gradients(zip(gradients, trainable_variables))
+
+        for tracker, loss in zip(self._loss_trackers, losses):
+            tracker.update_state(loss)
 
         # track the exponential moving averages of weights.
         # ema_network is used for inference / sampling
@@ -380,37 +529,90 @@ class DiffusionModel(DeepGenerativeModel):
 
         return {m.name: m.result() for m in self.metrics}
 
-    def test_step(self, data):
-        """
-        Custom test step so we can call model.fit() on the diffusion model.
-        """
-        batch_size, *input_shape = ops.shape(data)
-        n_dims = len(input_shape)
-
-        noises = keras.random.normal(shape=ops.shape(data))
-
-        # sample uniform random diffusion times
-        diffusion_times = keras.random.uniform(
-            shape=ops.stack([batch_size, *([1] * n_dims)]),
-            minval=self.min_t,
-            maxval=self.max_t,
-        )
-        noise_rates, signal_rates = self.diffusion_schedule(diffusion_times)
-        # mix the images with noises accordingly
-        noisy_images = signal_rates * data + noise_rates * noises
-
-        # use the network to separate noisy images to their components
-        pred_noises, pred_images = self.denoise(
-            noisy_images, noise_rates, signal_rates, training=False
-        )
-
-        noise_loss = self.loss(noises, pred_noises)
-        image_loss = self.loss(data, pred_images)
-
-        self.noise_loss_tracker.update_state(noise_loss)
-        self.image_loss_tracker.update_state(image_loss)
-
+    def _test_step_tf(self, data):
+        losses = self._training_losses(data, training=False, seed=self.train_seed_generator)
+        for tracker, loss in zip(self._loss_trackers, losses):
+            tracker.update_state(loss)
         return {m.name: m.result() for m in self.metrics}
+
+    def _stateless_losses(
+        self, trainable_values, non_trainable_values, optimizer_values, data, training
+    ):
+        """Run :meth:`_training_losses` on explicit variable values (JAX).
+
+        Returns the loss to train on (see :meth:`_loss_to_train_on`), scaled for
+        mixed precision when ``optimizer_values`` is given, and as auxiliary output
+        all losses with the non-trainable values after the call (the seed
+        generator advances).
+        """
+        state_mapping = [
+            *zip(self.trainable_variables, trainable_values),
+            *zip(self.non_trainable_variables, non_trainable_values),
+        ]
+        with keras.StatelessScope(state_mapping=state_mapping, collect_losses=True) as scope:
+            losses = self._training_losses(data, training, seed=self.train_seed_generator)
+            loss = self._loss_to_train_on(losses)
+        non_trainable_values = [
+            _current_value(scope, v, value)
+            for v, value in zip(self.non_trainable_variables, non_trainable_values)
+        ]
+        if optimizer_values is not None:
+            # The loss scale is an optimizer variable; `stateless_apply` unscales.
+            mapping = list(zip(self.optimizer.variables, optimizer_values))
+            with keras.StatelessScope(state_mapping=mapping):
+                loss = self.optimizer.scale_loss(loss)
+        return loss, (losses, non_trainable_values)
+
+    def _update_loss_trackers(self, metrics_values, losses):
+        """Update the loss trackers on explicit metric values (JAX)."""
+        state_mapping = list(zip(self.metrics_variables, metrics_values))
+        with keras.StatelessScope(state_mapping=state_mapping) as scope:
+            for tracker, loss in zip(self._loss_trackers, losses):
+                tracker.update_state(loss)
+            logs = {m.name: m.result() for m in self.metrics}
+        metrics_values = [
+            _current_value(scope, v, value)
+            for v, value in zip(self.metrics_variables, metrics_values)
+        ]
+        return logs, metrics_values
+
+    def _train_step_jax(self, state, data):
+        import jax
+
+        trainable_values, non_trainable_values, optimizer_values, metrics_values = state
+        grad_fn = jax.value_and_grad(self._stateless_losses, has_aux=True)
+        (_, (losses, non_trainable_values)), grads = grad_fn(
+            trainable_values, non_trainable_values, optimizer_values, data, True
+        )
+        trainable_values, optimizer_values = self.optimizer.stateless_apply(
+            optimizer_values, grads, trainable_values
+        )
+
+        # EMA of the updated network weights, as in the TF step. The EMA network is
+        # not trainable, so its weights live among the non-trainable values.
+        values = {
+            id(v): value
+            for v, value in [
+                *zip(self.trainable_variables, trainable_values),
+                *zip(self.non_trainable_variables, non_trainable_values),
+            ]
+        }
+        for weight, ema_weight in zip(self.network.weights, self.ema_network.weights):
+            values[id(ema_weight)] = (
+                self.ema_val * values[id(ema_weight)] + (1 - self.ema_val) * values[id(weight)]
+            )
+        non_trainable_values = [values[id(v)] for v in self.non_trainable_variables]
+
+        logs, metrics_values = self._update_loss_trackers(metrics_values, losses)
+        return logs, (trainable_values, non_trainable_values, optimizer_values, metrics_values)
+
+    def _test_step_jax(self, state, data):
+        trainable_values, non_trainable_values, metrics_values = state
+        _, (losses, non_trainable_values) = self._stateless_losses(
+            trainable_values, non_trainable_values, None, data, False
+        )
+        logs, metrics_values = self._update_loss_trackers(metrics_values, losses)
+        return logs, (trainable_values, non_trainable_values, metrics_values)
 
     def diffusion_schedule(self, diffusion_times):
         """Cosine diffusion schedule.
@@ -778,7 +980,7 @@ class DiffusionModel(DeepGenerativeModel):
                 tracking.
             disable_jit: Whether to disable JIT compilation.
             **kwargs: Additional keyword arguments forwarded to the guidance
-                function and operator (e.g. ``omega``, ``mask``).
+                function and measurement model (e.g. ``omega``, ``mask``).
 
         Returns:
             Generated images of shape ``(n_images, *input_shape)``.
@@ -1021,31 +1223,95 @@ register_presets(diffusion_model_presets, DiffusionModel)
 class DiffusionGuidance(abc.ABC):
     """Base class for diffusion guidance methods."""
 
+    # Set by bind(), before setup() and any guidance call.
+    diffusion_model: DiffusionModel
+
     def __init__(
         self,
-        diffusion_model: DiffusionModel,
-        operator: Operator,
+        measurement_model: MeasurementModel | None = None,
         disable_jit: bool = False,
     ):
         """Initialize the diffusion guidance.
 
+        The guidance is bound to a diffusion model when it is passed to
+        :class:`DiffusionModel` (or :meth:`DiffusionModel.set_guidance`), which
+        calls :meth:`bind`.
+
         Args:
-            diffusion_model: The diffusion model to use for guidance.
-            operator: The forward operator :math:`A` that maps clean images
-                to the measurement space.
+            measurement_model: The measurement model :math:`y = A(x) + n`. If ``None``,
+                the measurement model of the diffusion model is used.
             disable_jit: Whether to disable JIT compilation of the guidance
                 function.
         """
         super().__init__()
 
-        self.diffusion_model = diffusion_model
-        self.operator = operator
+        name = type(self).__name__
+        if isinstance(measurement_model, DiffusionModel):
+            raise TypeError(
+                f"{name} no longer takes the diffusion model. Build it from a measurement "
+                f"model and pass it to the model, e.g. "
+                f"DiffusionModel(guidance={name}(InpaintingMeasurement())) or "
+                f"model.set_guidance({name}(...))."
+            )
+        if measurement_model is not None and not isinstance(measurement_model, MeasurementModel):
+            raise TypeError(
+                f"measurement_model must be a MeasurementModel, "
+                f"got {type(measurement_model).__name__}."
+            )
+
+        self._measurement_model = measurement_model
         self.disable_jit = disable_jit
+        self.diffusion_model = None  # ty: ignore[invalid-assignment]
+
+    @property
+    def measurement_model(self) -> MeasurementModel:
+        """Its own measurement model, else the one of the bound diffusion model."""
+        if self._measurement_model is None and self.diffusion_model is not None:
+            return self.diffusion_model.measurement_model
+        return self._measurement_model  # ty: ignore[invalid-return-type]
+
+    @measurement_model.setter
+    def measurement_model(self, value):
+        self._measurement_model = value
+
+    # Decorate the accessors, not the property, so type checkers flag reads and writes.
+    @property
+    @deprecated("Use measurement_model instead.")
+    def operator(self):
+        """Deprecated alias for :attr:`measurement_model`."""
+        return self.measurement_model
+
+    @operator.setter
+    @deprecated("Use measurement_model instead.")
+    def operator(self, value):
+        self.measurement_model = value
+
+    def bind(self, diffusion_model: DiffusionModel):
+        """Bind the guidance to a diffusion model and call :meth:`setup`.
+
+        Args:
+            diffusion_model: The diffusion model to guide. Its measurement model is
+                used if the guidance has none of its own.
+
+        Returns:
+            The guidance itself.
+        """
+        if self.diffusion_model is not None and self.diffusion_model is not diffusion_model:
+            raise ValueError(
+                "This guidance is already bound to another diffusion model, create a new one."
+            )
+        if self._measurement_model is None and diffusion_model.measurement_model is None:
+            raise ValueError("A measurement model must be provided for guidance.")
+        self.diffusion_model = diffusion_model
         self.setup()
+        return self
 
     @abc.abstractmethod
     def setup(self):
-        """Setup the guidance function. Should be implemented by subclasses."""
+        """Setup the guidance function, after ``self.diffusion_model`` is set.
+
+        Should be implemented by subclasses.
+        """
         raise NotImplementedError
 
     @abc.abstractmethod
@@ -1089,7 +1355,7 @@ class DPS(DiffusionGuidance):
             signal_rates: Signal rates at the current diffusion time.
             omega: Scalar step-size weight for the measurement gradient.
             **kwargs: Additional keyword arguments forwarded to the
-                operator's ``forward`` method (e.g. ``mask``).
+                measurement model's ``forward`` method (e.g. ``mask``).
 
         Returns:
             A ``(measurement_error, (pred_noises, pred_images))`` tuple
@@ -1107,7 +1373,8 @@ class DPS(DiffusionGuidance):
         # https://github.com/DPS2022/diffusion-posterior-sampling/blob/effbde7325b22ce8dc3e2c06c160c021e743a12d/guided_diffusion/condition_methods.py#L31  # noqa: E501
         # As well as interesting discussion on the DPS loss:
         # https://github.com/DPS2022/diffusion-posterior-sampling/issues/20
-        measurement_error = omega * L2(measurements - self.operator.forward(pred_images, **kwargs))
+        predicted_measurements = self.measurement_model.forward(pred_images, **kwargs)
+        measurement_error = omega * L2(measurements - predicted_measurements)
 
         return measurement_error, (pred_noises, pred_images)
 
@@ -1122,7 +1389,7 @@ class DPS(DiffusionGuidance):
                 ``(n_images, *input_shape)``.
             **kwargs: Keyword arguments forwarded to :meth:`compute_error`
                 (``measurements``, ``noise_rates``, ``signal_rates``,
-                ``omega``, and any operator kwargs such as ``mask``).
+                ``omega``, and any measurement model kwargs such as ``mask``).
 
         Returns:
             A ``(gradients, (measurement_error, (pred_noises, pred_images)))``
@@ -1149,7 +1416,8 @@ class DDS(DiffusionGuidance):
         # we transform the operator from A(x) to A.T(A(x)) to get the normal equations,
         # so that it is suitable for conjugate gradient. (symmetric, positive definite)
         # Normal equations: A^T y = A^T A x
-        return self.operator.transpose(self.operator.forward(x, **op_kwargs), **op_kwargs)
+        A = self.measurement_model
+        return A.transpose(A.forward(x, **op_kwargs), **op_kwargs)
 
     def conjugate_gradient_inner_loop(self, i, loop_state, eps=1e-5):
         """
@@ -1215,7 +1483,7 @@ class DDS(DiffusionGuidance):
                 error ``‖y - A(x̂_0)‖``. When ``False``, the error is
                 returned as ``0.0`` to avoid extra computation.
             **op_kwargs: Additional keyword arguments forwarded to the
-                operator (e.g. ``mask``).
+                measurement model (e.g. ``mask``).
 
         Returns:
             A ``(gradients, (measurement_error, (pred_noises, pred_images)))``
@@ -1229,7 +1497,7 @@ class DDS(DiffusionGuidance):
             signal_rates,
             training=False,
         )
-        measurements_cg = self.operator.transpose(measurements, **op_kwargs)
+        measurements_cg = self.measurement_model.transpose(measurements, **op_kwargs)
         r = measurements_cg - self.Acg(pred_images, **op_kwargs)  # residual
         p = ops.copy(r)  # initial search vector = residual
         rs_old = ops.sum(r * r)  # residual dot product
@@ -1243,7 +1511,9 @@ class DDS(DiffusionGuidance):
         # Not strictly necessary, just for debugging
         error = ops.cond(
             verbose,
-            lambda: L2(measurements - self.operator.forward(pred_images_updated_cg, **op_kwargs)),
+            lambda: L2(
+                measurements - self.measurement_model.forward(pred_images_updated_cg, **op_kwargs)
+            ),
             lambda: 0.0,
         )
 
@@ -1280,7 +1550,7 @@ class DDS(DiffusionGuidance):
             verbose: When ``True``, compute and return the measurement
                 error for logging. Default: ``False``.
             **op_kwargs: Additional keyword arguments forwarded to the
-                operator (e.g. ``mask``).
+                measurement model (e.g. ``mask``).
 
         Returns:
             A ``(gradients, (measurement_error, (pred_noises, pred_images)))``
@@ -1347,8 +1617,8 @@ class NuclearDiffusion(DPS):
     computing gradients from both the measurement error and the nuclear norm penalty:
 
     Args:
-        diffusion_model: The diffusion model for the signal component.
-        operator: Forward operator defining the measurement model.
+        measurement_model: The measurement model, e.g.
+            :class:`~zea.models.measurement.LinearInterpMeasurement`.
         disable_jit: Whether to disable JIT compilation.
 
     .. citation:: stevens2026nuclear

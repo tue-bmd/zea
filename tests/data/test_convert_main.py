@@ -12,12 +12,17 @@ from zea.data.convert.__main__ import (
     Dataset,
     _Camus,
     _Cetus,
+    _Mitea,
+    _Mvseg2023,
     _Echonet,
+    _Echo3D,
     _EchonetLVH,
     _EchoXFlow,
     _Picmus,
+    _Stacom2011,
     _Verasonics,
 )
+from zea.data.convert.echonet import ECHONET_SPLIT_PATH
 
 
 def parse_args(argv):
@@ -34,6 +39,10 @@ def parse_args(argv):
         ("echonetlvh", _EchonetLVH),
         ("camus", _Camus),
         ("cetus", _Cetus),
+        ("mitea", _Mitea),
+        ("mvseg2023", _Mvseg2023),
+        ("echo3d", _Echo3D),
+        ("stacom2011", _Stacom2011),
         ("picmus", _Picmus),
         ("verasonics", _Verasonics),
         ("echoxflow", _EchoXFlow),
@@ -73,6 +82,14 @@ def test_positional_src_dst_required():
         parse_args(["camus"])
 
 
+def test_cetus_polar_volumes_on_by_default():
+    """CETUS stores the polar volumes unless --no-polar is given."""
+    args = parse_args(["cetus", "src", "dst"])
+    assert args.no_polar is False
+    assert args.polar_shape == (256, 128, 128)
+    assert parse_args(["cetus", "src", "dst", "--no-polar"]).no_polar is True
+
+
 def test_positional_src_dst_parsed_as_path():
     args = parse_args(["camus", "raw/", "output/"])
     assert args.src == Path("raw/")
@@ -84,7 +101,8 @@ def test_positional_src_dst_parsed_as_path():
 
 def test_echonet_defaults():
     args = parse_args(["echonet", "src", "dst"])
-    assert args.split_path is None
+    assert args.split_path == ECHONET_SPLIT_PATH
+    assert args.new_split is False
     assert args.no_hyperthreading is False
 
 
@@ -92,7 +110,7 @@ def test_echonet_flags():
     args = parse_args(
         ["echonet", "src", "dst", "--split-path", "split.yaml", "--no-hyperthreading"]
     )
-    assert args.split_path == Path("split.yaml")
+    assert args.split_path == "split.yaml"
     assert args.no_hyperthreading is True
 
 
@@ -125,7 +143,7 @@ def test_verasonics_defaults():
     args = parse_args(["verasonics", "src", "dst"])
     assert args.frames is None
     assert args.allow_accumulate is False
-    assert args.device == "cpu"
+    assert args.buffers is None
     assert args.upload is False
     assert args.revision is None
     assert args.hf_repo_id == ""
@@ -141,8 +159,9 @@ def test_verasonics_flags():
             "0-3",
             "7",
             "--allow-accumulate",
-            "--device",
-            "gpu:0",
+            "--buffers",
+            "0",
+            "1",
             "--upload",
             "--revision",
             "v1",
@@ -152,7 +171,7 @@ def test_verasonics_flags():
     )
     assert args.frames == ["0-3", "7"]
     assert args.allow_accumulate is True
-    assert args.device == "gpu:0"
+    assert args.buffers == [0, 1]
     assert args.hf_repo_id == "zeahub/test"
 
 
@@ -162,9 +181,13 @@ def test_verasonics_flags():
 def test_echoxflow_defaults():
     args = parse_args(["echoxflow", "src", "dst"])
     assert args.croissant is None
-    assert args.min_frames == 10
-    assert args.min_fps == 30.0
+    assert args.min_frames == 0
+    assert args.min_fps == 0.0
+    assert args.modalities is None
+    assert args.exams is None
     assert args.limit is None
+    assert args.workers is None
+    assert args.no_hyperthreading is False
     assert args.overwrite is False
     assert args.hf_repo_id == ""
 
@@ -179,15 +202,67 @@ def test_echoxflow_flags():
             "5",
             "--min-fps",
             "15",
+            "--modalities",
+            "2d_brightness_mode",
+            "3d_brightness_mode",
+            "--exams",
+            "exam_001",
             "--limit",
             "2",
+            "--workers",
+            "8",
+            "--no-hyperthreading",
             "--overwrite",
         ]
     )
     assert args.min_frames == 5
     assert args.min_fps == 15
+    assert args.modalities == ["2d_brightness_mode", "3d_brightness_mode"]
+    assert args.exams == ["exam_001"]
     assert args.limit == 2
+    assert args.workers == 8
+    assert args.no_hyperthreading is True
     assert args.overwrite is True
+
+
+# ── mvseg2023 ────────────────────────────────────────────────────────────────
+
+
+def test_mvseg2023_defaults():
+    args = parse_args(["mvseg2023", "src", "dst"])
+    assert args.download is False
+    assert args.splits is None
+    assert args.no_hyperthreading is False
+    assert args.polar_shape == (208, 128, 128)
+    assert args.no_polar is False
+    assert args.tte_orientation is False
+
+
+def test_mvseg2023_flags():
+    args = parse_args(
+        [
+            "mvseg2023",
+            "src",
+            "dst",
+            "--download",
+            "--splits",
+            "train",
+            "val",
+            "--no-hyperthreading",
+            "--polar-shape",
+            "64",
+            "32",
+            "32",
+            "--no-polar",
+            "--tte-orientation",
+        ]
+    )
+    assert args.download is True
+    assert args.splits == ["train", "val"]
+    assert args.no_hyperthreading is True
+    assert args.polar_shape == (64, 32, 32)
+    assert args.no_polar is True
+    assert args.tte_orientation is True
 
 
 # ── dispatch (.run() forwards the parsed args to the right converter) ──────────
@@ -199,6 +274,10 @@ def test_echoxflow_flags():
         ("echonet", "zea.data.convert.echonet.convert_echonet", _Echonet),
         ("camus", "zea.data.convert.camus.convert_camus", _Camus),
         ("cetus", "zea.data.convert.cetus.convert_cetus", _Cetus),
+        ("mitea", "zea.data.convert.mitea.convert_mitea", _Mitea),
+        ("mvseg2023", "zea.data.convert.mvseg2023.convert_mvseg2023", _Mvseg2023),
+        ("echo3d", "zea.data.convert.echo3d.convert_echo3d", _Echo3D),
+        ("stacom2011", "zea.data.convert.stacom2011.convert_stacom2011", _Stacom2011),
         ("picmus", "zea.data.convert.picmus.convert_picmus", _Picmus),
         ("verasonics", "zea.data.convert.verasonics.convert_verasonics", _Verasonics),
         ("echoxflow", "zea.data.convert.echoxflow.convert_echoxflow", _EchoXFlow),
@@ -240,3 +319,95 @@ def test_main_dispatches_to_run(monkeypatch):
     (called_args,), _ = mock_convert.call_args
     assert isinstance(called_args, _Camus)
     assert called_args.download is True
+
+
+def test_echoxflow_run_sets_numpy_backend_and_hides_gpu(monkeypatch):
+    """_EchoXFlow.run() enforces CUDA_VISIBLE_DEVICES='' and KERAS_BACKEND='numpy'."""
+    import os
+    import sys
+
+    monkeypatch.delitem(sys.modules, "keras", raising=False)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("KERAS_BACKEND", "jax")
+    monkeypatch.setattr(
+        "importlib.util.find_spec", lambda name: object() if name == "jax" else None
+    )
+
+    args = parse_args(["echoxflow", "src", "dst"])
+    with patch("zea.data.convert.echoxflow.convert_echoxflow") as mock_convert:
+        args.run()
+
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
+    assert os.environ["KERAS_BACKEND"] == "numpy"
+    assert mock_convert.call_count == 1
+
+
+def test_main_init_device_if_needed_calls_init_device_for_other_datasets(monkeypatch):
+    """main(init_device_if_needed=True) initializes a device for non-EchoXFlow datasets."""
+    from zea.cli_args import DEFAULT_DEVICE
+
+    monkeypatch.setattr("sys.argv", ["zea-convert", "camus", "src", "dst"])
+
+    with (
+        patch("zea.internal.device.init_device") as mock_init_device,
+        patch("zea.data.convert.camus.convert_camus") as mock_convert,
+    ):
+        from zea.data.convert.__main__ import main
+
+        main(init_device_if_needed=True)
+
+    mock_init_device.assert_called_once_with(DEFAULT_DEVICE, allow_preallocate=False)
+    assert mock_convert.call_count == 1
+
+
+def _preserve_device_env(monkeypatch):
+    """Ensure monkeypatch restores CUDA_VISIBLE_DEVICES and KERAS_BACKEND after the test."""
+    import os
+
+    for var in ("CUDA_VISIBLE_DEVICES", "KERAS_BACKEND"):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.delenv(var, raising=False)
+
+
+def test_main_init_device_if_needed_skips_init_device_for_echoxflow(monkeypatch):
+    """main(init_device_if_needed=True) skips init_device for EchoXFlow."""
+    _preserve_device_env(monkeypatch)
+    monkeypatch.setattr("sys.argv", ["zea-convert", "echoxflow", "src", "dst"])
+
+    with (
+        patch("zea.internal.device.init_device") as mock_init_device,
+        patch("zea.data.convert.echoxflow.convert_echoxflow") as mock_convert,
+    ):
+        from zea.data.convert.__main__ import main
+
+        main(init_device_if_needed=True)
+
+    mock_init_device.assert_not_called()
+    assert mock_convert.call_count == 1
+
+
+def test_echoxflow_run_skips_backend_override_when_keras_loaded_or_no_jax(monkeypatch):
+    """_EchoXFlow.run() leaves KERAS_BACKEND untouched when keras is imported or jax missing."""
+    import os
+    import sys
+
+    _preserve_device_env(monkeypatch)
+
+    # Case 1: jax spec not found -> KERAS_BACKEND left untouched
+    monkeypatch.delitem(sys.modules, "keras", raising=False)
+    monkeypatch.setenv("KERAS_BACKEND", "torch")
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+
+    args = parse_args(["echoxflow", "src", "dst"])
+    with patch("zea.data.convert.echoxflow.convert_echoxflow"):
+        args.run()
+    assert os.environ["KERAS_BACKEND"] == "torch"
+
+    # Case 2: keras already in sys.modules -> env left untouched
+    monkeypatch.setitem(sys.modules, "keras", object())
+    monkeypatch.setenv("KERAS_BACKEND", "tensorflow")
+    with patch("zea.data.convert.echoxflow.convert_echoxflow"):
+        args.run()
+    assert os.environ["KERAS_BACKEND"] == "tensorflow"

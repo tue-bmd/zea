@@ -28,6 +28,21 @@ This script enforces consistency and quality standards for example notebooks. It
    The very first code cell must contain a `pip install zea` command
    (e.g. `%%capture\n%pip install zea`).
 
+6. **Examples page: tags and thumbnail**
+   Every notebook is a card on the examples page, so it needs:
+   - tags in the notebook metadata, as ``"zea": {"tags": ["beamforming", ...]}``:
+     a non-empty list of lowercase strings without duplicates;
+   - a level in the notebook metadata, ``"zea": {"level": "beginner"}``:
+     one of ``beginner``, ``intermediate`` or ``advanced``;
+   - a thumbnail at ``docs/_static/thumbnails/<notebook name>.webp`` (or .png/.jpg),
+     made with ``docs/source/make_thumbnail.py``.
+   See "Adding an example notebook" in the contributing guide.
+
+7. **Fixed seed**
+   A code cell must call ``keras.utils.set_random_seed(...)`` exactly once, so that rerunning
+   the notebook reproduces the same outputs. Notebooks without randomness can be excluded via
+   SEED_EXCLUSIONS.
+
 If any check fails:
 - A clear error is printed.
 - The script exits nonzero.
@@ -52,6 +67,11 @@ GPU_WARNING_EXCLUSIONS = [
     "data/zea_local_data.ipynb",
 ]
 
+# Notebooks that don't require a fixed seed (paths relative to notebooks/)
+SEED_EXCLUSIONS = [
+    "data/zea_local_data.ipynb",
+]
+
 GPU_WARNING_TEXT = """‼️ **Important:** This notebook is optimized for **GPU/TPU**. Code execution on a **CPU** may be very slow.
 
 If you are running in Colab, please enable a hardware accelerator via:
@@ -59,6 +79,10 @@ If you are running in Colab, please enable a hardware accelerator via:
 **Runtime → Change runtime type → Hardware accelerator → GPU/TPU** 🚀."""  # noqa E501
 
 DOCS_URL = "https://github.com/tue-bmd/zea/blob/main/docs/source/notebook_clean_and_check.py"
+
+THUMBNAIL_DIR = Path(__file__).resolve().parents[1] / "_static" / "thumbnails"
+THUMBNAIL_EXTENSIONS = (".webp", ".png", ".jpg", ".jpeg")
+LEVELS = ("beginner", "intermediate", "advanced")
 
 
 def error(msg, nb_path=None):
@@ -254,6 +278,69 @@ def check_first_cell(nb, nb_path):
         )
 
 
+def check_seed(nb, nb_path):
+    """Ensure the notebook fixes the random seed, so reruns give the same outputs."""
+    notebooks_dir = Path(__file__).resolve().parent / "notebooks"
+    nb_abs = Path(nb_path).resolve()
+    if nb_abs.is_relative_to(notebooks_dir):
+        if nb_abs.relative_to(notebooks_dir).as_posix() in SEED_EXCLUSIONS:
+            return
+    n_calls = sum(
+        "".join(cell["source"]).count("set_random_seed(")
+        for cell in nb.get("cells", [])
+        if cell.get("cell_type") == "code"
+    )
+    if n_calls == 0:
+        error(
+            "Fix the random seed so reruns give the same outputs: add "
+            "'keras.utils.set_random_seed(42)' after the imports.",
+            nb_path,
+        )
+    if n_calls > 1:
+        error(
+            "Set the random seed only once, so the first call is not silently overridden.", nb_path
+        )
+
+
+def check_tags(nb, nb_path):
+    """Require examples-page tags in the notebook metadata."""
+    tags = nb.get("metadata", {}).get("zea", {}).get("tags")
+    example = '"metadata": {"zea": {"tags": ["beamforming", "cardiac"]}}'
+    if not tags:
+        error(f"Add tags for the examples page to the notebook metadata: {example}", nb_path)
+    if not isinstance(tags, list) or not all(isinstance(t, str) and t.strip() for t in tags):
+        error(f"Notebook tags must be a list of non-empty strings, e.g. {example}", nb_path)
+    bad = [t for t in tags if t != t.strip().lower()]
+    if bad:
+        error(f"Notebook tags must be lowercase without surrounding spaces: {bad}", nb_path)
+    if len(set(tags)) != len(tags):
+        error(f"Notebook tags contain duplicates: {tags}", nb_path)
+
+
+def check_level(nb, nb_path):
+    """Require an examples-page level in the notebook metadata."""
+    level = nb.get("metadata", {}).get("zea", {}).get("level")
+    if level not in LEVELS:
+        error(
+            'Add a level for the examples page to the notebook metadata: "zea": '
+            f'{{"level": "beginner"}}, one of {", ".join(LEVELS)}. '
+            f"Found: {level!r}",
+            nb_path,
+        )
+
+
+def check_thumbnail(nb_path, thumbnail_dir=THUMBNAIL_DIR):
+    """Require an examples-page thumbnail named after the notebook."""
+    stem = Path(nb_path).stem
+    if not any((thumbnail_dir / f"{stem}{ext}").is_file() for ext in THUMBNAIL_EXTENSIONS):
+        error(
+            f"Add a thumbnail for the examples page at docs/_static/thumbnails/{stem}.webp, "
+            "made with docs/source/make_thumbnail.py (the image only: no axes, text or "
+            "colorbars).",
+            nb_path,
+        )
+
+
 def process_notebook(nb_path):
     nb_path = Path(nb_path)
     if not nb_path.is_file():
@@ -268,6 +355,10 @@ def process_notebook(nb_path):
     check_doc_links(nb, nb_path)
     badge_cell_idx = check_badges(nb, nb_path)
     check_gpu_warning(nb, nb_path, badge_cell_idx)
+    check_seed(nb, nb_path)
+    check_tags(nb, nb_path)
+    check_level(nb, nb_path)
+    check_thumbnail(nb_path)
 
     if clean_outputs(nb, nb_path):
         with nb_path.open("w", encoding="utf-8") as f:

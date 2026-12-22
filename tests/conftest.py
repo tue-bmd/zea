@@ -12,6 +12,14 @@ from pathlib import Path
 # test_notebooks.py, which would otherwise pick up an interactive backend from the shell.
 os.environ["MPLBACKEND"] = "Agg"
 
+# Hide the GPUs before any backend initializes CUDA: init_device("cpu") below hides them too,
+# but that is a no-op once a backend has claimed them.
+_TEST_DEVICE = os.environ.get("ZEA_TEST_DEVICE", "auto:1").strip().lower()
+_TEST_ON_CPU = _TEST_DEVICE in ("cpu", "auto:0")  # the spellings init_device resolves to CPU
+if _TEST_ON_CPU:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["JAX_PLATFORMS"] = "cpu"
+
 import pytest  # noqa: E402
 
 from .data import generate_example_dataset  # noqa: E402
@@ -45,7 +53,7 @@ def _gpu_available() -> bool:
 
 
 # must be before importing anything that may call init_device()
-_GPU_AVAILABLE = _gpu_available()
+_GPU_AVAILABLE = not _TEST_ON_CPU and _gpu_available()
 
 # Warm up jax's GPU backend while all GPUs are still visible. If the first init happens when
 # a test has hidden the GPUs, jax permanently falls back to CPU.
@@ -63,8 +71,7 @@ if _GPU_AVAILABLE:
 # they remain free to select their own backend. See tests/__init__.py for details.
 from zea.internal.device import init_device  # noqa: E402
 
-device = os.environ.get("ZEA_TEST_DEVICE", "auto:1")
-device = init_device(device=device, allow_preallocate=False)
+device = init_device(device=_TEST_DEVICE, allow_preallocate=False)
 
 
 from .backend_utils import (  # noqa: E402
@@ -139,6 +146,41 @@ def pytest_addoption(parser):
         help="Run only notebooks under this subfolder (e.g. --notebook-dir models)."
         " Can be repeated.",
     )
+    parser.addoption(
+        "--shard",
+        action="store",
+        default=None,
+        help="Run only shard I of N (round-robin), e.g. --shard 1/3.",
+    )
+
+
+class _ShardSelector:
+    """Keeps every N-th selected test."""
+
+    def __init__(self, index: int, count: int):
+        self.index, self.count = index, count
+
+    # trylast: after `-m`/`-k` deselection.
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_modifyitems(self, config, items):
+        # Assign by sorted nodeid so shards don't depend on collection order.
+        ordered = sorted(item.nodeid for item in items)
+        kept = set(ordered[self.index - 1 :: self.count])
+        config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in kept])
+        items[:] = [item for item in items if item.nodeid in kept]
+
+
+def _register_shard_selector(config):
+    shard = config.getoption("--shard")
+    if not shard:
+        return
+    try:
+        index, count = (int(part) for part in shard.split("/"))
+    except ValueError:
+        raise pytest.UsageError(f"--shard expects I/N, e.g. 1/3; got {shard!r}") from None
+    if not 1 <= index <= count:
+        raise pytest.UsageError(f"--shard {shard}: I must be between 1 and N")
+    config.pluginmanager.register(_ShardSelector(index, count), "zea-shard-selector")
 
 
 def _enable_subprocess_coverage():
@@ -164,6 +206,7 @@ def _enable_subprocess_coverage():
 def pytest_configure(config):
     """Validate backend availability before importing backend-dependent test modules."""
     _enable_subprocess_coverage()
+    _register_shard_selector(config)
 
     for backend in ML_BACKENDS:
         config.addinivalue_line("markers", f"{backend}: test requires the {backend} backend")
@@ -292,6 +335,23 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     )
     for (active_backend, required_backends), count in sorted(guard_skip_counts.items()):
         terminalreporter.write_line(f"{count} requiring {', '.join(required_backends)}")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolated_hf_caches(tmp_path_factory):
+    """Keep the on-disk HF location and listing caches of this session in a temp dir.
+
+    Tests mock repos (some under real names), and CI runners share one ZEA_CACHE_DIR
+    between concurrent jobs, so those caches must never be written to or wiped there.
+    """
+    from zea.data import hf_remote
+    from zea.internal import preset_utils
+
+    root = tmp_path_factory.mktemp("hf_caches")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hf_remote, "_CACHE_DIR", root / "locations")
+        mp.setattr(preset_utils, "_LISTING_DIR", root / "listings")
+        yield
 
 
 @pytest.fixture(scope="session", autouse=True)

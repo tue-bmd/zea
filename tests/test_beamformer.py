@@ -4,21 +4,20 @@ import keras
 import numpy as np
 import pytest
 
-from zea.beamform.beamformer import (
+from zea.beamform import (
     apply_delays,
     calculate_delays,
-    complex_rotate,
-    compute_receive_distances,
-    tof_correction,
-    transmit_delays,
-)
-from zea.beamform.delays import compute_t0_delays_focused, compute_t0_delays_planewave
-from zea.beamform.geometry import compute_element_normals
-from zea.beamform.lens_correction import compute_lens_corrected_travel_times
-from zea.beamform.pixelgrid import (
     cartesian_pixel_grid,
+    complex_rotate,
+    compute_element_normals,
+    compute_lens_corrected_travel_times,
+    compute_receive_distances,
+    compute_t0_delays_focused,
+    compute_t0_delays_planewave,
     scanline_aligned_apodization,
     scanline_pixel_grid,
+    tof_correction,
+    transmit_delays,
 )
 from . import backend_equality_check
 
@@ -692,6 +691,22 @@ def test_warn_if_focal_region_length_unused(monkeypatch):
     bf._warn_if_focal_region_length_unused(focused, 2e-3)  # focused -> no warning
     bf._warn_if_focal_region_length_unused(planewave, 0.0)  # disabled -> no warning
     assert len(calls) == 1
+
+
+@backend_equality_check()
+def test_is_focused_same_for_numpy_and_ops():
+    """The backend and numpy versions classify every kind of focus distance alike."""
+    from keras import ops
+
+    from zea.beamform.geometry import _is_focused, is_focused
+
+    focus_distances = np.array([15e-3, 0.0, -15e-3, np.inf, -np.inf, np.nan], np.float32)
+    expected = [True, False, False, False, False, False]
+
+    mask = ops.convert_to_numpy(_is_focused(ops.convert_to_tensor(focus_distances), xp=ops))
+    np.testing.assert_array_equal(mask, expected)
+    np.testing.assert_array_equal(is_focused(focus_distances), expected)
+    return mask.astype(float)
 
 
 # calculate_delays

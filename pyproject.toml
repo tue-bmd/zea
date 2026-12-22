@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zea"
-version = "0.1.8"
+version = "0.2.0"
 description = "A Toolbox for Cognitive Ultrasound Imaging. Provides a set of tools for processing of ultrasound data, all built in your favorite machine learning framework."
 authors = [
     { name = "Tristan Stevens", email = "t.s.w.stevens@tue.nl" },
@@ -43,7 +43,7 @@ dependencies = [
     "matplotlib >=3.10",
     "scipy >=1.13",
     "pillow >=12.2.0",
-    "tqdm >=4",
+    "tqdm >=4.54",
     "pyyaml >=6",
     "decorator >=5",
     "huggingface_hub >=2.0",
@@ -66,6 +66,8 @@ display-headless = ["opencv-python-headless>=4"]
 # but some do, so we list them here
 models = ["onnxruntime>=1.15"]
 app = ["gradio>=6.0"]
+# dataset converters (`zea convert`)
+convert = ["simpleitk>=2.2.1", "pydicom>=3.0"]
 # Unpinned extras for `pip install zea[backends]`; development uses the pinned
 # jax-*/torch-*/tf-* dependency-groups below instead.
 # TensorFlow only ships Keras 3 from 2.16.1 onwards; older versions pin keras <3.
@@ -85,17 +87,16 @@ zea = "zea.__main__:main"
 # uv installs `dev` by default; lean envs opt out with --no-default-groups /
 # --only-group (readthedocs: UV_NO_DEFAULT_GROUPS, set in its dashboard).
 [dependency-groups]
-lint = ["ruff==0.17.2", "ty==0.0.91"]
+lint = ["ruff==0.17.6", "ty==1.2.0"]
 tests = [
     "pytest>=9.0.3",
     "papermill>=2.4",
     "ipykernel>=6.29.5",
     "cloudpickle>=3.1.1",
-    "simpleitk>=2.2.1",
     "ipywidgets",
     "pre-commit",
     "pytest-cov",
-    "zea[app]",
+    "zea[app,convert]",
 ]
 docs = [
     "sphinx",
@@ -137,12 +138,21 @@ tf-gpu = ["tensorflow[and-cuda]>=2.21"]
 [tool.uv]
 conflicts = [
     # torch-cpu and torch-gpu are the same package from different indexes, so uv has to fork.
-    [{ group = "torch-cpu" }, { group = "torch-gpu" }],
+    [
+        { group = "torch-cpu" },
+        { group = "torch-gpu" },
+    ],
     # Both opencv extras provide `cv2`, so co-installing them leaves whichever landed last,
     # and uninstalling either takes the shared `cv2/` with it. `dev` already brings the
     # headless build, hence the second pair.
-    [{ extra = "display" }, { extra = "display-headless" }],
-    [{ extra = "display" }, { group = "dev" }],
+    [
+        { extra = "display" },
+        { extra = "display-headless" },
+    ],
+    [
+        { extra = "display" },
+        { group = "dev" },
+    ],
 ]
 
 # One index per compute backend; `explicit` keeps everything else on PyPI. To move to
@@ -286,7 +296,7 @@ docstring-code-line-length = "dynamic"
 python-version = "3.11"
 
 [tool.ty.rules]
-unresolved-import = "ignore"
+import-not-found = "ignore"
 
 [tool.ty.src]
 include = ["zea"]
@@ -294,11 +304,26 @@ exclude = ["zea/ops/keras_ops.py"] # generated file (see _generate_keras_ops)
 
 # Keras Layer subclasses deliberately override `call` with domain-specific
 # signatures; Keras dispatches through __call__ and never calls .call()
-# polymorphically, so this override pattern is intentional.
+# polymorphically, so this override pattern is intentional. The same holds for
+# `forward` on torch modules, which torch declares as a mutable attribute.
 [[tool.ty.overrides]]
 include = ["zea/ops/**/*.py", "zea/models/**/*.py", "zea/data/layers.py"]
 [tool.ty.overrides.rules]
-invalid-method-override = "ignore"
+incompatible-method-override = "ignore"
+incompatible-mutable-override = "ignore"
+
+# Package __init__ files re-export deprecated names on purpose.
+[[tool.ty.overrides]]
+include = ["zea/**/__init__.py"]
+[tool.ty.overrides.rules]
+deprecated = "ignore"
+
+# torch declares `Module.forward` as a mutable attribute, which subclasses are meant to
+# override with a method. Only reported when torch is installed, so not in CI's typecheck.
+[[tool.ty.overrides]]
+include = ["zea/models/speckle2self.py"]
+[tool.ty.overrides.rules]
+incompatible-mutable-override = "ignore"
 
 
 [tool.pytest.ini_options]
@@ -306,6 +331,8 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 # Dump stacks for any test still running after 5 minutes; nothing here is that slow.
 faulthandler_timeout = 300
+# anyio's plugin is unused here and warns on import under newer pytest.
+addopts = ["-p", "no:anyio"]
 markers = [
     "performance: marks tests as performance (deselect with '-m \"not performance\"')",
     "heavy: marks tests as heavy (deselect with '-m \"not heavy\"')",
@@ -332,6 +359,8 @@ concurrency = ["multiprocessing", "thread"]
 sigterm = true
 omit = [
     "/tmp/__autograph_generated_file*.py",
+    # Notebook cells compiled by the Jupyter kernel; deleted before the report.
+    "*/ipykernel_*/*",
     # CI syncs the environment into the workspace, so it would otherwise be measured.
     "*/.venv/*",
     # Synthetic module compiled in-memory by tests/test_log.py; never on disk.

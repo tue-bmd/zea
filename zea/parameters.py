@@ -104,21 +104,32 @@ import numpy as np
 from keras import ops
 
 from zea import log
-from zea.beamform.geometry import compute_element_normals
-from zea.beamform.pfield import compute_pfield
-from zea.beamform.pixelgrid import (
+from zea.beamform import (
     cartesian_pixel_grid,
     check_for_aliasing,
+    compute_element_normals,
+    compute_pfield,
+    is_diverging,
+    is_focused,
+    is_plane_wave,
     polar_pixel_grid,
     scanline_aligned_apodization,
     scanline_pixel_grid,
 )
+from zea.beamform.pixelgrid import eps
 from zea.data.spec import ProbeSpec, ScanSpec
 from zea.display import compute_scan_convert_2d_coordinates
 from zea.func.ultrasound import compute_time_to_peak
 from zea.internal.parameters import BaseParameters, MissingDependencyError, cache_with_dependencies
-from zea.internal.utils import deprecated
+from zea.internal.utils import warn_deprecated
 from zea.probes import Probe, fit_curved_probe_radius
+
+
+def _range_with_margin(values, margin=0.15):
+    """``(min, max)`` of ``values``, widened by ``margin`` times the range on each side."""
+    low, high = values.min(), values.max()
+    diff = high - low
+    return low - margin * diff, high + margin * diff
 
 
 class Parameters(BaseParameters):
@@ -153,7 +164,12 @@ class Parameters(BaseParameters):
     """Nominal center frequency of the probe [Hz]."""
 
     probe_bandwidth_percent: float
-    """Probe bandwidth as a percentage of the center frequency. Defaults to 200.0."""
+    """Probe bandwidth as a percentage of the center frequency. Defaults to 100.0."""
+
+    bandwidth: float
+    """Width of the RF band kept by processing [Hz], centered on the
+    ``demodulation_frequency``. Used by :class:`~zea.ops.BandPassFilter` and by
+    :meth:`check_for_aliasing`."""
 
     n_el: int
     """Number of elements in the transducer array."""
@@ -191,12 +207,6 @@ class Parameters(BaseParameters):
     - ``list``/``np.ndarray``: use these specific transmit indices.
     - ``slice``: use transmits given by the slice (e.g. ``slice(0, 10, 2)``).
     """
-
-    waveforms_one_way: np.ndarray | None
-    """One-way transmit waveforms, shape (n_tx, n_samples_one_way). None if absent."""
-
-    waveforms_two_way: np.ndarray | None
-    """Two-way transmit waveforms, shape (n_tx, n_samples_two_way). None if absent."""
 
     pixels_per_wavelength: int
     """Number of grid pixels per wavelength. Defaults to 4."""
@@ -240,18 +250,15 @@ class Parameters(BaseParameters):
     lens_sound_speed: float
     """Speed of sound in the lens material [m/s]."""
 
-    phi_range: tuple | np.ndarray
-    """Range of phi angles for 3D imaging [rad], shape (2,)."""
-
     pfield_kwargs: dict
     """Extra keyword arguments for the pressure-field computation.
 
-    See :func:`zea.beamform.pfield.compute_pfield`. Defaults to ``{}``.
+    See :func:`zea.beamform.compute_pfield`. Defaults to ``{}``.
     """
 
     enable_scanline: bool
     """Whether to beamform in scanline (line-by-line) mode: one pixel column
-    per transmit (see :func:`~zea.beamform.pixelgrid.scanline_pixel_grid`)
+    per transmit (see :func:`~zea.beamform.scanline_pixel_grid`)
     instead of a shared compounded ``grid_type`` grid, paired with
     ``flat_aligned_apodization`` (fed to :class:`~zea.ops.AlignedApodization`).
     Combine with ``grid_type="cartesian"`` for vertical focused columns
@@ -275,7 +282,7 @@ class Parameters(BaseParameters):
     :class:`~zea.ops.ReceiveApodization` when the beamformer is built with
     ``Beamform(enable_receive_apodization=True)``. This is the user-supplied
     counterpart of the built-in f-number mask
-    (:func:`~zea.beamform.beamformer.fnumber_mask`) and is applied *in addition*
+    (:func:`~zea.beamform.fnumber_mask`) and is applied *in addition*
     to it (set ``f_number=0`` to use a fully custom receive apodization alone).
     ``None`` (default) makes :class:`~zea.ops.ReceiveApodization` a no-op.
 
@@ -307,7 +314,7 @@ class Parameters(BaseParameters):
         "flat_receive_apodization": {"dtype": (type(None), np.ndarray), "default": None},
         "focal_region_length": {"dtype": np.float32, "default": 0.0},
         "grid_type": {"dtype": str, "default": "cartesian"},
-        "polar_limits": {"dtype": np.float32, "shape": (2,)},
+        "lateral_angle_limits": {"dtype": np.float32, "shape": (2,)},
         "dynamic_range": {"dtype": np.float32, "shape": (2,)},
         "selected_transmits": {
             "dtype": (type(None), str, int, list, slice, np.ndarray),
@@ -318,20 +325,54 @@ class Parameters(BaseParameters):
         "n_tx": {"dtype": np.int32},
         "n_ax": {"dtype": int},  # native dtype on purpose
         "n_ch": {"dtype": np.int32},
+        "bandwidth": {"dtype": np.float32},
         "attenuation_coef": {"dtype": np.float32, "default": 0.0},
         "f_number": {"dtype": float, "default": 1.0},  # native dtype on purpose
         "t_peak": {"dtype": np.float32},
-        "theta_range": {"dtype": np.float32, "shape": (2,)},
-        "phi_range": {"dtype": np.float32, "shape": (2,)},
-        "rho_range": {"dtype": np.float32, "shape": (2,)},
+        "elevation_angle_limits": {"dtype": np.float32, "shape": (2,)},
+        "rlims": {"dtype": np.float32, "shape": (2,)},
         "fill_value": {"dtype": float},
         "resolution": {"dtype": (np.float32, type(None)), "default": None},
         "distance_to_apex": {"dtype": (np.float32, type(None)), "default": None},
     }
 
+    # Former names of parameters, mapped onto the current name with a deprecation warning.
+    _RENAMED_PARAMS: ClassVar[dict[str, str]] = {
+        "rho_range": "rlims",
+        "theta_range": "lateral_angle_limits",
+        "polar_limits": "lateral_angle_limits",
+        "phi_range": "elevation_angle_limits",
+        # azimuth_limits fed ylims as an elevation angle, which is what elevation_angle_limits is
+        "azimuth_limits": "elevation_angle_limits",
+    }
+
+    @classmethod
+    def _renamed(cls, name):
+        """The current name of ``name``, warning when it is a deprecated one."""
+        if name not in cls._RENAMED_PARAMS:
+            return name
+        new = cls._RENAMED_PARAMS[name]
+        warn_deprecated(f"Parameter `{name}` is deprecated, use `{new}` instead.")
+        return new
+
+    @classmethod
+    def _rename_all(cls, params: dict) -> dict:
+        """Map deprecated names in ``params`` onto their current names.
+
+        Raises:
+            TypeError: If a parameter is given under both its current and deprecated name.
+        """
+        renamed = {}
+        for key, value in params.items():
+            new = cls._renamed(key)
+            if new in renamed:
+                raise TypeError(f"Got both {new!r} and its deprecated alias {key!r}.")
+            renamed[new] = value
+        return renamed
+
     # Add some defaults that are not stored in a file
     VALID_PARAMS["sound_speed"]["default"] = 1540.0
-    VALID_PARAMS["probe_bandwidth_percent"]["default"] = 200.0
+    VALID_PARAMS["probe_bandwidth_percent"]["default"] = 100.0
     # Give these a default of None (rather than leaving them unset) so that they can be
     # declared as dependencies of computed properties (e.g. t_peak, n_waveforms) without
     # tripping MissingDependencyError
@@ -350,6 +391,30 @@ class Parameters(BaseParameters):
             aperture_depth = z_coords.max() - z_coords.min()
             return np.array([aperture_width, aperture_height, aperture_depth])
         return None
+
+    def __init__(self, **kwargs):
+        super().__init__(**self._rename_all(kwargs))
+
+    def __getattr__(self, item):
+        if item in Parameters._RENAMED_PARAMS:
+            return getattr(self, Parameters._renamed(item))
+        return super().__getattr__(item)
+
+    def update(self, params=None, *, force=False, **kwargs):
+        """Update parameters from a mapping and/or keyword arguments.
+
+        See :meth:`zea.internal.parameters.BaseParameters.update`.
+        """
+        merged = {**(dict(params) if params else {}), **kwargs}
+        super().update(self._rename_all(merged), force=force)
+
+    @classmethod
+    def standardize_params(cls, **kwargs) -> dict:
+        """Return a dict with only valid parameters set, mapping deprecated names first.
+
+        See :meth:`zea.internal.parameters.BaseParameters.standardize_params`.
+        """
+        return super().standardize_params(**cls._rename_all(kwargs))
 
     @cache_with_dependencies("probe_geometry")
     def distance_to_apex(self):
@@ -381,7 +446,7 @@ class Parameters(BaseParameters):
         "grid_size_y",
         "grid_type",
         "is_3d",
-        "polar_limits",
+        "lateral_angle_limits",
         "distance_to_apex",
         "transmit_origins",
         "focus_distances",
@@ -419,7 +484,7 @@ class Parameters(BaseParameters):
                     "or drop ylims/grid_size_y to build a 2D polar grid."
                 )
             return polar_pixel_grid(
-                self.polar_limits,
+                self.lateral_angle_limits,
                 self.zlims,
                 self.grid_size_z,
                 self.grid_size_x,
@@ -434,17 +499,90 @@ class Parameters(BaseParameters):
                 grid_size_x=self.grid_size_x,
                 grid_size_y=self.grid_size_y,
             )
-            try:
-                check_for_aliasing(self)
-            except MissingDependencyError:
-                # No wavelength (e.g. missing center frequency); cannot assess aliasing.
-                pass
+            # Aliasing cannot be assessed without the frequency and probe geometry.
+            if (
+                self._params.get("center_frequency") is not None
+                and self._params.get("probe_geometry") is not None
+            ):
+                try:
+                    self.check_for_aliasing()
+                except MissingDependencyError:
+                    pass
             return grid
         else:
             raise ValueError(
                 f"Unsupported grid type: {self.grid_type}. Supported types are "
                 "'cartesian' and 'polar'."
             )
+
+    def check_for_aliasing(self, demodulated=True, bandwidth=None) -> list:
+        """Warn when the beamforming grid under-samples the data it will carry.
+
+        Run by :attr:`grid` for cartesian grids. Whether a pixel pitch
+        under-samples depends on whether the data reaching the grid is RF or
+        baseband IQ, which the parameters alone do not tell. By default IQ is
+        assumed: its axial limit is never stricter than the RF one, so a grid
+        that fails it aliases either way, and the lateral limit is the same for
+        both. See :func:`zea.beamform.aliasing_limits` for the
+        criteria. Only regular cartesian grids, 2D or 3D, are checked.
+
+        Args:
+            demodulated: Whether the data reaching the grid is baseband IQ.
+                Pass ``False`` to check against the stricter RF axial limit.
+            bandwidth: The RF band in Hz. Overrides the ``bandwidth`` parameter;
+                when neither is set, ``probe_bandwidth_percent`` of the
+                ``center_frequency`` is assumed.
+
+        Returns:
+            list of str: The warnings emitted; empty when the grid is adequate.
+        """
+        if self.grid_type != "cartesian" or self.enable_scanline:
+            return []
+
+        def stored(name):
+            # Read through the property so the transmit selection applies, but only
+            # when the value was provided: the fallbacks log a warning that the
+            # check should not trigger.
+            return getattr(self, name) if self._params.get(name) is not None else None
+
+        focus_distances = stored("focus_distances")
+        tx_apodizations = stored("tx_apodizations")
+        if focus_distances is None or tx_apodizations is None:
+            # Unknown transmit geometry: an empty one makes aliasing_limits assume
+            # the symmetric transmit cone.
+            focus_distances, tx_apodizations = np.zeros(0), np.zeros((0, 0))
+        transmit_origins = stored("transmit_origins")
+        if transmit_origins is None:
+            transmit_origins = np.zeros((len(focus_distances), 3))
+
+        if bandwidth is None:
+            bandwidth = self._params.get("bandwidth")
+        if bandwidth is None:
+            center_frequency = np.max(np.asarray(self.center_frequency, dtype=float))
+            bandwidth = self.probe_bandwidth_percent / 100 * center_frequency
+
+        return check_for_aliasing(
+            self.xlims,
+            self.zlims,
+            self.grid_size_x,
+            self.grid_size_z,
+            self.sound_speed,
+            self.center_frequency,
+            self.f_number,
+            demodulation_frequency=self.demodulation_frequency,
+            focus_distances=focus_distances,
+            probe_geometry=self.probe_geometry,
+            tx_apodizations=tx_apodizations,
+            polar_angles=self.polar_angles,
+            transmit_origins=transmit_origins,
+            demodulated=demodulated,
+            bandwidth=bandwidth,
+            azimuth_angles=stored("azimuth_angles"),
+            ylims=self.ylims if self.is_3d else (0.0, 0.0),
+            grid_size_y=self.grid_size_y if self.is_3d else 1,
+            element_width=self._params.get("element_width"),
+            element_height=self._params.get("element_height"),
+        )
 
     @cache_with_dependencies("enable_scanline", "n_tx", "grid_size_z", "selected_transmits")
     def flat_aligned_apodization(self):
@@ -457,7 +595,7 @@ class Parameters(BaseParameters):
         transmit selection and a mask stored over the full transmit axis cannot
         stay aligned with it.
         When left unset, it is the one-hot mask (see
-        :func:`~zea.beamform.pixelgrid.scanline_aligned_apodization`) that
+        :func:`~zea.beamform.scanline_aligned_apodization`) that
         isolates each pixel's owning transmit if ``enable_scanline`` is ``True``,
         and ``None`` otherwise, which makes :class:`~zea.ops.AlignedApodization`
         a no-op.
@@ -502,26 +640,27 @@ class Parameters(BaseParameters):
         if grid_size_x is not None:
             return grid_size_x
 
+        # Pixels sit on both limits, so n pixels span n - 1 pitches.
         width = self.xlims[1] - self.xlims[0]
-        min_grid_size_x = int(np.ceil(width / (self.wavelength / self.pixels_per_wavelength)))
+        min_grid_size_x = int(np.ceil(width / (self.wavelength / self.pixels_per_wavelength))) + 1
         return max(min_grid_size_x, 1)
 
-    @cache_with_dependencies(
-        "ylims",
-        "wavelength",
-        "pixels_per_wavelength",
-    )
+    @cache_with_dependencies("pixels_per_wavelength", optional=("ylims", "wavelength"))
     def grid_size_y(self):
         """Grid height in pixels. For a cartesian grid, this is the vertical (y) pixels in the grid,
         set to prevent aliasing if not provided. For a polar grid, this can be thought of as
-        the number for rays in the azimuthal direction.
+        the number for rays in the azimuthal direction. For 2D setups (no elevation extent in
+        :attr:`ylims`), the default is 1.
         """
         grid_size_y = self._params.get("grid_size_y")
         if grid_size_y is not None:
             return grid_size_y
 
         height = self.ylims[1] - self.ylims[0]
-        min_grid_size_y = int(np.ceil(height / (self.wavelength / self.pixels_per_wavelength)))
+        if abs(height) <= eps:  # same flatness check as cartesian_pixel_grid
+            return 1
+
+        min_grid_size_y = int(np.ceil(height / (self.wavelength / self.pixels_per_wavelength))) + 1
         return max(min_grid_size_y, 1)
 
     @cache_with_dependencies(
@@ -538,7 +677,7 @@ class Parameters(BaseParameters):
             return grid_size_z
 
         depth = self.zlims[1] - self.zlims[0]
-        min_grid_size_z = int(np.ceil(depth / (self.wavelength / self.pixels_per_wavelength)))
+        min_grid_size_z = int(np.ceil(depth / (self.wavelength / self.pixels_per_wavelength))) + 1
         return max(min_grid_size_z, 1)
 
     @cache_with_dependencies("sound_speed", "center_frequency")
@@ -607,30 +746,34 @@ class Parameters(BaseParameters):
         return (min(xmin, xmin + float(reach[0])), max(xmax, xmax + float(reach[1])))
 
     @cache_with_dependencies(
-        "zlims", "grid_type", "azimuth_limits", "probe_geometry", "distance_to_apex"
+        "grid_type",
+        "elevation_angle_limits",
+        "distance_to_apex",
+        optional=("zlims", "probe_geometry"),
     )
     def ylims(self):
         """The y-limits of the beamforming grid [m]. If not explicitly set, it is computed based
-        on the azimuth limits and probe geometry.
+        on the :attr:`elevation_angle_limits` and probe geometry.
         """
         ylims = self._params.get("ylims")
         if ylims is not None:
             return ylims
 
-        # If ylims not set, compute based on azimuth limits and probe geometry
-        radius = max(self.zlims) + self.distance_to_apex
-        ylims_azimuth = (
-            (0.0, 0.0)  # avoid numerical imprecision with np.cos(np.pi/2)
-            if self.azimuth_limits is None or self.azimuth_limits[0] == self.azimuth_limits[1]
-            else (
-                radius * np.cos(-np.pi / 2 + self.azimuth_limits[0]),
-                radius * np.cos(-np.pi / 2 + self.azimuth_limits[1]),
+        # If ylims not set, compute based on elevation limits and probe geometry
+        limits = self.elevation_angle_limits
+        ylims_elevation = (0.0, 0.0)  # avoid numerical imprecision with np.cos(np.pi/2)
+        if limits is not None and limits[0] != limits[1]:
+            radius = max(self.zlims) + self.distance_to_apex
+            ylims_elevation = (
+                radius * np.cos(-np.pi / 2 + limits[0]),
+                radius * np.cos(-np.pi / 2 + limits[1]),
             )
-        )
+        if self._params.get("probe_geometry") is None:
+            return ylims_elevation
         ylims_plane = (min(self.probe_geometry[:, 1]), max(self.probe_geometry[:, 1]))
         ylims = (
-            min(ylims_azimuth[0], ylims_plane[0]),
-            max(ylims_azimuth[1], ylims_plane[1]),
+            min(ylims_elevation[0], ylims_plane[0]),
+            max(ylims_elevation[1], ylims_plane[1]),
         )
         return ylims
 
@@ -791,20 +934,19 @@ class Parameters(BaseParameters):
             value = self._params.get("focus_distances")
             if value is None:
                 raise ValueError("No focus distances provided, cannot select focused transmits")
-            # Plane waves use inf (or 0); a finite positive focus marks a focused transmit.
-            return np.where((value > 0) & np.isfinite(value))[0].tolist()
+            return np.where(is_focused(value))[0].tolist()
 
         if selection == "diverging":
             value = self._params.get("focus_distances")
             if value is None:
                 raise ValueError("No focus distances provided, cannot select diverging transmits")
-            return np.where(value < 0)[0].tolist()
+            return np.where(is_diverging(value))[0].tolist()
 
         if selection == "plane":
             value = self._params.get("focus_distances")
             if value is None:
                 raise ValueError("No focus distances provided, cannot select plane wave transmits")
-            return np.where((value == 0) | np.isinf(value))[0].tolist()
+            return np.where(is_plane_wave(value))[0].tolist()
 
         # Handle integer - select evenly spaced transmits
         if isinstance(selection, (int, np.integer)):
@@ -850,31 +992,79 @@ class Parameters(BaseParameters):
 
         return self.center_frequency
 
+    @cache_with_dependencies("center_frequency", "probe_bandwidth_percent")
+    def bandwidth(self):
+        """The signal bandwidth in Hz, used by filter operations such as
+        :class:`~zea.ops.LowPassFilterIQ` and :class:`~zea.ops.BandPassFilter`.
+
+        If not set explicitly, it is derived from the probe metadata as
+        ``center_frequency * probe_bandwidth_percent / 100``. When the file does not store
+        ``probe_bandwidth_percent``, its default applies.
+
+        The filter operations design one set of taps, so they need a scalar. A per-transmit
+        ``center_frequency`` that is the same for every transmit gives a scalar bandwidth; when
+        it varies across transmits, no bandwidth is derived (``None``), and ``bandwidth`` must be
+        set explicitly for these filters.
+        """
+        if self._params.get("bandwidth") is not None:
+            return self._params["bandwidth"]
+
+        bandwidth = self.center_frequency * self.probe_bandwidth_percent / 100
+        if np.ndim(bandwidth) > 0:
+            per_transmit = np.asarray(bandwidth)
+            if per_transmit.size == 0 or np.any(per_transmit != per_transmit.flat[0]):
+                return None
+            return per_transmit.flat[0]
+        return bandwidth
+
     @cache_with_dependencies("selected_transmits")
     def polar_angles(self):
-        """Polar angles for each transmit event in radians of shape (n_tx,).
-        These angles are often used in 2D imaging."""
+        """Spherical polar angle ``theta`` [rad] of each transmit, from +z, of shape (n_tx,).
+
+        In 2D it is signed, positive toward +x. See :ref:`angle-conventions`.
+        """
         value = self._params.get("polar_angles")
         if value is None:
             return None
 
         return value[self.selected_transmits]
 
-    @cache_with_dependencies("polar_angles")
-    def polar_limits(self):
-        """The limits of the polar angles, used for polar grids."""
-        value = self._params.get("polar_limits")
-        if value is None and self.polar_angles is not None:
-            value = self.polar_angles.min(), self.polar_angles.max()
-            diff = value[1] - value[0]
-            # add 15% margin to the limits
-            value = (value[0] - 0.15 * diff, value[1] + 0.15 * diff)
+    def _transmit_lateral_angles(self):
+        """The transmits' lateral angles ``atan2(sin(theta) cos(phi), cos(theta))`` [rad],
+        their direction projected onto the x-z plane, of shape (n_tx,) (see
+        :ref:`angle-conventions`). Equal to :attr:`polar_angles` without
+        ``azimuth_angles``. ``None`` without ``polar_angles``.
+        """
+        polar = self.polar_angles
+        # The presence check uses the raw parameter to avoid triggering the
+        # :attr:`azimuth_angles` "using zeros" fallback warning for 2D data.
+        if polar is None or self._params.get("azimuth_angles") is None:
+            return polar
+        polar = np.asarray(polar, dtype=np.float64)
+        azimuth = np.asarray(self.azimuth_angles, dtype=np.float64)
+        return np.arctan2(np.sin(polar) * np.cos(azimuth), np.cos(polar))
+
+    @cache_with_dependencies("polar_angles", optional=("azimuth_angles",))
+    def lateral_angle_limits(self):
+        """Lateral angle ``atan(x / z)`` [rad] of the first and last column of a polar grid,
+        positive toward +x. Also used for scan conversion.
+
+        Defaults to the range of the transmits' polar angles projected onto the x-z plane,
+        ``atan2(sin(theta) cos(phi), cos(theta))``, plus a 15 % margin on each side.
+        """
+        value = self._params.get("lateral_angle_limits")
+        angles = self._transmit_lateral_angles()
+        if value is None and angles is not None:
+            value = _range_with_margin(angles)
         return value
 
     @cache_with_dependencies("selected_transmits", "n_tx")
     def azimuth_angles(self):
-        """Azimuth angles for each transmit event in radians
-        of shape (n_tx,). These angles are often used in 3D imaging."""
+        """Spherical azimuth angle ``phi`` [rad] of each transmit, around z from +x, of shape
+        (n_tx,). Zero for 2D imaging.
+
+        Not the ultrasound "azimuth" (lateral) direction. See :ref:`angle-conventions`.
+        """
         value = self._params.get("azimuth_angles")
         if value is None:
             log.warning_once(
@@ -885,23 +1075,30 @@ class Parameters(BaseParameters):
 
         return value[self.selected_transmits]
 
-    @cache_with_dependencies("selected_transmits", "n_tx")
-    def azimuth_limits(self):
-        """The limits of the azimuth angles.
+    @cache_with_dependencies(
+        "selected_transmits", "n_tx", optional=("polar_angles", "azimuth_angles")
+    )
+    def elevation_angle_limits(self):
+        """Elevation angle ``atan(y / z)`` [rad] of the first and last sample in elevation.
+        Sets the default :attr:`ylims` and is used for 3D scan conversion.
 
-        Returns ``None`` if azimuth angles were
-        not provided (e.g. standard 2D imaging).
+        Defaults to the range of the transmits' elevation angles
+        ``atan2(sin(theta) sin(phi), cos(theta))`` plus a 15 % margin on each side, or
+        ``None`` without azimuth or polar angles (e.g. 2D imaging).
 
         The presence check uses the raw parameter to avoid triggering the
         :attr:`azimuth_angles` "using zeros" fallback warning for 2D data.
         """
-        value = self._params.get("azimuth_limits")
-        if value is None and self._params.get("azimuth_angles") is not None:
-            azimuth_angles = self.azimuth_angles
-            value = azimuth_angles.min(), azimuth_angles.max()
-            diff = value[1] - value[0]
-            # add 15% margin to the limits
-            value = (value[0] - 0.15 * diff, value[1] + 0.15 * diff)
+        value = self._params.get("elevation_angle_limits")
+        if (
+            value is None
+            and self._params.get("azimuth_angles") is not None
+            and self.polar_angles is not None
+        ):
+            polar = np.asarray(self.polar_angles, dtype=np.float64)
+            azimuth = np.asarray(self.azimuth_angles, dtype=np.float64)
+            elevation = np.arctan2(np.sin(polar) * np.sin(azimuth), np.cos(polar))
+            value = _range_with_margin(elevation)
         return value
 
     @cache_with_dependencies("selected_transmits", "n_el", "n_tx")
@@ -1014,9 +1211,27 @@ class Parameters(BaseParameters):
 
         return value[self.selected_transmits]
 
+    @cache_with_dependencies("selected_transmits")
+    def waveforms_one_way(self):
+        """One-way transmit waveforms of shape (n_tx, n_samples_one_way), or None."""
+        value = self._params.get("waveforms_one_way")
+        if value is None:
+            return None
+
+        return value[self.selected_transmits]
+
+    @cache_with_dependencies("selected_transmits")
+    def waveforms_two_way(self):
+        """Two-way transmit waveforms of shape (n_tx, n_samples_two_way), or None."""
+        value = self._params.get("waveforms_two_way")
+        if value is None:
+            return None
+
+        return value[self.selected_transmits]
+
     @cache_with_dependencies("waveforms_one_way", "waveforms_two_way")
     def n_waveforms(self):
-        """The number of unique transmit waveforms."""
+        """The number of transmit waveforms, one per selected transmit."""
 
         if self.waveforms_one_way is not None:
             return self.waveforms_one_way.shape[0]
@@ -1077,11 +1292,14 @@ class Parameters(BaseParameters):
         "grid",
         "t0_delays",
         "pfield_kwargs",
+        "attenuation_coef",
         optional=("element_width",),
     )
     def pfield(self) -> np.ndarray:
         """Compute or return the pressure field (pfield) for weighting
-        of shape (n_tx, grid_size_z, grid_size_x)."""
+        of shape (n_tx, grid_size_z, grid_size_x).
+
+        Uses :attr:`attenuation_coef`, unless overridden in :attr:`pfield_kwargs`."""
         if self.is_3d:
             raise NotImplementedError("Pfield computation is not yet implemented for 3D scans.")
 
@@ -1094,7 +1312,7 @@ class Parameters(BaseParameters):
             t0_delays=self.t0_delays,
             probe_bandwidth_percent=self.probe_bandwidth_percent,
             element_width=self._params.get("element_width"),
-            **self.pfield_kwargs,
+            **{"attenuation_coef": self.attenuation_coef, **self.pfield_kwargs},
         )
         return ops.convert_to_numpy(pfield)
 
@@ -1104,13 +1322,14 @@ class Parameters(BaseParameters):
         return self.pfield.reshape(self.n_tx, -1).swapaxes(0, 1)
 
     @cache_with_dependencies("zlims", "distance_to_apex")
-    def rho_range(self):
-        """A tuple specifying the range of rho values (min_rho, max_rho). Defined in meters.
-        Used for scan conversion. Rho is measured from the apex of the polar grid, so
-        :attr:`zlims` (depths below the transducer) are shifted by
-        :attr:`distance_to_apex`, matching the ``rlims`` of
-        :func:`~zea.beamform.pixelgrid.polar_pixel_grid`."""
-        value = self._params.get("rho_range")
+    def rlims(self):
+        """Radius ``(r_min, r_max)`` [m] of the first and last row of a polar grid.
+
+        The radius is measured from the apex of the polar grid, so :attr:`zlims` (depths below
+        the transducer) are shifted by :attr:`distance_to_apex`, matching the rows of
+        :func:`~zea.beamform.polar_pixel_grid`. Used for scan conversion,
+        together with :attr:`lateral_angle_limits` for the columns."""
+        value = self._params.get("rlims")
         if value is None:
             return (
                 self.zlims[0] + self.distance_to_apex,
@@ -1118,18 +1337,9 @@ class Parameters(BaseParameters):
             )
         return value
 
-    @cache_with_dependencies("polar_limits")
-    def theta_range(self):
-        """A tuple specifying the range of theta values (min_theta, max_theta).
-        Defined in radians. Used for scan conversion."""
-        value = self._params.get("theta_range")
-        if value is None and self.polar_limits is not None:
-            return self.polar_limits
-        return value
-
     @cache_with_dependencies(
-        "rho_range",
-        "theta_range",
+        "rlims",
+        "lateral_angle_limits",
         "resolution",
         "grid_size_z",
         "grid_size_x",
@@ -1138,12 +1348,12 @@ class Parameters(BaseParameters):
         """The coordinates for scan conversion.
 
         These index the polar image, so they live in the apex frame and need no
-        ``distance_to_apex`` correction; :attr:`rho_range` already carries it.
+        ``distance_to_apex`` correction; :attr:`rlims` already carries it.
         """
         coords, _ = compute_scan_convert_2d_coordinates(
             (self.grid_size_z, self.grid_size_x),
-            self.rho_range,
-            self.theta_range,
+            self.rlims,
+            self.lateral_angle_limits,
             self.resolution,
         )
         return coords
@@ -1250,22 +1460,9 @@ class Parameters(BaseParameters):
         }
 
     def __setattr__(self, name: str, value):
+        name = self._renamed(name)
         if name == "selected_transmits":
             # If setting selected_transmits, call set_transmits to handle logic
             self.set_transmits(value)
         else:
             return super().__setattr__(name, value)
-
-
-class Scan(Parameters):
-    """Deprecated alias for :class:`Parameters`.
-
-    ``Scan`` was renamed to :class:`zea.Parameters` (which now holds the merged
-    probe and scan parameters). This subclass is kept temporarily to ease the
-    transition: instantiating it emits a :class:`DeprecationWarning` pointing to
-    :class:`zea.Parameters`. It will be removed in a future release.
-    """
-
-    @deprecated(replacement="zea.Parameters")
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)

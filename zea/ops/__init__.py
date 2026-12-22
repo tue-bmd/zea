@@ -231,6 +231,7 @@ ops_registry.registry["cast"] = Cast
 from .base import Identity, Lambda, Mean, Operation, get_ops
 from .imports import import_ops_module, import_ops_modules
 from .pipeline import (
+    ADMIRE,
     Beamform,
     CoherenceFactor,
     DelayAndSum,
@@ -249,10 +250,8 @@ from .ultrasound import (
     AnisotropicDiffusion,
     ApplyWindow,
     BandPassFilter,
-    ChannelsToComplex,
     CommonMidpointPhaseError,
     Companding,
-    ComplexToChannels,
     Demodulate,
     Downsample,
     EnvelopeDetect,
@@ -289,6 +288,7 @@ __all__ = [
     "CoherenceFactor",
     "GeneralizedCoherenceFactor",
     "MinimumVariance",
+    "ADMIRE",
     "Beamform",
     "Map",
     "PatchedGrid",
@@ -304,9 +304,7 @@ __all__ = [
     "AnisotropicDiffusion",
     "ApplyWindow",
     "BandPassFilter",
-    "ChannelsToComplex",
     "Companding",
-    "ComplexToChannels",
     "Demodulate",
     "Downsample",
     "EnvelopeDetect",

@@ -3,8 +3,10 @@
 import gc
 import hashlib
 import pickle
+import threading
 from pathlib import Path
 
+import cloudpickle
 import h5py
 import keras
 import numpy as np
@@ -13,7 +15,13 @@ from keras import ops
 
 from zea.data import dataloader as dataloader_module
 from zea.data.augmentations import RandomCircleInclusion
-from zea.data.dataloader import Dataloader, H5DataSource, _decode_indices, _encode_indices
+from zea.data.dataloader import (
+    Dataloader,
+    H5DataSource,
+    _build_once,
+    _decode_indices,
+    _encode_indices,
+)
 from zea.data.datasets import EXISTS, Dataset, compile_file_filter
 from zea.data.file import File
 from zea.data.layers import Resizer
@@ -629,6 +637,33 @@ def test_ndim_hdf5_dataset(
     next(iter(dataset))
 
 
+def test_unbuilt_augmentation_called_from_several_threads():
+    """Grain calls the augmentation from parallel threads; the first call builds it.
+
+    Unguarded, an unbuilt ``Sequential`` called from several threads at once adds an
+    ``InputLayer`` per thread and fails, in about half of these trials.
+    """
+    for _ in range(10):
+        model = keras.Sequential([keras.layers.Rescaling(2.0)])
+        augment = dataloader_module._build_once(model)
+        barrier, errors = threading.Barrier(8), []
+
+        def call():
+            barrier.wait()
+            try:
+                augment(np.ones((4, 8), "float32"))
+            except ValueError as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=call) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert not errors
+        assert sum(isinstance(layer, keras.layers.InputLayer) for layer in model._layers) == 1
+
+
 @pytest.mark.usefixtures("dummy_hdf5")
 def test_random_circle_inclusion_augmentation(dummy_hdf5):
     """Test RandomCircleInclusion augmentation with dataloader."""
@@ -945,6 +980,24 @@ def test_auto_seed_generation(dummy_hdf5):
         validate=False,
     )
     assert loader.seed is not None
+
+
+def test_auto_seed_follows_global_seed(dummy_hdf5):
+    """Test that the auto-generated seed is reproducible after setting the global seed."""
+    seeds = []
+    for _ in range(2):
+        keras.utils.set_random_seed(42)
+        seeds.append(Dataloader(dummy_hdf5, key="data", validate=False).seed)
+    assert seeds[0] == seeds[1]
+
+
+def test_shuffle_with_seed_zero(dummy_hdf5, monkeypatch):
+    """Test that shuffle(seed=0) uses seed 0 instead of drawing a new one."""
+    loader = Dataloader(dummy_hdf5, key="data", validate=False)
+    seeds = []
+    monkeypatch.setattr(loader, "_build_pipeline", lambda seed: seeds.append(seed))
+    loader.shuffle(seed=0)
+    assert seeds == [0]
 
 
 def test_dataset_property(dummy_hdf5):
@@ -2284,3 +2337,11 @@ def test_encode_indices_roundtrip(indices):
     """The pickled index table decodes to exactly the original entries."""
     encoded = pickle.loads(pickle.dumps(_encode_indices(indices)))
     assert _decode_indices(encoded) == indices
+
+
+def test_build_once_is_picklable():
+    """An unbuilt augmentation can still be sent to grain worker processes."""
+    wrapped = _build_once(keras.Sequential([keras.layers.Rescaling(2.0)]))
+    restored = cloudpickle.loads(cloudpickle.dumps(wrapped))
+    x = np.ones((1, 4, 4, 1), np.float32)
+    np.testing.assert_allclose(ops.convert_to_numpy(restored(x)), 2 * x)

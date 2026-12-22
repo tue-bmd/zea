@@ -53,13 +53,13 @@ import numpy as np
 from tqdm import tqdm
 
 from zea import log
-from zea.beamform.pixelgrid import polar_pixel_grid
+from zea.beamform import polar_pixel_grid
 from zea.data.convert.utils import (
     check_output_dir_ownership,
     download_from_girder,
     require_output_dir_ownership,
     sitk_load,
-    unzip,
+    unzip_beside,
     upload_dataset_to_hf,
     write_dataset_card,
 )
@@ -282,7 +282,7 @@ def _build_polar_image(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Resample one scan-converted frame onto a polar (depth × angle) grid.
 
-    Uses :func:`~zea.beamform.pixelgrid.polar_pixel_grid` to build the sampling
+    Uses :func:`~zea.beamform.polar_pixel_grid` to build the sampling
     grid, then maps back to pixel coordinates in the scan-converted image and
     interpolates with ``scipy.ndimage.map_coordinates``.
 
@@ -331,7 +331,7 @@ def _build_polar_image(
 
     # polar_pixel_grid returns (n_r, n_theta, 3) Cartesian [x, y, z] with x=0 at apex
     polar_coords = polar_pixel_grid(
-        polar_limits=(-theta_max, theta_max),
+        lateral_angle_limits=(-theta_max, theta_max),
         zlims=(0.0, r_max),
         num_radial_pixels=n_r,
         num_polar_pixels=n_theta,
@@ -432,15 +432,26 @@ def download_camus(  # pragma: no cover
     )
 
 
+def _find_nifti_root(folder: Path) -> Path:
+    # CAMUS_public.zip nests everything under a top-level CAMUS_public/ folder.
+    for candidate in (folder / "database_nifti", folder / "CAMUS_public" / "database_nifti"):
+        if candidate.exists():
+            return candidate
+    return folder
+
+
 def _resolve_path(src: str | Path) -> Path:
     src = Path(src)
+
+    if src.is_file() and src.suffix == ".zip":
+        return _find_nifti_root(unzip_beside(src))
 
     zip_name = "CAMUS_public.zip"
     folder_name = "CAMUS_public"
     unzip_dir = src / folder_name
 
     if (src / folder_name).exists():
-        return unzip_dir
+        return _find_nifti_root(unzip_dir)
 
     # Girder download produces a database_nifti sub-folder,
     # or the user may have extracted patient* folders directly into src.
@@ -453,8 +464,7 @@ def _resolve_path(src: str | Path) -> Path:
 
     zip_path = src / zip_name
 
-    unzipped_path = unzip(zip_path, src)
-    return unzipped_path / "database_nifti"
+    return _find_nifti_root(unzip_beside(zip_path))
 
 
 def convert_camus(args):

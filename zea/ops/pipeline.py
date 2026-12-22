@@ -1,3 +1,4 @@
+import dataclasses
 import difflib
 import inspect
 import json
@@ -12,18 +13,17 @@ from keras import ops
 from zea import backend, log
 from zea.backend import func_on_device, jit
 from zea.config import Config
+from zea.func import tensor
 from zea.func.tensor import vmap
 from zea.internal.core import DataTypes, ZEADecoderJSON, ZEAEncoderJSON, dict_to_tensor
 from zea.internal.ops_list import OperationList
 from zea.internal.precision import LOW_PRECISION_DTYPES
 from zea.internal.registry import beamformer_registry, ops_registry
-from zea.internal.utils import deprecated
 from zea.ops.base import Operation, get_ops
 from zea.ops.imports import import_ops_modules, parent_location
 from zea.ops.tensor import Normalize
 from zea.ops.ultrasound import (
     AlignedApodization,
-    ApplyWindow,
     Demodulate,
     EnvelopeDetect,
     LogCompress,
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 @lru_cache(maxsize=1)
 def _valid_parameter_names() -> frozenset:
-    """Names recognized by :class:`~zea.Parameters`.
+    """Names recognized by :class:`~zea.Parameters`, including deprecated aliases.
 
     Used to tell two kinds of unused input apart. A name in this set is a real
     parameter, so it is reported as unused but never guessed at as a typo. A name
@@ -55,7 +55,7 @@ def _valid_parameter_names() -> frozenset:
     # Local import for the circular-import reason described above.
     from zea.parameters import Parameters
 
-    return frozenset(Parameters.VALID_PARAMS)
+    return frozenset(Parameters.VALID_PARAMS) | frozenset(Parameters._RENAMED_PARAMS)
 
 
 class PipelineError(RuntimeError):
@@ -136,7 +136,7 @@ class Pipeline:
                 - "ops": compiles each operation separately. This preserves python control flow and
                   caching functionality, but speeds up the operations.
 
-                - None: disables JIT compilation.
+                - None: disables JIT compilation, so the operations run eagerly.
 
                 Defaults to "ops".
 
@@ -314,6 +314,7 @@ class Pipeline:
                 - "coherence_factor"
                 - "generalized_coherence_factor"
                 - "minimum_variance"
+                - "admire" (always beamforms the full grid at once: ``num_patches=1``)
                 - "able" (available once :mod:`zea.models.able` is imported)
                 Defaults to "delay_and_sum".
             num_patches (int, optional): Number of patches for the PatchedGrid operation.
@@ -340,10 +341,7 @@ class Pipeline:
 
         # Add the demodulate operation
         if not baseband:
-            operations += [
-                ApplyWindow(),
-                Demodulate(),
-            ]
+            operations.append(Demodulate())
 
         # Add beamforming ops
         operations.append(
@@ -445,7 +443,7 @@ class Pipeline:
         Example::
 
             pipeline.keys()
-            # ['apply_window', 'demodulate', 'beamform', ...]
+            # ['demodulate', 'beamform', ...]
         """
         return OperationList(self._pipeline_layers).keys()
 
@@ -604,10 +602,32 @@ class Pipeline:
 
     def set_jit(self, value: bool):
         """Set the JIT compilation for the pipeline."""
+        self._jit_self = value
         if value:
             self._jit()
         else:
             self._unjit()
+
+    # Copies rebuild their compiled and timed callables, so they run their own
+    # operations instead of the original's.
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        for name in ("_call_pipeline", "_jittable_call", "_callable_layers"):
+            state.pop(name, None)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._call_pipeline = self.call  # as in __init__, before set_jit may compile it
+        self.set_jit(self._jit_self)
+        if self._timed:
+            restored_timer = self.timer
+            self._callable_layers = self._get_timed_operations()
+            # New wrappers get the same names, so they keep the timings recorded so far
+            self.timer.timings = restored_timer.timings
+            self.timer.last_append = restored_timer.last_append
+        else:
+            self._callable_layers = self._pipeline_layers
 
     @jit_options.setter
     def jit_options(self, value: Union[str, None]):
@@ -918,12 +938,6 @@ class Pipeline:
         return pipeline_from_config(config, trust_remote_code=trust_remote_code, **kwargs)
 
     @classmethod
-    @deprecated(replacement="Pipeline.from_path")
-    def from_yaml(cls, file_path: str, **kwargs) -> "Pipeline":
-        """Deprecated. Use :meth:`from_path` instead."""
-        return pipeline_from_yaml(file_path, **kwargs)
-
-    @classmethod
     def from_json(cls, json_string: str, **kwargs) -> "Pipeline":
         """Create a pipeline from a JSON string.
 
@@ -1094,7 +1108,7 @@ class Map(Pipeline):
         operations: List[Operation],
         argnames: List[str] | str,
         in_axes: List[Union[int, None]] | int = 0,
-        out_axes: List[Union[int, None]] | int = 0,
+        out_axes: int = 0,
         chunks: int | None = None,
         batch_size: int | None = None,
         **kwargs,
@@ -1106,8 +1120,7 @@ class Map(Pipeline):
                 Can also be a single string if only one argument is mapped over.
             in_axes (int or list): Axes to map over for each argument.
                 If a single int is provided, it is used for all arguments.
-            out_axes (int or list): Axes to map over for each output.
-                If a single int is provided, it is used for all outputs.
+            out_axes (int): Axis of the output to map over.
             chunks (int, optional): Number of chunks to split the input data into.
                 If None, no chunking is performed. Mutually exclusive with ``batch_size``.
             batch_size (int, optional): Size of batches to process at once.
@@ -1163,7 +1176,6 @@ class Map(Pipeline):
             chunks=self.chunks,
             batch_size=self.batch_size,
             fn_supports_batch=True,
-            disable_jit=not bool(self.jit_options) and not self._inside_outer_jit,
         )(*mapped_args)
 
         return out
@@ -1216,7 +1228,7 @@ class Map(Pipeline):
         """Process input data through the pipeline."""
         if self._with_batch_dim:
             input_data = inputs.pop(self.key)
-            output = ops.map(
+            output = tensor.map(
                 lambda x: self.call_item(**{self.key: x, **inputs}),
                 input_data,
             )
@@ -1384,7 +1396,7 @@ class Beamform(Pipeline):
     so that each pixel's grid column is beamformed from its own owning transmit
     only, with every other transmit masked to zero by
     :class:`~zea.ops.AlignedApodization` (fed
-    :func:`zea.beamform.pixelgrid.scanline_aligned_apodization`) instead of
+    :func:`zea.beamform.scanline_aligned_apodization`) instead of
     compounding all transmits onto a shared grid.
     """  # noqa: E501
 
@@ -1408,6 +1420,7 @@ class Beamform(Pipeline):
                 - "coherence_factor"
                 - "generalized_coherence_factor"
                 - "minimum_variance"
+                - "admire" (always beamforms the full grid at once: ``num_patches=1``)
                 Defaults to "delay_and_sum".
             num_patches (int, optional): Number of patches to split the grid into for
                 patch-wise beamforming. If 1, no patching is performed. Prefer
@@ -1442,6 +1455,21 @@ class Beamform(Pipeline):
                 "num_patches and patch_size are mutually exclusive. Please specify only one."
             )
 
+        if beamformer == "admire":
+            # ADMIRE fits every image line over its full depth, so it cannot be patched
+            if patch_size is not None or num_patches not in (None, 1):
+                requested = (
+                    f"patch_size={patch_size}"
+                    if patch_size is not None
+                    else f"num_patches={num_patches}"
+                )
+                raise ValueError(
+                    "The ADMIRE beamformer fits every image line over its full depth, so it "
+                    f"needs the whole grid at once and cannot be patched. Got {requested}; "
+                    "use num_patches=1 (the default for ADMIRE) or leave it unset."
+                )
+            num_patches = 1
+
         self.beamformer_type = beamformer
         self.num_patches = num_patches
         # Resolved here so a non-compact config records the size actually used.
@@ -1451,18 +1479,6 @@ class Beamform(Pipeline):
         self.enable_pfield = enable_pfield
         self.enable_aligned_apodization = enable_aligned_apodization
         self.enable_receive_apodization = enable_receive_apodization
-
-        # for backwards compatibility
-        name_mapping = {
-            "das": "delay_and_sum",
-            "dmas": "delay_multiply_and_sum",
-        }
-        if beamformer in name_mapping:
-            log.deprecated(
-                f"Beamformer name '{beamformer}' is deprecated. "
-                f"Please use '{name_mapping[beamformer]}' instead."
-            )
-            self.beamformer_type = name_mapping[beamformer]
 
         if self.beamformer_type not in beamformer_registry:
             raise ValueError(
@@ -1483,14 +1499,17 @@ class Beamform(Pipeline):
         # `with_batch_dim`): those must keep reaching Pipeline / PatchedGrid.
         pipeline_params = set(inspect.signature(Pipeline.__init__).parameters)
         beamformer_params -= pipeline_params
+        self._beamformer_params = beamformer_params
         self.beamformer_kwargs = {k: kwargs.pop(k) for k in list(kwargs) if k in beamformer_params}
+
+        self._beamformer = beamformer_cls(**self.beamformer_kwargs)
 
         # Get beamforming ops
         beamforming: List[Operation] = [
             TOFCorrection(),
             # ReceiveApodization() / AlignedApodization() / PfieldWeighting(),
             # inserted conditionally
-            beamformer_cls(**self.beamformer_kwargs),
+            self._beamformer,
         ]
 
         if self.enable_receive_apodization:
@@ -1559,9 +1578,9 @@ class Beamform(Pipeline):
             params["enable_aligned_apodization"] = self.enable_aligned_apodization
         if not compact or self.enable_receive_apodization:
             params["enable_receive_apodization"] = self.enable_receive_apodization
-        # Beamformer keywords that are objects rather than plain values (such as the
-        # trained model of the "able" beamformer) cannot be written to a config.
-        params.update({k: v for k, v in self.beamformer_kwargs.items() if not callable(v)})
+        # The beamformer serializes its own parameters, leaving out unserializable objects
+        beamformer_params = self._beamformer.get_dict(compact=compact).get("params", {})
+        params.update({k: v for k, v in beamformer_params.items() if k in self._beamformer_params})
 
         # Merge in the pipeline-level params from super().
         params.update(config.get("params", {}))
@@ -1684,7 +1703,7 @@ class DelayMultiplyAndSum(Operation):
             beamformed_data = self.process_image(data)
         else:
             # Apply process_image to each item in the batch
-            beamformed_data = ops.map(self.process_image, data)
+            beamformed_data = tensor.map(self.process_image, data)
 
         return {self.output_key: beamformed_data}
 
@@ -2007,7 +2026,7 @@ class MinimumVariance(Operation):
         )
 
         # One transmit at a time keeps only a single (n_pix, M, M) covariance in memory.
-        per_transmit = ops.map(
+        per_transmit = tensor.map(
             lambda transmit: self._beamform_transmit(transmit, subarray_length, axial_stride),
             data,
         )
@@ -2110,8 +2129,341 @@ class MinimumVariance(Operation):
         if not self.with_batch_dim:
             beamformed_data = self.process_image(data, stride)
         else:
-            beamformed_data = ops.map(lambda image: self.process_image(image, stride), data)
+            beamformed_data = tensor.map(lambda image: self.process_image(image, stride), data)
         return {self.output_key: beamformed_data}
+
+
+@beamformer_registry("admire")
+@ops_registry("admire")
+class ADMIRE(Operation):
+    """Aperture Domain Model Image REconstruction (ADMIRE) beamformer.
+
+    ADMIRE suppresses off-axis and multipath (reverberation) clutter by fitting a
+    model of point-scatterer wavefronts to the aperture-domain signal of short axial
+    windows, frequency by frequency, and rebuilding the channel data from only the
+    scatterers in a small region around each window. The decluttered channels are
+    then summed as in :class:`DelayAndSum`. See :mod:`zea.beamform.admire` for the
+    method and :class:`~zea.beamform.ADMIREConfig` for its settings.
+
+    ADMIRE models image *lines*: for every column of the beamforming ``grid`` it
+    fits the ``n_elements`` neighbouring elements, centered as closely as the element
+    pitch allows on that column (elements beyond the array edge contribute zeros). It
+    therefore needs:
+
+    - a linear array (``probe_geometry`` with uniformly spaced elements along x);
+    - a regular cartesian ``grid`` of shape ``(n_z, n_x, 3)`` with uniform axial
+      spacing, fine enough to sample the signal band (for IQ data the axial
+      sampling rate ``c / (2 dz)`` must exceed the fitted bandwidth; for RF data it
+      must exceed twice its highest frequency). For exact lateral registration put
+      the grid columns on the element positions (odd ``n_elements``) or halfway
+      between them (even ``n_elements``);
+    - the full grid at once: windows run along depth, so the pipeline must not be
+      patched. Use ``Beamform(beamformer="admire", num_patches=1)``.
+
+    Transmits are compounded (summed) before ADMIRE is applied. ADMIRE was designed
+    for focused walking-aperture (scanline) data: use ``enable_scanline=True`` with
+    ``Beamform(beamformer="admire", enable_aligned_apodization=True)``. The
+    compounded channel data of plane-wave or diverging-wave sequences works too, but
+    the default settings were tuned for focused transmits. Aperture growth follows
+    the pipeline ``f_number`` parameter (``0`` disables it).
+
+    The models depend on the geometry only; they are generated (on the CPU, which
+    takes seconds to minutes) the first time the operation sees a geometry, and
+    cached in memory and on disk. Pass precomputed ``models`` (see
+    :func:`~zea.beamform.generate_admire_models`) to skip generation. Because
+    the models and the line layout are derived from concrete parameter values, the
+    operation itself runs eagerly and cannot be traced as part of a compiled
+    pipeline; the fit is JIT compiled on its own (when ``jit_compile`` is true,
+    the default) and reused for as long as the geometry stays the same.
+
+    .. citation:: byram2015model, dei2019computationally, khan2021realtime
+
+    Args:
+        n_elements (int, optional): Number of elements per image line. Defaults to
+            all elements of the probe. Model generation and fitting get slower with
+            more elements.
+        config (ADMIREConfig or dict, optional): Model and fit settings. Defaults to
+            the settings of the reference implementation.
+        models (ADMIREModels, optional): Precomputed models. When given, ``n_elements``
+            and ``config`` are taken from them and no models are generated.
+        window_batch_size (int, optional): Number of STFT windows fitted at once,
+            which bounds memory use. Defaults to all windows at once.
+        **kwargs: Forwarded to :class:`~zea.ops.base.Operation`.
+    """
+
+    def __init__(
+        self,
+        n_elements=None,
+        config=None,
+        models=None,
+        window_batch_size=None,
+        **kwargs,
+    ):
+        from zea.beamform import ADMIREConfig
+
+        if n_elements is not None and (not isinstance(n_elements, int) or n_elements < 2):
+            raise ValueError(f"n_elements must be an integer of at least 2, got {n_elements!r}.")
+        if models is not None:
+            n_elements = models.n_elements
+            config = models.config
+        if isinstance(config, ADMIREConfig):
+            config = dataclasses.asdict(config)
+        if config is not None:
+            # Validate early; lists and arrays (e.g. from a JSON or YAML config) become
+            # tuples again, so the config stays hashable
+            def _as_tuple(v):
+                if isinstance(v, np.ndarray):
+                    v = v.tolist()
+                return tuple(_as_tuple(x) for x in v) if isinstance(v, (list, tuple)) else v
+
+            config = {k: _as_tuple(v) for k, v in config.items()}
+            ADMIREConfig(**config)
+        super().__init__(
+            input_data_type=DataTypes.ALIGNED_DATA,
+            output_data_type=DataTypes.BEAMFORMED_DATA,
+            jittable=False,
+            **kwargs,
+        )
+        self.n_elements = n_elements
+        self.config = config
+        self.models = models
+        self.window_batch_size = window_batch_size
+        # The jit flag is consumed by the fit, since the operation itself runs eagerly
+        self._jit_fit = kwargs.get("jit_compile", True)
+        self._models_cache = {}
+        self._fit_cache = {}
+        self._checked_geometry = None
+
+    def __getstate__(self):
+        # The fit cache holds a compiled closure, which cannot be pickled; it is
+        # rebuilt on the next call.
+        state = super().__getstate__()
+        state["_fit_cache"] = {}
+        return state
+
+    def get_dict(self, compact=True):
+        """Serialize the operation, leaving out precomputed ``models``.
+
+        Models are regenerated (or loaded from the disk cache) on first use.
+        """
+        models = self.models
+        self.models = None
+        try:
+            return super().get_dict(compact=compact)
+        finally:
+            self.models = models
+
+    @staticmethod
+    def _linear_array_pitch(probe_x):
+        """Element pitch of a uniform linear array."""
+        spacing = np.diff(probe_x)
+        pitch = float(np.median(spacing))
+        if pitch <= 0 or not np.allclose(spacing, pitch, rtol=1e-3, atol=0):
+            raise ValueError(
+                "ADMIRE requires a linear array with uniformly spaced elements along x."
+            )
+        return pitch
+
+    @staticmethod
+    def _check_models(models, depths, pitch, sound_speed, center_frequency, f_number):
+        """Raise if precomputed models were generated for a different geometry.
+
+        Models from before the geometry was recorded on them are only checked for
+        their pitch.
+        """
+        mismatches = []
+        if not np.allclose(np.diff(models.element_positions), pitch, rtol=1e-3, atol=0):
+            mismatches.append("pitch")
+        if models.depths is not None and (
+            models.depths.shape != depths.shape
+            or not np.allclose(models.depths, depths, rtol=0, atol=1e-3 * np.diff(depths).mean())
+        ):
+            mismatches.append("depths (grid z-axis)")
+        for name, value, expected in [
+            ("sound_speed", models.sound_speed, sound_speed),
+            ("center_frequency", models.center_frequency, center_frequency),
+            ("f_number", models.f_number, f_number),
+        ]:
+            if value is not None and not np.isclose(value, expected, rtol=1e-5, atol=0):
+                mismatches.append(name)
+        if mismatches:
+            raise ValueError(
+                "The precomputed ADMIRE models were generated for a different "
+                f"{', '.join(mismatches)} than the current inputs. Regenerate them with "
+                "zea.beamform.generate_admire_models, or leave out `models`."
+            )
+
+    def _get_models(
+        self, depths, pitch, n_elements, sound_speed, center_frequency, f_number, analytic
+    ):
+        """Return the models for a geometry, generating them on first use."""
+        from zea.beamform import ADMIREConfig, generate_admire_models
+
+        if self.models is not None:
+            self._check_models(self.models, depths, pitch, sound_speed, center_frequency, f_number)
+            return self.models
+        config = ADMIREConfig(**(self.config or {}))
+        key = (
+            depths.tobytes(), pitch, n_elements, sound_speed, center_frequency, f_number,
+            analytic, config,
+        )  # fmt: skip
+        if key not in self._models_cache:
+            log.info("Generating ADMIRE models; this can take a few minutes.")
+            self._models_cache = {
+                key: generate_admire_models(
+                    depths,
+                    sound_speed=sound_speed,
+                    center_frequency=center_frequency,
+                    pitch=pitch,
+                    n_elements=n_elements,
+                    f_number=f_number,
+                    analytic=analytic,
+                    config=config,
+                    verbose=True,
+                )
+            }
+        return self._models_cache[key]
+
+    def call(
+        self,
+        grid=None,
+        probe_geometry=None,
+        sound_speed=None,
+        center_frequency=None,
+        demodulation_frequency=None,
+        f_number=None,
+        **kwargs,
+    ):
+        """Apply ADMIRE to TOF-corrected data and sum the channels.
+
+        Args:
+            data (ops.Tensor): The TOF corrected input of shape
+                ``(n_tx, n_z * n_x, n_el, n_ch)`` with optional batch dimension.
+            grid (ops.Tensor): Beamforming grid of shape ``(n_z, n_x, 3)``.
+            probe_geometry (ops.Tensor): Element positions of shape ``(n_el, 3)``.
+            sound_speed (float): Speed of sound in m/s.
+            center_frequency (float): Transmit center frequency in Hz.
+            demodulation_frequency (float): Demodulation frequency in Hz. For IQ
+                data it is used instead of ``center_frequency``, since that is the
+                carrier the aligned IQ data carries.
+            f_number (float): F-number of aperture growth.
+
+        Returns:
+            dict: Dictionary containing the beamformed data of shape
+            ``(n_z * n_x, n_ch)`` with optional batch dimension.
+        """
+        data = kwargs[self.key]
+        if grid is None or len(grid.shape) != 3:
+            raise ValueError("ADMIRE requires a 2D `grid` parameter of shape (n_z, n_x, 3).")
+        if probe_geometry is None:
+            raise ValueError("ADMIRE requires the `probe_geometry` parameter.")
+        n_z, n_x = grid.shape[0], grid.shape[1]
+        n_pix, n_el, n_ch = data.shape[-3:]
+        if n_pix != n_z * n_x:
+            raise ValueError(
+                f"ADMIRE needs the full grid of {n_z * n_x} pixels at once, but got {n_pix}. "
+                "Disable patching with `Beamform(beamformer='admire', num_patches=1)`."
+            )
+
+        try:
+            grid_np = ops.convert_to_numpy(grid).astype(float)
+            probe_x = ops.convert_to_numpy(probe_geometry)[:, 0].astype(float)
+            geometry = [
+                float(ops.convert_to_numpy(v)) if v is not None else None
+                for v in (sound_speed, center_frequency, demodulation_frequency, f_number)
+            ]
+        except Exception as e:
+            raise RuntimeError(
+                "ADMIRE derives its models and line layout from concrete parameter values "
+                "and cannot run inside a traced function, even with precomputed `models`. "
+                "Run it eagerly, e.g. in a Pipeline with jit_options='ops' or None; the fit "
+                "itself is JIT compiled separately."
+            ) from e
+        sound_speed, center_frequency, demodulation_frequency, f_number = geometry
+        if n_ch == 2 and demodulation_frequency:
+            # Aligned IQ data is analytic and carries the carrier again (see tof_correction)
+            center_frequency = demodulation_frequency
+        if not sound_speed or not center_frequency:
+            raise ValueError(
+                "ADMIRE requires the `sound_speed` and `center_frequency` parameters (or, "
+                "for IQ data, `demodulation_frequency`)."
+            )
+
+        pitch = self._linear_array_pitch(probe_x)
+        n_sub = self.n_elements if self.n_elements is not None else n_el
+
+        # For every grid column, the sub-aperture whose center lies closest to it
+        if self.models is not None:
+            relative = self.models.element_positions
+        else:  # the positions generate_admire_models will use
+            relative = (np.arange(n_sub) - (n_sub - 1) / 2) * pitch
+        columns = grid_np[0, :, 0]
+        first = np.round((columns + relative[0] - probe_x[0]) / pitch).astype(int)
+        indices = first[:, None] + np.arange(n_sub)
+        indices = np.where((indices >= 0) & (indices < n_el), indices, n_el)  # n_el: zeros
+
+        # Check the geometry once, before the (slow) model generation
+        geometry_key = (grid_np.tobytes(), indices.tobytes())
+        if geometry_key != self._checked_geometry:
+            self._warn_unsupported_geometry(grid_np, pitch, indices, n_el)
+            self._checked_geometry = geometry_key
+
+        models = self._get_models(
+            grid_np[:, 0, 2], pitch, n_sub, sound_speed, center_frequency, f_number or 0.0,
+            analytic=n_ch == 2,
+        )  # fmt: skip
+        key = (id(models), indices.tobytes(), data.shape, self.with_batch_dim)
+        if key not in self._fit_cache:
+            fn = self._make_fit(models, indices, n_z, n_x, n_el, n_ch)
+            self._fit_cache = {key: jit(fn) if self._jit_fit else fn}
+        return {self.output_key: self._fit_cache[key](data)}
+
+    @staticmethod
+    def _warn_unsupported_geometry(grid, pitch, indices, n_el):
+        """Warn about the easy-to-spot geometries that ADMIRE does not model.
+
+        Not exhaustive: it catches non-cartesian grids (such as polar sector grids)
+        and grids that extend well beyond the array.
+        """
+        x, z = grid[..., 0], grid[..., 2]
+        tol = 1e-3 * pitch
+        if not (np.allclose(x, x[:1], atol=tol) and np.allclose(z, z[:, :1], atol=tol)):
+            log.warning(
+                "ADMIRE models every grid column as an unsteered line straight below the "
+                "array, but this grid is not cartesian (for example a polar or sector grid). "
+                "The result will not be a valid ADMIRE image; use grid_type='cartesian'. "
+                "Steered lines, as in phased-array sector scans, are not supported."
+            )
+        mostly_off = np.mean(indices == n_el, axis=1) > 0.5
+        if np.mean(mostly_off) > 0.25:
+            log.warning(
+                f"For {np.mean(mostly_off):.0%} of the grid columns, more than half of the "
+                "ADMIRE sub-aperture lies beyond the array, where the channels are filled "
+                "with zeros. Limit the grid to the width of the array (xlims) or use a "
+                "smaller n_elements."
+            )
+
+    def _make_fit(self, models, indices, n_z, n_x, n_el, n_ch):
+        """Build the function that beamforms aligned data with ADMIRE."""
+        from zea.beamform import apply_admire
+
+        n_lines, n_sub = indices.shape
+        # Flat gather indices into (n_x * (n_el + 1)): each column with a zero channel
+        flat_indices = (np.arange(n_x)[:, None] * (n_el + 1) + indices).ravel()
+
+        def process_image(image):
+            image = ops.sum(ops.cast(image, "float32"), axis=0)  # compound transmits
+            image = ops.reshape(image, (n_z, n_x, n_el, n_ch))
+            image = ops.pad(image, [[0, 0], [0, 0], [0, 1], [0, 0]])
+            image = ops.reshape(image, (n_z, n_x * (n_el + 1), n_ch))
+            lines = ops.take(image, flat_indices, axis=1)
+            lines = ops.reshape(lines, (n_z, n_lines, n_sub, n_ch))
+            lines = apply_admire(lines, models, window_batch_size=self.window_batch_size)
+            return ops.reshape(ops.sum(lines, axis=2), (n_z * n_x, n_ch))
+
+        if not self.with_batch_dim:
+            return process_image
+        return lambda data: tensor.map(process_image, data)
 
 
 @ops_registry("refocus")
@@ -2171,13 +2523,16 @@ class Refocus(Operation):
             - ``'tikhonov'``, ``'rsvd'``, ``'tsvd'``: Relative regularization
               strength. Defaults to ``1e-2`` when ``None``.
 
+        pad_fast_time (bool): Zero-pad fast time to ``2 * n_ax`` before the FFT
+            (cropped back after) to avoid circular wraparound. Defaults to ``True``.
+
         **kwargs: Additional arguments forwarded to
             :class:`~zea.ops.Operation`.
     """
 
     _VALID_METHODS = ("adjoint", "tikhonov", "rsvd", "tsvd")
 
-    def __init__(self, method="adjoint", param=None, **kwargs):
+    def __init__(self, method="adjoint", param=None, pad_fast_time=True, **kwargs):
         if method not in self._VALID_METHODS:
             raise ValueError(f"method must be one of {self._VALID_METHODS}, got '{method}'")
         # SVD is not supported by TF XLA, so SVD-based methods cannot be JIT-compiled
@@ -2195,6 +2550,7 @@ class Refocus(Operation):
         )
         self.method = method
         self.param = param
+        self.pad_fast_time = pad_fast_time
 
     def _get_hinv(self, delays, f_vec, apod):
         """Compute batched Hinv for all normalised frequencies at once.
@@ -2265,10 +2621,16 @@ class Refocus(Operation):
 
         if n_ch not in (1, 2):
             raise ValueError(f"Refocus supports RF (n_ch=1) or IQ (n_ch=2) data, got n_ch={n_ch}.")
+
+        # Pad so the delay shifts don't wrap around circularly.
+        n_fft = 2 * n_ax if self.pad_fast_time else n_ax
+        if n_fft != n_ax:
+            data = ops.pad(data, ((0, 0), (0, n_fft - n_ax), (0, 0), (0, 0)))
+
         # Refocus for RF
         if n_ch == 1:
             # --- FFT over all channels at once ---
-            # data: (n_tx, n_ax, n_el, n_ch) -> (n_ch, n_el, n_tx, n_ax)
+            # data: (n_tx, n_fft, n_el, n_ch) -> (n_ch, n_el, n_tx, n_fft)
             rf = ops.cast(ops.transpose(data, (3, 2, 0, 1)), "float32")
             # (n_ch, n_el_recv, n_tx, n_freq)
             RF_enc_r, RF_enc_i = ops.rfft(rf)
@@ -2282,7 +2644,7 @@ class Refocus(Operation):
             RF_enc = ops.reshape(RF_enc, (n_freq, n_tx, n_el * n_ch))
 
             # --- Batched inverse encoding matrices (skip DC at index 0) ---
-            frequency = ops.cast(ops.arange(n_freq), "float32") / n_ax
+            frequency = ops.cast(ops.arange(n_freq), "float32") / n_fft
             freq_noDC = frequency[1:]  # (n_freq - 1,)
             # Hinv: (n_freq - 1, n_elements, n_tx)
             Hinv = self._get_hinv(delays_samples, freq_noDC, apod)
@@ -2302,10 +2664,10 @@ class Refocus(Operation):
             # irfft acts on the last axis: move n_freq last
             # -> (n_elements, n_el_recv, n_ch, n_freq)
             RF_decoded = ops.transpose(RF_decoded, (1, 2, 3, 0))
-            # -> (n_elements, n_el_recv, n_ch, n_ax)
-            rf_decoded = ops.irfft((ops.real(RF_decoded), ops.imag(RF_decoded)), fft_length=n_ax)
-            # -> (n_elements, n_ax, n_el_recv, n_ch)
-            rf_decoded = ops.transpose(rf_decoded, (0, 3, 1, 2))
+            # -> (n_elements, n_el_recv, n_ch, n_fft)
+            rf_decoded = ops.irfft((ops.real(RF_decoded), ops.imag(RF_decoded)), fft_length=n_fft)
+            # -> (n_elements, n_fft, n_el_recv, n_ch), cropped back to the record
+            rf_decoded = ops.transpose(rf_decoded, (0, 3, 1, 2))[:, :n_ax]
 
             return ops.cast(rf_decoded, "float32")
         # Refocus for IQ
@@ -2329,13 +2691,13 @@ class Refocus(Operation):
             IQ_enc = ops.transpose(IQ_enc, (2, 1, 0))
             # --- Batched inverse encoding matrices ---
             # FFT frequencies contain positive and negative frequencies for IQ.
-            # For even n_ax the Nyquist bin (k == n_ax // 2) is the negative
+            # For even n_fft the Nyquist bin (k == n_fft // 2) is the negative
             # frequency -0.5, not +0.5 (matches numpy.fft.fftfreq convention).
-            k = ops.arange(n_ax)
+            k = ops.arange(n_fft)
             frequency = ops.where(
-                k < (n_ax + 1) // 2,
-                ops.cast(k, "float32") / n_ax,
-                ops.cast(k - n_ax, "float32") / n_ax,
+                k < (n_fft + 1) // 2,
+                ops.cast(k, "float32") / n_fft,
+                ops.cast(k - n_fft, "float32") / n_fft,
             )
             frequency = (
                 frequency + demodulation_frequency / sampling_frequency
@@ -2369,8 +2731,8 @@ class Refocus(Operation):
             # -> (n_elements, n_el_recv, n_ax, n_ch)
             iq_decoded = ops.stack((iq_decoded_r, iq_decoded_i), axis=-1)
 
-            # -> (n_elements, n_ax, n_el_recv, n_ch)
-            iq_decoded = ops.transpose(iq_decoded, (0, 2, 1, 3))
+            # -> (n_elements, n_fft, n_el_recv, n_ch), cropped back to the record
+            iq_decoded = ops.transpose(iq_decoded, (0, 2, 1, 3))[:, :n_ax]
             return ops.cast(iq_decoded, "float32")
 
     # ------------------------------------------------------------------
@@ -2698,19 +3060,6 @@ def pipeline_from_json(json_string: str, **kwargs) -> Pipeline:
     """
     pipeline_config = Config(json.loads(json_string, cls=ZEADecoderJSON))
     return pipeline_from_config(pipeline_config, **kwargs)
-
-
-@deprecated(replacement="Pipeline.from_path")
-def pipeline_from_yaml(yaml_path: str, **kwargs) -> Pipeline:  # pragma: no cover
-    """
-    Create a Pipeline instance from a YAML file.
-
-    .. deprecated::
-        Use :meth:`Pipeline.from_path` instead.
-    """
-    with open(yaml_path, "r", encoding="utf-8") as f:
-        pipeline_config = yaml.safe_load(f)
-    return pipeline_from_config(Config(pipeline_config), **kwargs)
 
 
 def _pipeline_to_serializable_dict(pipeline: Pipeline, compact=True) -> dict:

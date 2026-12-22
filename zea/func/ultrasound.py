@@ -7,10 +7,9 @@ from zea import log
 from zea.func import split_seed
 from zea.func.tensor import (
     extend_n_dims,
-    resample,
     split_into_windows,
 )
-from zea.internal.utils import deprecated
+from zea.internal.utils import deprecated, warn_deprecated
 from zea.utils import ProgressBar
 
 
@@ -140,8 +139,63 @@ def demodulate_not_jitable(
     return iq_data
 
 
-def upmix(iq_data, sampling_frequency, demodulation_frequency, upsampling_rate=6):
+def _upsample_fft(x, upsampling_rate):
+    """Upsample complex ``x`` along the last axis by zero-padding its spectrum.
+
+    This is an ideal low-pass interpolator: the spectral copies at multiples of the input
+    sampling frequency are removed entirely. The signal is treated as periodic, so a trace
+    that does not decay to zero at its ends can ring slightly near the edges.
+    """
+    n = x.shape[-1]
+    n_up = n * upsampling_rate
+    real, imag = ops.fft((ops.real(x), ops.imag(x)))
+    spectrum = ops.cast(real, "complex64") + 1j * ops.cast(imag, "complex64")
+
+    n_pos = (n + 1) // 2  # DC and positive frequencies
+    positive = spectrum[..., :n_pos]
+    negative = spectrum[..., n_pos:]
+    n_zeros = n_up - n
+    if n % 2 == 0:
+        # Split the Nyquist bin over both sides so the result stays symmetric.
+        nyquist = negative[..., :1] / 2
+        positive = ops.concatenate([positive, nyquist], axis=-1)
+        negative = ops.concatenate([nyquist, negative[..., 1:]], axis=-1)
+        n_zeros -= 1
+    # Shaped from the data rather than spectrum.shape, which may hold None batch dims
+    zeros = ops.repeat(ops.zeros_like(spectrum[..., :1]), n_zeros, axis=-1)
+    spectrum = ops.concatenate([positive, zeros, negative], axis=-1)
+
+    # keras.ops has no ifft: ifft(X) = conj(fft(conj(X))) / n_up
+    real, imag = ops.fft((ops.real(spectrum), -ops.imag(spectrum)))
+    upsampled = ops.cast(real, "complex64") - 1j * ops.cast(imag, "complex64")
+    return upsampled * (upsampling_rate / n_up)
+
+
+def _upsample_linear(x, upsampling_rate):
+    """Upsample complex ``x`` along the last axis with linear interpolation.
+
+    New sample ``k`` is taken at ``k / upsampling_rate`` input samples, the same time grid
+    as the carrier in :func:`upmix`. The last ``upsampling_rate - 1`` samples lie past the
+    final input sample and hold its value.
+    """
+    n = x.shape[-1]
+    n_up = n * upsampling_rate
+    position = ops.arange(n_up, dtype="float32") / upsampling_rate
+    index = ops.cast(ops.floor(position), "int32")
+    next_index = ops.minimum(index + 1, n - 1)
+    weight = ops.cast(position - ops.cast(index, "float32"), "complex64")
+    left = ops.take(x, index, axis=-1)
+    right = ops.take(x, next_index, axis=-1)
+    return left + weight * (right - left)
+
+
+def upmix(iq_data, sampling_frequency, demodulation_frequency, upsampling_rate=6, method="fft"):
     """Upsamples and upmixes complex base-band signals (IQ) to RF.
+
+    The IQ data is first upsampled by ``upsampling_rate`` and then multiplied with a
+    carrier at ``demodulation_frequency``. Upsampling is a low-pass filter that has to
+    remove the copies of the IQ spectrum at multiples of ``sampling_frequency``; whatever
+    it leaves behind ends up next to the RF signal after mixing.
 
     Args:
         iq_data (ndarray): complex valued input array of size [..., n_ax, n_el]. second
@@ -149,6 +203,11 @@ def upmix(iq_data, sampling_frequency, demodulation_frequency, upsampling_rate=6
         sampling_frequency (float): the sampling frequency of the input IQ signal (in Hz).
             resulting sampling_frequency of RF data is upsampling_rate times higher.
         demodulation_frequency (float, optional): modulation frequency (in Hz).
+        upsampling_rate (int): integer upsampling factor. Defaults to 6.
+        method (str): how to upsample the IQ data. ``"fft"`` (default) zero-pads the
+            spectrum, an ideal low-pass filter that removes the spectral copies entirely.
+            ``"linear"`` interpolates linearly, which is cheaper but only damps the copies
+            (to roughly -25 dB for typical bandwidths).
 
     Returns:
         rf_data (ndarray): output real valued rf data.
@@ -157,6 +216,8 @@ def upmix(iq_data, sampling_frequency, demodulation_frequency, upsampling_rate=6
         "complex64",
         "complex128",
     ], "IQ must contain all complex signals."
+    if method not in ("fft", "linear"):
+        raise ValueError(f"method must be 'fft' or 'linear', got {method!r}.")
 
     input_shape = iq_data.shape
     n_dim = len(input_shape)
@@ -170,15 +231,18 @@ def upmix(iq_data, sampling_frequency, demodulation_frequency, upsampling_rate=6
     sampling_frequency_up = sampling_frequency * upsampling_rate
 
     t = ops.arange(n_ax_up, dtype="float32") / sampling_frequency_up
-    t0 = 0
-    t = t + t0
 
-    iq_data_upsampled = resample(
-        iq_data,
-        n_samples=n_ax_up,
-        axis=-2,
-        order=1,
-    )
+    # Upsample along fast time, which is moved to the last axis for the FFT
+    iq_data = ops.cast(iq_data, "complex64")
+    if upsampling_rate == 1:
+        iq_data_upsampled = iq_data
+    else:
+        iq_data_upsampled = ops.swapaxes(iq_data, -2, -1)
+        if method == "fft":
+            iq_data_upsampled = _upsample_fft(iq_data_upsampled, upsampling_rate)
+        else:
+            iq_data_upsampled = _upsample_linear(iq_data_upsampled, upsampling_rate)
+        iq_data_upsampled = ops.swapaxes(iq_data_upsampled, -2, -1)
 
     # Up-mixing of the IQ signals
     t = ops.cast(t, dtype="complex64")
@@ -256,12 +320,13 @@ def get_band_pass_filter(num_taps, sampling_frequency, f1, f2, validate=True):
 def get_low_pass_iq_filter(num_taps, sampling_frequency, center_frequency, bandwidth):
     """Design complex low-pass filter.
 
-    The filter is a low-pass FIR filter modulated to the center frequency.
+    The filter is a low-pass FIR filter for baseband (IQ) data, centered at 0 Hz.
 
     Args:
         num_taps (int): number of taps in filter.
         sampling_frequency (float): sample frequency.
-        center_frequency (float): center frequency.
+        center_frequency (float): deprecated, pass 0. A non-zero value shifts the passband
+            to that frequency and will be removed.
         bandwidth (float): bandwidth in Hz.
 
     Raises:
@@ -278,57 +343,15 @@ def get_low_pass_iq_filter(num_taps, sampling_frequency, center_frequency, bandw
         )
     # Design real-valued low-pass filter
     lpf = scipy.signal.firwin(num_taps, cutoff, pass_zero=True, fs=sampling_frequency)
-    # Modulate to center frequency to make it complex
-    time_points = np.arange(num_taps) / sampling_frequency
-    lpf_complex = lpf * np.exp(1j * 2 * np.pi * center_frequency * time_points)
-    return lpf_complex
-
-
-@deprecated(replacement="keras.ops.view_as_real")
-def complex_to_channels(complex_data, axis=-1):
-    """Unroll complex data to separate channels.
-
-    .. deprecated::
-        Use :func:`keras.ops.view_as_real` instead. Note that ``keras.ops.view_as_real``
-        always appends the real/imaginary components as the last axis.
-
-    Args:
-        complex_data (complex ndarray): complex input data.
-        axis (int, optional): on which axis to extend. Defaults to -1.
-
-    Returns:
-        ndarray: real array with real and imaginary components
-            unrolled over two channels at axis.
-    """
-    # assert ops.iscomplex(complex_data).any()
-    q_data = ops.imag(complex_data)
-    i_data = ops.real(complex_data)
-
-    i_data = ops.expand_dims(i_data, axis=axis)
-    q_data = ops.expand_dims(q_data, axis=axis)
-
-    iq_data = ops.concatenate((i_data, q_data), axis=axis)
-    return iq_data
-
-
-@deprecated(replacement="keras.ops.view_as_complex")
-def channels_to_complex(data):
-    """Convert array with real and imaginary components at
-    different channels to complex data array.
-
-    .. deprecated::
-        Use :func:`keras.ops.view_as_complex` instead.
-
-    Args:
-        data (ndarray): input data, with at 0 index of axis
-            real component and 1 index of axis the imaginary.
-
-    Returns:
-        ndarray: complex array with real and imaginary components.
-    """
-    assert data.shape[-1] == 2, "Data must have two channels."
-    data = ops.cast(data, "complex64")
-    return data[..., 0] + 1j * data[..., 1]
+    if center_frequency:
+        warn_deprecated(
+            "The `center_frequency` argument of get_low_pass_iq_filter is deprecated, pass 0. "
+            "IQ data is baseband, so the passband should be centered at 0 Hz.",
+            stacklevel=2,
+        )
+    # Time relative to the middle tap
+    time_points = (np.arange(num_taps) - (num_taps - 1) / 2) / sampling_frequency
+    return lpf * np.exp(1j * 2 * np.pi * center_frequency * time_points)
 
 
 def hilbert(x, N: int | None = None, axis=-1):
@@ -562,7 +585,7 @@ def compute_time_to_peak(waveform, center_frequency, waveform_sampling_frequency
     return t_peak
 
 
-@deprecated(replacement="zea.func.ultrasound.compute_time_to_peak")
+@deprecated("Use zea.func.ultrasound.compute_time_to_peak instead.")
 def compute_time_to_peak_stack(waveforms, center_frequencies, waveform_sampling_frequency=250e6):
     """Compute the time of the peak of each waveform in a stack of waveforms.
 
@@ -720,7 +743,7 @@ def apply_receive_apodization(data, apodization, with_batch_dim):
     receive-aperture apodization: it weights each receive element's
     contribution to a pixel before the receive-channel sum. This is the
     element-wise counterpart of the built-in f-number mask
-    (:func:`zea.beamform.beamformer.fnumber_mask`), and is orthogonal to
+    (:func:`zea.beamform.fnumber_mask`), and is orthogonal to
     :func:`apply_aligned_apodization`, which weights the *transmit* axis.
 
     Args:
@@ -846,7 +869,7 @@ def dehaze_nuclear_diffusion(
     Args:
         hazy_video: Input hazy video as a tensor of shape ``(frames, height, width, channels)``.
         diffusion_model: Pre-trained diffusion model configured with Nuclear Diffusion guidance
-            (``guidance="nuclear-dps"``) and haze operator (``operator="linear_interp"``).
+            (``guidance="nuclear-dps"``) and haze measurement model (``measurement_model="linear_interp"``).
         n_steps: Number of diffusion steps for posterior sampling. More steps generally
             produce better quality but take longer. Default is 5000.
         initial_step: Starting step for progressive blending in the diffusion process.
@@ -879,7 +902,7 @@ def dehaze_nuclear_diffusion(
 
     .. note::
         This function requires a diffusion model with Nuclear Diffusion guidance.
-        Initialize your model with ``guidance="nuclear-dps"`` and ``operator="linear_interp"``.
+        Initialize your model with ``guidance="nuclear-dps"`` and ``measurement_model="linear_interp"``.
 
     .. citation:: stevens2026nuclear
 
@@ -1274,7 +1297,7 @@ def construct_acquisition_from_synthetic_aperture(
     """
     # Imported here rather than at module level: zea.beamform imports from zea.func
     # (see zea.beamform.pfield), so a top-level import would be circular.
-    from zea.beamform.delays import compute_t0_delays_focused, compute_t0_delays_planewave
+    from zea.beamform import compute_t0_delays_focused, compute_t0_delays_planewave
 
     if not np.isinf(focus_distance):
         t0_delays = compute_t0_delays_focused(

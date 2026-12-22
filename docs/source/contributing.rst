@@ -155,6 +155,27 @@ require a missing backend with:
 
    pytest -m 'not heavy and not notebook' --skip-unavailable-backends
 
+.. dropdown:: Choosing the backend and device
+
+   Tests run on TensorFlow by default. They use one free GPU when one is available and
+   fall back to CPU otherwise. ``KERAS_BACKEND`` is ignored; use these environment
+   variables instead:
+
+   .. code-block:: shell
+
+      # Backend: tensorflow, jax or torch
+      ZEA_TEST_BACKEND=jax pytest -m 'not heavy and not notebook'
+
+      # Device: auto:1 (default), cpu, gpu:0, auto:-1 (all GPUs), ...
+      ZEA_TEST_DEVICE=cpu pytest -m 'not heavy and not notebook'
+
+      # or a specific test file or function, e.g.:
+      ZEA_TEST_BACKEND=jax ZEA_TEST_DEVICE=gpu:0 pytest tests/test_io_lib.py::test_load_video_gif
+
+   Parts of tests that only apply to other backends are skipped and counted in the
+   summary. Cross-backend comparisons always run every installed backend on CPU,
+   whichever backend you pick.
+
 .. dropdown:: Heavy tests
 
    Heavy tests require significant compute and are best run on a machine with a GPU.
@@ -296,7 +317,34 @@ The overall structure of the documentation is manually designed, but the API doc
 See the `README.md <https://github.com/tue-bmd/zea/blob/main/docs/README.md>`_ for more information.
 
 
-6. Make a pull request
+.. _changelog-entry:
+
+6. Log your changes
+~~~~~~~~~~~~~~~~~~~
+
+Add a short note for the :doc:`changelog` as a new file in `docs/source/changes
+<https://github.com/tue-bmd/zea/tree/main/docs/source/changes>`_, named after your pull
+request: ``<PR number>.feature.rst``, ``<PR number>.changed.rst`` or ``<PR number>.fixed.rst``.
+Don't edit ``changelog.rst`` itself. For example, ``681.fixed.rst``:
+
+.. code-block:: rst
+
+   - :class:`zea.ops.Normalize` clips its output instead of its input, so results stay within ``output_range`` (:gh:`681` by :user:`tristan-deep`)
+
+- Write it for users: what changed and how it affects them, in one or two sentences.
+- Keep it short and concise. Technical details and nuances can remain in the docstrings and PR description itself.
+- Try to curate a description yourself instead of letting a bot generate it.
+- One bullet per change; use a file per kind if your PR has several.
+- Link to the API with roles such as ``:class:`` and ``:func:``.
+- End with ``(:gh:`<PR number>` by :user:`<your-handle>`)``. You get the number when you
+  open the pull request (step 7), so you can push this file afterwards.
+- Start breaking changes with "(Breaking)", and deprecations (under **Changed**) with "Deprecate".
+
+Changes that users won't notice (CI, tooling, refactors) need no note: a maintainer labels the
+pull request ``skip changelog``. Also labels such as ``documentation`` and ``dev`` require no changelog.
+
+
+7. Make a pull request
 ~~~~~~~~~~~~~~~~~~~~~~
 Once your changes are ready and all tests pass, push your branch to your forked repository:
 
@@ -306,20 +354,7 @@ Once your changes are ready and all tests pass, push your branch to your forked 
    git commit -m "Description of your changes"
    git push origin <your_feature_branch_name>
 
-Then, go to the original repository on GitHub and open a Pull Request (PR) from your branch. In your PR description, clearly explain what changes you made and reference any related issues.
-
-.. dropdown:: Example Pull Request Template
-
-   .. code-block:: markdown
-
-      **Title:** [Bug/Feature]: Brief summary of changes
-
-      **Description:**
-      - What changes were made?
-      - Why were these changes made?
-      - How do these changes address the issue or feature request?
-      - Any additional context or references.
-      - How to test the changes.
+Then, go to the original repository on GitHub and open a Pull Request (PR) from your branch. The description starts from a `template <https://github.com/tue-bmd/zea/blob/main/.github/pull_request_template.md>`_: explain what you changed and why as short bullets, reference any related issues, and go through the checklist.
 
 The maintainers will review your PR and may request changes or ask questions. Please respond to feedback and update your PR as needed. Once everything looks good, your changes will be merged!
 
@@ -338,16 +373,60 @@ where we especially welcome contributions. Browse the
 `open issues <https://github.com/tue-bmd/zea/issues>`_ to see what is being
 worked on, or open a new one to propose something new.
 
-Adding notebooks
-~~~~~~~~~~~~~~~~
+Adding an example notebook
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-New tutorial or example notebooks are always welcome! Please add them to the
-`docs/source/notebooks <https://github.com/tue-bmd/zea/tree/main/docs/source/notebooks>`_
-directory. Make sure to follow the naming conventions and structure of existing
-notebooks. If you are adding a new tutorial, please also update :doc:`examples`
-to check if your notebook is included. See the `docs README
-<https://github.com/tue-bmd/zea/tree/main/docs#readme>`_ for notebook link
-conventions and how to check the docs for broken links.
+New example notebooks are always welcome! Each one shows up on the
+:doc:`examples` page as a card with a thumbnail and tags.
+
+1. **Add the notebook** to one of the groups in
+   `docs/source/notebooks <https://github.com/tue-bmd/zea/tree/main/docs/source/notebooks>`_.
+   Copy the structure of an existing notebook: a title, the Colab and GitHub
+   badges, ``%pip install zea`` as the first cell, a fixed seed
+   (``keras.utils.set_random_seed(42)``) after the imports, and all cells run in order.
+
+2. **Add tags and a level** to the notebook metadata (*Edit → Edit
+   Notebook Metadata* in Jupyter):
+
+   .. code-block:: json
+
+      "zea": {"tags": ["beamforming", "cardiac"], "level": "beginner"}
+
+   Use lowercase tags, and reuse the ones already on the examples page where
+   possible. The level is ``beginner``, ``intermediate`` or ``advanced``.
+
+3. **Add a thumbnail** at ``docs/_static/thumbnails/<notebook name>.webp``: the
+   image only, without axes, titles or colorbars. Make it from the image array
+   in a scratch cell (don't commit it):
+
+   .. code-block:: python
+
+      import sys
+
+      sys.path.insert(0, "../..")  # docs/source
+      from make_thumbnail import make_thumbnail
+
+      make_thumbnail(image, "my_example", mode="fill")  # rectangular image, cut to 4:3
+      make_thumbnail(image, "my_example", mode="cone")  # sector scan, transparent background
+
+   For ``mode="cone"``, scan convert with ``fill_value=np.nan`` so everything
+   outside the cone becomes transparent.
+
+4. **Check it**: ``pre-commit run --files <notebook>``, then ``make docs-serve``
+   in ``docs/`` to see the card.
+
+To link to an example outside ``zea`` (a blog post or another library's docs),
+add an ``external-example`` to ``docs/source/examples.rst`` with a thumbnail in
+the same folder:
+
+.. code-block:: rst
+
+   .. external-example:: Title of the example
+      :link: https://example.org/the-example
+      :thumbnail: my_external_example.webp
+      :source: Name of the library or blog
+      :tags: beamforming, inverse problems
+      :level: intermediate
 
 Adding to ``zea.models``
 ~~~~~~~~~~~~~~~~~~~~~~~~

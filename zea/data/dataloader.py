@@ -64,30 +64,34 @@ _MAX_LISTED_FILES = 5
 #: What a loader does with files it cannot serve: refuse to build, or drop them.
 _FILE_POLICIES = ("error", "skip")
 
-#: Whether this process already warned about streaming more than the chunk cache holds.
+#: Whether this process already noted that the streamed data exceeds the chunk cache.
 #: That is a property of the data, so repeating it for every loader only adds noise.
-_warned_about_streaming = False
+_noted_streaming = False
 
 
-def _warn_if_stream_exceeds_chunk_cache(remote_bytes: int) -> None:
-    """Warn when streamed files cannot all fit in the on-disk chunk cache.
+def _note_if_stream_exceeds_chunk_cache(remote_bytes: int) -> None:
+    """Note when the streamed files are larger than the on-disk chunk cache.
 
-    Only the chunks a read touches are ever fetched, so a loader that reads a slice of
-    each file (``axis_selections``, ``limit_n_frames``) stays well under this bound -- but
-    when the part being read does exceed the cache, an LRU that never gets to serve a hit
-    turns every epoch into a fresh download. Downloading the files once is cheaper then.
+    Then each epoch downloads again whatever it reads. That is fine (streamed reads go to the
+    CDN and are not rate limited, see :mod:`zea.data.hf_remote`), but for many epochs over a
+    dataset that fits on disk, downloading it once with ``lazy=False`` is cheaper. Compares
+    whole file sizes, so a loader that reads only part of each file (``axis_selections``,
+    ``limit_n_frames``) may well fit anyway.
     """
-    global _warned_about_streaming
-    if _warned_about_streaming or not remote_bytes or remote_bytes <= chunk_cache.MAX_BYTES:
+    global _noted_streaming
+    if (
+        _noted_streaming
+        or not chunk_cache.ENABLED
+        or not remote_bytes
+        or remote_bytes <= chunk_cache.MAX_BYTES
+    ):
         return
-    _warned_about_streaming = True
-    log.warning(
+    _noted_streaming = True
+    log.info(
         f"Streaming {remote_bytes / 1e9:.1f} GB of hf:// files, more than the "
-        f"{chunk_cache.MAX_BYTES / 1e9:.1f} GB chunk cache "
-        "(zea.data.chunk_cache, ZEA_CHUNK_CACHE_SIZE). Reading all of it repeatedly will "
-        "evict chunks before they are re-read, so every epoch re-fetches them. Pass "
-        "lazy=False to download the files once instead. Reading only part of each file "
-        "(axis_selections, limit_n_frames) may still fit."
+        f"{chunk_cache.MAX_BYTES / 1e9:.1f} GB chunk cache (ZEA_CHUNK_CACHE_SIZE), so each "
+        "epoch downloads the data it reads again. For many epochs over a dataset that fits "
+        "on disk, lazy=False downloads it once instead."
     )
 
 
@@ -490,7 +494,7 @@ def _metadata_batch_conflicts(
     file_n_frames: dict,
     dim_selections: dict | None = None,
     file_dim_sizes: dict | None = None,
-) -> dict[str, dict[tuple, list[str]]]:
+) -> dict[str, dict[tuple | str, list[str]]]:
     """Find metadata leaves whose shape differs between files.
 
     Batching stacks metadata leaf by leaf, so a leaf that is a scalar in one file and
@@ -520,7 +524,7 @@ def _metadata_batch_conflicts(
             shape = batch_leaf_shape(leaf, shape, n_frames, dim_selections, dim_sizes)
             per_leaf[leaf][shape].append(file_path)
 
-    conflicts = {}
+    conflicts: dict[str, dict[tuple | str, list[str]]] = {}
     for leaf, by_shape in per_leaf.items():
         # A leaf that some files do not have at all is a structural mismatch too: the
         # dicts being stacked would not share the same keys.
@@ -551,6 +555,46 @@ def _metadata_batch_error(conflicts: dict, batch_size: int) -> ValueError:
         "yourself, narrow return_metadata to the fields that do line up, or restrict the "
         "dataset to files that agree with file_filter."
     )
+
+
+class _BuildOnce:
+    """Make the first call to an unbuilt Keras layer safe from several threads.
+
+    Grain maps batches in parallel threads, but Keras builds a layer on its first
+    call without a lock: an unbuilt ``keras.Sequential`` called from two threads at
+    once adds two ``InputLayer`` objects and then fails. Calls wait for each other
+    until one has returned, after which they run in parallel as before.
+
+    A class rather than a closure, so the lock can be dropped when grain pickles the
+    pipeline into worker processes.
+    """
+
+    def __init__(self, fn: Callable):
+        self.fn = fn
+        self._lock = threading.Lock()
+        self._done = False
+
+    def __call__(self, x):
+        if not self._done:
+            with self._lock:
+                if not self._done:
+                    out = self.fn(x)
+                    self._done = True
+                    return out
+        return self.fn(x)
+
+    def __getstate__(self) -> dict:
+        return {"fn": self.fn}
+
+    def __setstate__(self, state: dict):
+        self.__init__(state["fn"])
+
+
+def _build_once(fn: Callable) -> Callable:
+    """Wrap ``fn`` in :class:`_BuildOnce` if it is a Keras layer that is not built yet."""
+    if not isinstance(fn, keras.layers.Layer) or fn.built:
+        return fn
+    return _BuildOnce(fn)
 
 
 class H5DataSource:
@@ -650,7 +694,7 @@ class H5DataSource:
             _suggest_lazy=False,
             **kwargs,
         )
-        _warn_if_stream_exceeds_chunk_cache(_dataset.remote_bytes)
+        _note_if_stream_exceeds_chunk_cache(_dataset.remote_bytes)
         self.file_paths = _dataset.file_paths
         # Requested metadata paths are checked in the same sweep that reads the shapes,
         # so a file that cannot answer surfaces here rather than mid-epoch.
@@ -1080,7 +1124,8 @@ class Dataloader:
             ``on_missing_metadata="skip"`` or ``file_filter``. Use ``batch_size=None`` for
             metadata that genuinely varies in shape between files.
         seed: Random seed used for dataloader (e.g. shuffling). Default is ``None``.
-            If ``None`` a random seed is generated.
+            If ``None`` a seed is drawn from NumPy's global random state, so
+            ``keras.utils.set_random_seed`` makes it reproducible.
         limit_n_examples: Cap the total number of examples (== item before batching) the loader
             yields, across all files (useful for debugging). Default is ``None`` (no limit).
             Note that this happens before shuffle.
@@ -1151,13 +1196,13 @@ class Dataloader:
         revision: HuggingFace revision (branch, tag, or commit hash) for ``hf://`` paths.
             Defaults to ``None`` (uses the default branch, typically ``"main"``).
         lazy: Stream ``hf://`` files over HTTP instead of downloading them up front.
-            Default is ``True``: a read fetches only the chunks it touches, so reading a
-            slice of a few large files costs a fraction of them, and the bytes land in the
+            Default is ``True``: a read fetches only the chunks it touches, so you can train
+            on datasets too large to download. Streamed reads go to the Hugging Face CDN,
+            which is not rate limited (see :mod:`zea.data.hf_remote`), and land in the
             on-disk chunk cache (:mod:`zea.data.chunk_cache`) for the next read. Pass
-            ``False`` to download every file in full before the pipeline is built, which
-            is the better trade for training: shuffled access over a dataset larger than
-            that cache re-fetches it every epoch, and a bulk download is both faster per
-            byte and resumable. Ignored for local paths.
+            ``False`` to download every file in full before the pipeline is built. That pays
+            off for many epochs over a dataset that fits on disk, since streaming downloads
+            again whatever no longer fits in the cache. Ignored for local paths.
         shard_index: Shard index to select when ``num_shards > 1``.
             Must satisfy ``0 <= shard_index < num_shards``.
         num_shards: Total number of shards for distributed loading.
@@ -1361,7 +1406,7 @@ class Dataloader:
 
         # Grain requires a concrete seed for shuffle — generate one if needed
         if seed is None:
-            seed = int(np.random.default_rng().integers(0, 2**31))
+            seed = int(np.random.randint(0, 2**31))
         self.seed = seed
         self._rng = np.random.default_rng(seed)
 
@@ -1530,7 +1575,7 @@ class Dataloader:
             ds = _ds_map(ds, lambda x, _a=_ir, _b=_nr: Dataloader._normalize(x, _a, _b))
 
         if cfg["augmentation"] is not None:
-            ds = _ds_map(ds, cfg["augmentation"])
+            ds = _ds_map(ds, _build_once(cfg["augmentation"]))
 
         if cfg["convert_to_tensor"]:
             ds = _ds_map(ds, ops.convert_to_tensor)
@@ -1591,7 +1636,8 @@ class Dataloader:
     def shuffle(self, seed: int | None = None):
         """(Re-)shuffle the dataset. Rebuilds the pipeline with a fresh seed."""
 
-        seed = seed or int(self._rng.integers(0, 2**31))
+        if seed is None:
+            seed = int(self._rng.integers(0, 2**31))
         self._map_dataset = self._build_pipeline(seed=seed)
 
     def __iter__(self):
