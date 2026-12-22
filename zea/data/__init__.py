@@ -55,3 +55,4 @@ from .convert.camus import sitk_load
 from .dataloader import Dataloader
 from .datasets import EXISTS, Dataset, Folder
 from .file import CustomElement, File
+from .workers import prefetch_in_workers

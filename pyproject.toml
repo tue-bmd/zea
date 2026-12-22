@@ -50,7 +50,8 @@ dependencies = [
     "tyro >=1.0",
     "wget >=3.2",
     "imageio[ffmpeg] >=2.0",
-    "grain >= 0.2.8",
+    "cloudpickle >= 3.1.1",
+    "grain >= 0.2.18",
     # can we make these optional or remove?
     "scikit-image >=0.23",
     "scikit-learn >=1.4",

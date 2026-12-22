@@ -182,15 +182,10 @@ def _register_pickle_by_value(module: ModuleType) -> None:
     reference cannot be resolved again and pickling fails outright. cloudpickle can
     serialize the module's contents by value instead.
 
-    Best effort: cloudpickle is not a runtime dependency of zea, so this is a no-op
-    when it is not installed. It is imported here rather than looked up in
-    ``sys.modules``, so that registration does not depend on whether something else
-    happened to import cloudpickle first.
+    Best effort: a module that cannot be registered still works, except for pickling.
     """
-    try:
-        import cloudpickle
-    except ImportError:
-        return
+    import cloudpickle
+
     try:
         cloudpickle.register_pickle_by_value(module)
     except Exception:  # noqa: BLE001 - never let a pickling nicety break the import

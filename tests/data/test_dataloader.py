@@ -2,11 +2,14 @@
 
 import gc
 import hashlib
+import multiprocessing
+import os
 import pickle
 import threading
 from pathlib import Path
 
 import cloudpickle
+import grain
 import h5py
 import keras
 import numpy as np
@@ -18,14 +21,15 @@ from zea.data.augmentations import RandomCircleInclusion
 from zea.data.dataloader import (
     Dataloader,
     H5DataSource,
-    _build_once,
     _decode_indices,
     _encode_indices,
+    _shareable,
 )
 from zea.data.datasets import EXISTS, Dataset, compile_file_filter
 from zea.data.file import File
 from zea.data.layers import Resizer
 from zea.data.metadata import selected_dimensions, selected_leaf_shape
+from zea.data.workers import prefetch_in_workers
 from zea.tools.hf import HFPath
 
 from .. import DEFAULT_TEST_SEED
@@ -645,7 +649,7 @@ def test_unbuilt_augmentation_called_from_several_threads():
     """
     for _ in range(10):
         model = keras.Sequential([keras.layers.Rescaling(2.0)])
-        augment = dataloader_module._build_once(model)
+        augment = dataloader_module._shareable(model)
         barrier, errors = threading.Barrier(8), []
 
         def call():
@@ -2339,9 +2343,78 @@ def test_encode_indices_roundtrip(indices):
     assert _decode_indices(encoded) == indices
 
 
-def test_build_once_is_picklable():
-    """An unbuilt augmentation can still be sent to grain worker processes."""
-    wrapped = _build_once(keras.Sequential([keras.layers.Rescaling(2.0)]))
-    restored = cloudpickle.loads(cloudpickle.dumps(wrapped))
-    x = np.ones((1, 4, 4, 1), np.float32)
-    np.testing.assert_allclose(ops.convert_to_numpy(restored(x)), 2 * x)
+@pytest.mark.parametrize("seed", [0, None])
+def test_augmentation_differs_per_worker(monkeypatch, seed):
+    """Workers get the random state of an augmentation, offset by their index."""
+    layer = keras.Sequential([keras.layers.RandomFlip("horizontal", seed=seed)])
+    pickled = cloudpickle.dumps(_shareable(layer))
+    x = np.random.default_rng(DEFAULT_TEST_SEED).random((32, 4, 4, 1), np.float32)
+
+    def augment_in_worker(index):
+        monkeypatch.setattr("zea.data.workers._worker_index", index)
+        return ops.convert_to_numpy(cloudpickle.loads(pickled)(x))
+
+    np.testing.assert_array_equal(augment_in_worker(0), augment_in_worker(0))
+    assert not np.array_equal(augment_in_worker(0), augment_in_worker(1))
+
+
+def test_num_workers(tmp_path):
+    """Worker processes yield the same batches as threads, and leave the environment alone."""
+    for i in range(3):
+        _write_zea_file(tmp_path / f"{i}.hdf5")
+    kwargs = dict(
+        key=FILTER_KEY,
+        batch_size=2,
+        seed=0,
+        image_size=(8, 8),
+        image_range=(0, 255),
+        normalization_range=(0, 1),
+        assert_image_range=False,
+        reshuffle_each_epoch=False,
+        return_metadata=True,
+        validate=False,
+    )
+
+    # JAX is slow in workers, so they use numpy instead.
+    worker_backend = {"jax": "numpy"}.get(keras.backend.backend(), keras.backend.backend())
+
+    # Nested, so that it is pickled by value: importing `tests` would set the backend.
+    def check_worker(x):
+        assert multiprocessing.parent_process() is not None
+        assert keras.backend.backend() == worker_backend
+        assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
+        return x
+
+    environment = dict(os.environ)
+    with Dataloader(tmp_path, **kwargs) as loader:
+        expected = list(loader)
+    with Dataloader(tmp_path, num_workers=2, augmentation=check_worker, **kwargs) as loader:
+        batches = list(loader)
+    assert dict(os.environ) == environment
+
+    assert len(batches) == len(expected) > 2
+    for (images, metadata), (expected_images, expected_metadata) in zip(batches, expected):
+        assert ops.is_tensor(images)
+        np.testing.assert_allclose(
+            ops.convert_to_numpy(images), ops.convert_to_numpy(expected_images), atol=1e-4
+        )
+        assert list(metadata["file"]["filename"]) == list(expected_metadata["file"]["filename"])
+
+
+def test_prefetch_in_workers_releases_shared_memory():
+    """Kept batches are ordinary arrays, in order, that do not hold on to shared memory."""
+    data = [{"x": np.full((64, 64), i, np.float32), "name": str(i)} for i in range(6)]
+    dataset = grain.MapDataset.source(data)
+    # Tensors come out as arrays too
+    dataset = dataset.map(lambda item: {**item, "x": keras.ops.convert_to_tensor(item["x"])})
+    batches = list(prefetch_in_workers(dataset, num_workers=2))
+    assert [batch["name"] for batch in batches] == [item["name"] for item in data]
+    for batch, item in zip(batches, data):
+        assert type(batch["x"]) is np.ndarray and batch["x"].flags.owndata
+        np.testing.assert_array_equal(batch["x"], item["x"])
+
+
+def test_num_workers_negative(tmp_path):
+    """A negative number of workers is refused."""
+    with pytest.raises(ValueError, match="num_workers"):
+        Dataloader(tmp_path, key=FILTER_KEY, num_workers=-1)
