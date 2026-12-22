@@ -10,14 +10,14 @@ from zea.models.flow_matching import FlowMatchingModel
 from .. import DEFAULT_TEST_SEED
 
 
-def _make_minimal_flow_model(input_shape, guidance=None, operator=None):
+def _make_minimal_flow_model(input_shape, guidance=None, measurement_model=None):
     """Return a minimal FlowMatchingModel (no guidance) for unit-testing."""
     return FlowMatchingModel(
         input_shape=input_shape,
         network_name="dense_time_conditional",
         network_kwargs={"widths": [8], "output_dim": input_shape[0]},
         guidance=guidance,
-        operator=operator,
+        measurement_model=measurement_model,
     )
 
 
@@ -227,7 +227,7 @@ def test_flow_matching_posterior_sample_shape():
 
 
 def test_flow_matching_test_step_returns_losses():
-    """test_step returns a dict with v_loss and i_loss keys."""
+    """evaluate (the custom test step) reports v_loss and i_loss."""
     batch_size, n_features = 4, 2
     model = _make_minimal_flow_model((n_features,))
     model.compile(
@@ -235,8 +235,10 @@ def test_flow_matching_test_step_returns_losses():
         loss=keras.losses.MeanSquaredError(),
     )
 
-    data = keras.random.normal((batch_size, n_features))
-    metrics = model.test_step(data)
+    data = np.random.default_rng(DEFAULT_TEST_SEED).standard_normal((batch_size, n_features))
+    metrics = model.evaluate(
+        data.astype("float32"), batch_size=batch_size, verbose=0, return_dict=True
+    )
 
     assert "v_loss" in metrics
     assert "i_loss" in metrics
@@ -245,9 +247,7 @@ def test_flow_matching_test_step_returns_losses():
 
 
 def test_flow_matching_train_step_returns_losses():
-    """train_step returns a dict with v_loss and i_loss keys (TF only)."""
-    pytest.importorskip("tensorflow")
-
+    """fit (the custom train step) reports v_loss and i_loss."""
     batch_size, n_features = 4, 2
     model = _make_minimal_flow_model((n_features,))
     model.compile(
@@ -255,8 +255,9 @@ def test_flow_matching_train_step_returns_losses():
         loss=keras.losses.MeanSquaredError(),
     )
 
-    data = keras.random.normal((batch_size, n_features))
-    metrics = model.train_step(data)
+    data = np.random.default_rng(DEFAULT_TEST_SEED).standard_normal((batch_size, n_features))
+    history = model.fit(data.astype("float32"), batch_size=batch_size, epochs=1, verbose=0)
+    metrics = {name: values[-1] for name, values in history.history.items()}
 
     assert "v_loss" in metrics
     assert "i_loss" in metrics
@@ -264,7 +265,7 @@ def test_flow_matching_train_step_returns_losses():
     assert np.isfinite(float(metrics["i_loss"]))
 
 
-def _make_dit_flow_model(image_shape=(16, 16, 1), guidance=None, operator=None):
+def _make_dit_flow_model(image_shape=(16, 16, 1), guidance=None, measurement_model=None):
     """Return a small DiT-backed FlowMatchingModel for unit-testing."""
     return FlowMatchingModel(
         input_shape=image_shape,
@@ -277,7 +278,7 @@ def _make_dit_flow_model(image_shape=(16, 16, 1), guidance=None, operator=None):
             "embedding_dims": 16,
         },
         guidance=guidance,
-        operator=operator,
+        measurement_model=measurement_model,
     )
 
 
@@ -334,7 +335,7 @@ def test_flow_matching_invalid_solver_raises():
             network_name="dense_time_conditional",
             network_kwargs={"widths": [8], "output_dim": 2},
             guidance=None,
-            operator=None,
+            measurement_model=None,
             solver="rk4",
         )
 
@@ -346,7 +347,7 @@ def test_flow_matching_solver_config_round_trip():
         network_name="dense_time_conditional",
         network_kwargs={"widths": [8], "output_dim": 2},
         guidance=None,
-        operator=None,
+        measurement_model=None,
         solver="euler",
     )
     restored = FlowMatchingModel.from_config(model.get_config())
@@ -363,7 +364,7 @@ def test_flow_matching_heun_sample_shape_and_finite():
             network_name="dense_time_conditional",
             network_kwargs={"widths": [8], "output_dim": n_features},
             guidance=None,
-            operator=None,
+            measurement_model=None,
             solver=solver,
         )
         seed_gen = keras.random.SeedGenerator(DEFAULT_TEST_SEED)
@@ -396,7 +397,7 @@ def test_flow_matching_heun_exact_on_linear_velocity():
             network_name="dense_time_conditional",
             network_kwargs={"widths": [2], "output_dim": 1},
             guidance=None,
-            operator=None,
+            measurement_model=None,
             solver=solver,
         )
         init = keras.ops.ones((1, 1)) * x1
@@ -415,12 +416,12 @@ def test_flow_matching_heun_exact_on_linear_velocity():
 
 def test_flow_matching_dps_guidance_call():
     """DPS guidance works with FlowMatchingModel and returns correct shapes."""
-    from zea.internal.operators import InpaintingOperator
+    from zea.models.measurement import InpaintingMeasurement
 
     n_features, batch_size = 2, 2
 
     model = _make_minimal_flow_model((n_features,))
-    guidance = DPS(diffusion_model=model, operator=InpaintingOperator(), disable_jit=True)
+    guidance = DPS(InpaintingMeasurement(), disable_jit=True).bind(model)
 
     noisy = keras.random.uniform((batch_size, n_features))
     measurements = keras.random.uniform((batch_size, n_features))

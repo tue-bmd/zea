@@ -207,12 +207,13 @@ class RegisterDecorator:
 probe_registry = RegisterDecorator()
 beamformer_registry = RegisterDecorator()
 metrics_registry = RegisterDecorator(
-    items_to_register=["name", "paired", "jittable", "torch_vmappable", "torch_jittable"]
+    items_to_register=["name", "paired", "jittable", "batched", "torch_jittable"]
 )
 checks_registry = RegisterDecorator(items_to_register=["data_type"])
 ops_registry = RegisterDecorator(items_to_register=["name"])
 ops_dep_registry = RegisterDecorator(items_to_register=["name"])
 model_registry = RegisterDecorator(items_to_register=["name"])
 diffusion_guidance_registry = RegisterDecorator(items_to_register=["name"])
-operator_registry = RegisterDecorator(items_to_register=["name"])
+measurement_registry = RegisterDecorator(items_to_register=["name"])
+operator_registry = measurement_registry  # deprecated alias
 action_selection_registry = RegisterDecorator(items_to_register=["name"])

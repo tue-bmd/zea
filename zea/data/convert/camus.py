@@ -53,7 +53,7 @@ import numpy as np
 from tqdm import tqdm
 
 from zea import log
-from zea.beamform.pixelgrid import polar_pixel_grid
+from zea.beamform import polar_pixel_grid
 from zea.data.convert.utils import (
     check_output_dir_ownership,
     download_from_girder,
@@ -282,7 +282,7 @@ def _build_polar_image(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Resample one scan-converted frame onto a polar (depth × angle) grid.
 
-    Uses :func:`~zea.beamform.pixelgrid.polar_pixel_grid` to build the sampling
+    Uses :func:`~zea.beamform.polar_pixel_grid` to build the sampling
     grid, then maps back to pixel coordinates in the scan-converted image and
     interpolates with ``scipy.ndimage.map_coordinates``.
 
@@ -331,7 +331,7 @@ def _build_polar_image(
 
     # polar_pixel_grid returns (n_r, n_theta, 3) Cartesian [x, y, z] with x=0 at apex
     polar_coords = polar_pixel_grid(
-        polar_limits=(-theta_max, theta_max),
+        lateral_angle_limits=(-theta_max, theta_max),
         zlims=(0.0, r_max),
         num_radial_pixels=n_r,
         num_polar_pixels=n_theta,

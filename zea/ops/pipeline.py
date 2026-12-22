@@ -13,12 +13,12 @@ from keras import ops
 from zea import backend, log
 from zea.backend import func_on_device, jit
 from zea.config import Config
+from zea.func import tensor
 from zea.func.tensor import vmap
 from zea.internal.core import DataTypes, ZEADecoderJSON, ZEAEncoderJSON, dict_to_tensor
 from zea.internal.ops_list import OperationList
 from zea.internal.precision import LOW_PRECISION_DTYPES
 from zea.internal.registry import beamformer_registry, ops_registry
-from zea.internal.utils import deprecated
 from zea.ops.base import Operation, get_ops
 from zea.ops.imports import import_ops_modules, parent_location
 from zea.ops.tensor import Normalize
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 @lru_cache(maxsize=1)
 def _valid_parameter_names() -> frozenset:
-    """Names recognized by :class:`~zea.Parameters`.
+    """Names recognized by :class:`~zea.Parameters`, including deprecated aliases.
 
     Used to tell two kinds of unused input apart. A name in this set is a real
     parameter, so it is reported as unused but never guessed at as a typo. A name
@@ -55,7 +55,7 @@ def _valid_parameter_names() -> frozenset:
     # Local import for the circular-import reason described above.
     from zea.parameters import Parameters
 
-    return frozenset(Parameters.VALID_PARAMS)
+    return frozenset(Parameters.VALID_PARAMS) | frozenset(Parameters._RENAMED_PARAMS)
 
 
 class PipelineError(RuntimeError):
@@ -136,7 +136,7 @@ class Pipeline:
                 - "ops": compiles each operation separately. This preserves python control flow and
                   caching functionality, but speeds up the operations.
 
-                - None: disables JIT compilation.
+                - None: disables JIT compilation, so the operations run eagerly.
 
                 Defaults to "ops".
 
@@ -938,12 +938,6 @@ class Pipeline:
         return pipeline_from_config(config, trust_remote_code=trust_remote_code, **kwargs)
 
     @classmethod
-    @deprecated(replacement="Pipeline.from_path")
-    def from_yaml(cls, file_path: str, **kwargs) -> "Pipeline":
-        """Deprecated. Use :meth:`from_path` instead."""
-        return pipeline_from_yaml(file_path, **kwargs)
-
-    @classmethod
     def from_json(cls, json_string: str, **kwargs) -> "Pipeline":
         """Create a pipeline from a JSON string.
 
@@ -1182,7 +1176,6 @@ class Map(Pipeline):
             chunks=self.chunks,
             batch_size=self.batch_size,
             fn_supports_batch=True,
-            disable_jit=not bool(self.jit_options) and not self._inside_outer_jit,
         )(*mapped_args)
 
         return out
@@ -1235,7 +1228,7 @@ class Map(Pipeline):
         """Process input data through the pipeline."""
         if self._with_batch_dim:
             input_data = inputs.pop(self.key)
-            output = ops.map(
+            output = tensor.map(
                 lambda x: self.call_item(**{self.key: x, **inputs}),
                 input_data,
             )
@@ -1403,7 +1396,7 @@ class Beamform(Pipeline):
     so that each pixel's grid column is beamformed from its own owning transmit
     only, with every other transmit masked to zero by
     :class:`~zea.ops.AlignedApodization` (fed
-    :func:`zea.beamform.pixelgrid.scanline_aligned_apodization`) instead of
+    :func:`zea.beamform.scanline_aligned_apodization`) instead of
     compounding all transmits onto a shared grid.
     """  # noqa: E501
 
@@ -1486,18 +1479,6 @@ class Beamform(Pipeline):
         self.enable_pfield = enable_pfield
         self.enable_aligned_apodization = enable_aligned_apodization
         self.enable_receive_apodization = enable_receive_apodization
-
-        # for backwards compatibility
-        name_mapping = {
-            "das": "delay_and_sum",
-            "dmas": "delay_multiply_and_sum",
-        }
-        if beamformer in name_mapping:
-            log.deprecated(
-                f"Beamformer name '{beamformer}' is deprecated. "
-                f"Please use '{name_mapping[beamformer]}' instead."
-            )
-            self.beamformer_type = name_mapping[beamformer]
 
         if self.beamformer_type not in beamformer_registry:
             raise ValueError(
@@ -1722,7 +1703,7 @@ class DelayMultiplyAndSum(Operation):
             beamformed_data = self.process_image(data)
         else:
             # Apply process_image to each item in the batch
-            beamformed_data = ops.map(self.process_image, data)
+            beamformed_data = tensor.map(self.process_image, data)
 
         return {self.output_key: beamformed_data}
 
@@ -2065,7 +2046,7 @@ class MinimumVariance(Operation):
         )
 
         # One transmit at a time keeps only a single (n_pix, M, M) covariance in memory.
-        per_transmit = ops.map(
+        per_transmit = tensor.map(
             lambda transmit: self._beamform_transmit(transmit, subarray_length, axial_stride),
             data,
         )
@@ -2168,7 +2149,7 @@ class MinimumVariance(Operation):
         if not self.with_batch_dim:
             beamformed_data = self.process_image(data, stride)
         else:
-            beamformed_data = ops.map(lambda image: self.process_image(image, stride), data)
+            beamformed_data = tensor.map(lambda image: self.process_image(image, stride), data)
         return {self.output_key: beamformed_data}
 
 
@@ -2182,7 +2163,7 @@ class ADMIRE(Operation):
     windows, frequency by frequency, and rebuilding the channel data from only the
     scatterers in a small region around each window. The decluttered channels are
     then summed as in :class:`DelayAndSum`. See :mod:`zea.beamform.admire` for the
-    method and :class:`~zea.beamform.admire.ADMIREConfig` for its settings.
+    method and :class:`~zea.beamform.ADMIREConfig` for its settings.
 
     ADMIRE models image *lines*: for every column of the beamforming ``grid`` it
     fits the ``n_elements`` neighbouring elements, centered as closely as the element
@@ -2209,7 +2190,7 @@ class ADMIRE(Operation):
     The models depend on the geometry only; they are generated (on the CPU, which
     takes seconds to minutes) the first time the operation sees a geometry, and
     cached in memory and on disk. Pass precomputed ``models`` (see
-    :func:`~zea.beamform.admire.generate_admire_models`) to skip generation. Because
+    :func:`~zea.beamform.generate_admire_models`) to skip generation. Because
     the models and the line layout are derived from concrete parameter values, the
     operation itself runs eagerly and cannot be traced as part of a compiled
     pipeline; the fit is JIT compiled on its own (when ``jit_compile`` is true,
@@ -2238,7 +2219,7 @@ class ADMIRE(Operation):
         window_batch_size=None,
         **kwargs,
     ):
-        from zea.beamform.admire import ADMIREConfig
+        from zea.beamform import ADMIREConfig
 
         if n_elements is not None and (not isinstance(n_elements, int) or n_elements < 2):
             raise ValueError(f"n_elements must be an integer of at least 2, got {n_elements!r}.")
@@ -2329,14 +2310,14 @@ class ADMIRE(Operation):
             raise ValueError(
                 "The precomputed ADMIRE models were generated for a different "
                 f"{', '.join(mismatches)} than the current inputs. Regenerate them with "
-                "zea.beamform.admire.generate_admire_models, or leave out `models`."
+                "zea.beamform.generate_admire_models, or leave out `models`."
             )
 
     def _get_models(
         self, depths, pitch, n_elements, sound_speed, center_frequency, f_number, analytic
     ):
         """Return the models for a geometry, generating them on first use."""
-        from zea.beamform.admire import ADMIREConfig, generate_admire_models
+        from zea.beamform import ADMIREConfig, generate_admire_models
 
         if self.models is not None:
             self._check_models(self.models, depths, pitch, sound_speed, center_frequency, f_number)
@@ -2383,8 +2364,8 @@ class ADMIRE(Operation):
             sound_speed (float): Speed of sound in m/s.
             center_frequency (float): Transmit center frequency in Hz.
             demodulation_frequency (float): Demodulation frequency in Hz. For IQ
-                data, it stands in for a zero ``center_frequency``, which is what
-                :class:`~zea.ops.Demodulate` leaves behind.
+                data it is used instead of ``center_frequency``, since that is the
+                carrier the aligned IQ data carries.
             f_number (float): F-number of aperture growth.
 
         Returns:
@@ -2419,7 +2400,7 @@ class ADMIRE(Operation):
                 "itself is JIT compiled separately."
             ) from e
         sound_speed, center_frequency, demodulation_frequency, f_number = geometry
-        if n_ch == 2 and not center_frequency:
+        if n_ch == 2 and demodulation_frequency:
             # Aligned IQ data is analytic and carries the carrier again (see tof_correction)
             center_frequency = demodulation_frequency
         if not sound_speed or not center_frequency:
@@ -2484,7 +2465,7 @@ class ADMIRE(Operation):
 
     def _make_fit(self, models, indices, n_z, n_x, n_el, n_ch):
         """Build the function that beamforms aligned data with ADMIRE."""
-        from zea.beamform.admire import apply_admire
+        from zea.beamform import apply_admire
 
         n_lines, n_sub = indices.shape
         # Flat gather indices into (n_x * (n_el + 1)): each column with a zero channel
@@ -2502,7 +2483,7 @@ class ADMIRE(Operation):
 
         if not self.with_batch_dim:
             return process_image
-        return lambda data: ops.map(process_image, data)
+        return lambda data: tensor.map(process_image, data)
 
 
 @ops_registry("refocus")
@@ -3099,19 +3080,6 @@ def pipeline_from_json(json_string: str, **kwargs) -> Pipeline:
     """
     pipeline_config = Config(json.loads(json_string, cls=ZEADecoderJSON))
     return pipeline_from_config(pipeline_config, **kwargs)
-
-
-@deprecated(replacement="Pipeline.from_path")
-def pipeline_from_yaml(yaml_path: str, **kwargs) -> Pipeline:  # pragma: no cover
-    """
-    Create a Pipeline instance from a YAML file.
-
-    .. deprecated::
-        Use :meth:`Pipeline.from_path` instead.
-    """
-    with open(yaml_path, "r", encoding="utf-8") as f:
-        pipeline_config = yaml.safe_load(f)
-    return pipeline_from_config(Config(pipeline_config), **kwargs)
 
 
 def _pipeline_to_serializable_dict(pipeline: Pipeline, compact=True) -> dict:

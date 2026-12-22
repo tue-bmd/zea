@@ -557,6 +557,32 @@ def _metadata_batch_error(conflicts: dict, batch_size: int) -> ValueError:
     )
 
 
+def _build_once(fn: Callable) -> Callable:
+    """Make the first call to an unbuilt Keras layer safe from several threads.
+
+    Grain maps batches in parallel threads, but Keras builds a layer on its first
+    call without a lock: an unbuilt ``keras.Sequential`` called from two threads at
+    once adds two ``InputLayer`` objects and then fails. Calls wait for each other
+    until one has returned, after which they run in parallel as before.
+    """
+    if not isinstance(fn, keras.layers.Layer) or fn.built:
+        return fn
+    lock = threading.Lock()
+    done = False
+
+    def call(x):
+        nonlocal done
+        if not done:
+            with lock:
+                if not done:
+                    out = fn(x)
+                    done = True
+                    return out
+        return fn(x)
+
+    return call
+
+
 class H5DataSource:
     """Thread-safe random-access data source for HDF5 files.
 
@@ -1084,7 +1110,8 @@ class Dataloader:
             ``on_missing_metadata="skip"`` or ``file_filter``. Use ``batch_size=None`` for
             metadata that genuinely varies in shape between files.
         seed: Random seed used for dataloader (e.g. shuffling). Default is ``None``.
-            If ``None`` a random seed is generated.
+            If ``None`` a seed is drawn from NumPy's global random state, so
+            ``keras.utils.set_random_seed`` makes it reproducible.
         limit_n_examples: Cap the total number of examples (== item before batching) the loader
             yields, across all files (useful for debugging). Default is ``None`` (no limit).
             Note that this happens before shuffle.
@@ -1365,7 +1392,7 @@ class Dataloader:
 
         # Grain requires a concrete seed for shuffle — generate one if needed
         if seed is None:
-            seed = int(np.random.default_rng().integers(0, 2**31))
+            seed = int(np.random.randint(0, 2**31))
         self.seed = seed
         self._rng = np.random.default_rng(seed)
 
@@ -1534,7 +1561,7 @@ class Dataloader:
             ds = _ds_map(ds, lambda x, _a=_ir, _b=_nr: Dataloader._normalize(x, _a, _b))
 
         if cfg["augmentation"] is not None:
-            ds = _ds_map(ds, cfg["augmentation"])
+            ds = _ds_map(ds, _build_once(cfg["augmentation"]))
 
         if cfg["convert_to_tensor"]:
             ds = _ds_map(ds, ops.convert_to_tensor)
@@ -1595,7 +1622,8 @@ class Dataloader:
     def shuffle(self, seed: int | None = None):
         """(Re-)shuffle the dataset. Rebuilds the pipeline with a fresh seed."""
 
-        seed = seed or int(self._rng.integers(0, 2**31))
+        if seed is None:
+            seed = int(self._rng.integers(0, 2**31))
         self._map_dataset = self._build_pipeline(seed=seed)
 
     def __iter__(self):

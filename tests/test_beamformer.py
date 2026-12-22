@@ -4,21 +4,20 @@ import keras
 import numpy as np
 import pytest
 
-from zea.beamform.beamformer import (
+from zea.beamform import (
     apply_delays,
     calculate_delays,
-    complex_rotate,
-    compute_receive_distances,
-    tof_correction,
-    transmit_delays,
-)
-from zea.beamform.delays import compute_t0_delays_focused, compute_t0_delays_planewave
-from zea.beamform.geometry import compute_element_normals
-from zea.beamform.lens_correction import compute_lens_corrected_travel_times
-from zea.beamform.pixelgrid import (
     cartesian_pixel_grid,
+    complex_rotate,
+    compute_element_normals,
+    compute_lens_corrected_travel_times,
+    compute_receive_distances,
+    compute_t0_delays_focused,
+    compute_t0_delays_planewave,
     scanline_aligned_apodization,
     scanline_pixel_grid,
+    tof_correction,
+    transmit_delays,
 )
 from . import backend_equality_check
 

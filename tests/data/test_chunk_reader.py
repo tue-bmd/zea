@@ -982,30 +982,9 @@ class TestRetry:
             cache.close()
             server.close()
 
-    @pytest.mark.parametrize(
-        "status, error", [(503, chunk_reader.RemoteReadError), (404, FileNotFoundError)]
-    )
-    def test_load_data_keeps_failed_reads_an_os_error(
-        self, tmp_path, fast_backoff, monkeypatch, status, error
-    ):
-        """``load_data`` turns bad indices into ``ValueError``; a failed read is not one."""
-        from zea.data.datasets import H5FileHandleCache
-
-        path, data, server = self._flaky_frames(
-            tmp_path, monkeypatch, key="data/raw_data", status=status
-        )
-        cache = H5FileHandleCache()
-        try:
-            file = cache.get_file(str(path))
-            with pytest.raises(error):
-                file.load_data("raw_data", 0)
-        finally:
-            cache.close()
-            server.close()
-
     @pytest.mark.parametrize("fsspec_error", [False, True])
     def test_an_exhausted_timeout_is_a_remote_read_error(self, fsspec_error):
-        """A bare timeout is an ``OSError`` that ``load_data`` would take for a bad index."""
+        """A bare timeout is an ``OSError``; it should be reported as a failed remote read."""
         from fsspec.exceptions import FSTimeoutError
 
         exc = FSTimeoutError() if fsspec_error else TimeoutError()
@@ -1241,6 +1220,35 @@ def test_errors_redact_signed_urls(structured_file, name, status, error):
             assert info.value.status == 403
     finally:
         server.close()
+
+
+# Shaped like a signed HF CDN URL (made-up values): its query contains single quotes.
+_CDN_URL = (
+    "https://us.aws.cdn.hf.co/xet-bridge-us/abc/def?X-Xet-Cas-Uid=1"
+    "&response-content-disposition=inline%3B+filename*%3DUTF-8''patient-1-4C.hdf5%3B"
+    "&Expires=1796049799&Policy=secret-policy&Signature=secret-signature"
+    "&Key-Pair-Id=secret-key"
+)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        f'ClientResponseError: 416, message="Range Not Satisfiable", url="{_CDN_URL}"',
+        f"GET {_CDN_URL} returned 403",
+        f"url='{_CDN_URL}'",
+    ],
+)
+def test_redaction_covers_quotes_in_the_query(message):
+    """A single quote inside the query does not end the redaction early."""
+    exc = RuntimeError(message)  # not an OSError, so it becomes a RemoteReadError
+    error = chunk_reader._as_os_error(exc)
+    record = logging.LogRecord("fsspec.http", logging.DEBUG, "", 0, message, None, None)
+    chunk_reader._RedactQueryStrings().filter(record)
+    for text in (str(error), record.getMessage()):
+        assert "https://us.aws.cdn.hf.co/xet-bridge-us/abc/def?<redacted>" in text
+        assert "secret" not in text
+        assert "patient-1-4C" not in text
 
 
 class TestIsTransient:

@@ -14,7 +14,7 @@ medium for each transmit event. The computation involves:
 - Optionally normalizing and thresholding the resulting field for use in
   transmit compounding or adaptive beamforming.
 
-The main entry point is :func:`compute_pfield`, which returns a normalized pressure
+The main entry point is :func:`~zea.beamform.compute_pfield`, which returns a normalized pressure
 field array for all transmit events.
 
 """
