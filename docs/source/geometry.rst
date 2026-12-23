@@ -75,9 +75,7 @@ A transmit has an origin, a direction and a focus distance along that direction:
 
    Top: one transmit in the spherical angles that zea stores, and in the projected angles of the grid, where the beam is projected onto the x-z and y-z planes. Bottom: the sign of the focus distance sets the wave type. These are drawn in the x-z plane (``azimuth_angles = 0``), where :math:`\theta` equals the lateral angle.
 
-Each of these variables has one entry per transmit. The stored angles and the grid angles are
-the same for a transmit steered only along the array, and differ once it is also steered in
-elevation, see :ref:`angle-conventions`.
+Each of these variables has one entry per transmit.
 
 .. _pixel-grid-geometry:
 
@@ -138,6 +136,10 @@ account, so set it yourself when the beams of a flat array meet in a virtual ape
 Setting ``ylims`` and ``grid_size_y`` turns a cartesian grid into a 3D grid, with ``ylims`` as
 the limits in elevation.
 
+Depth comes first in the shape of :attr:`~zea.Parameters.grid`, while each position is
+``(x, y, z)``: the shape is ``(grid_size_z, grid_size_x, 3)``, or
+``(grid_size_z, grid_size_x, grid_size_y, 3)`` for a 3D grid.
+
 ----------------------------
 3D frustum
 ----------------------------
@@ -168,17 +170,16 @@ volume, so the inner and outer surfaces are parts of a sphere. See
 .. _angle-conventions:
 
 ----------------------------
-Angle and radius names
+Angle conventions
 ----------------------------
 
-zea uses two separate angle systems, in radians, both in the transducer frame (``x``
-along the array, ``y`` across it, ``+z`` into the medium). They are not the same
-coordinates: a transmit's :math:`\theta` is not directly a grid angle. Convert between them with the formula
+zea uses two separate angle systems. They are not the same coordinates: a transmit's
+:math:`\theta` is not directly a grid angle. Convert between them with the formula
 :ref:`below <angle-conversion>`.
 
 **Transmit directions (spherical).** Each transmit's steering direction is stored in
-`spherical coordinates <https://en.wikipedia.org/wiki/Spherical_coordinate_system>`_,
-as in the file format.
+`spherical coordinates <https://en.wikipedia.org/wiki/Spherical_coordinate_system>`_
+(physics convention, ISO 80000-2), as in the file format.
 
 .. list-table::
    :header-rows: 1
@@ -214,8 +215,8 @@ extends the 2D sector in elevation.
      - Variables
    * - :math:`r`, :math:`\rho`
      - Radius
-     - Distance from the apex of the polar grid [m]. Not the depth: depth is measured
-       from the array, so ``rlims = zlims + distance_to_apex``.
+     - Distance from the apex of the polar grid. Not the depth, which is measured from the
+       array.
      - ``rlims``, first and last row of a polar grid; ``radius`` in the frustum functions
        (:func:`zea.display.frustum_to_xyz` etc.); ``n_r`` rows; ``dr`` row spacing from
        :class:`zea.ops.ScanConvert`
@@ -248,18 +249,7 @@ Once it is also steered in elevation, the two differ.
 
 .. note::
 
-   **Physics vs. mathematics convention.** zea uses the physics convention (ISO 80000-2):
-   :math:`\theta` is the polar angle from ``+z`` and :math:`\phi` the azimuth around
-   ``z``.
-
-.. note::
-
    **Ultrasound jargon.** In ultrasound, "azimuth" usually names the *lateral* direction,
-   along the array (``x``). We instead follow the
-   `spherical coordinate system <https://en.wikipedia.org/wiki/Spherical_coordinate_system>`_ where
-   azimuth :math:`\phi` is the rotation around the ``z`` axis.
-
-   "Elevation" keeps its ultrasound meaning: the tilt toward ``y``, across the array,
-   :math:`\operatorname{atan}(y/z)`. The spherical coordinate system uses the same word for
-   the complement of the polar angle, :math:`\pi/2 - \theta`, measured from the x-y plane;
-   zea does not use that angle.
+   along the array (``x``). In zea, azimuth :math:`\phi` is the rotation around the ``z``
+   axis, as in spherical coordinates. "Elevation" keeps its ultrasound meaning: the tilt
+   toward ``y``, across the array.
