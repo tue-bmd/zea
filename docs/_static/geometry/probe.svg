@@ -1,12 +1,12 @@
-<svg aria-hidden="true" id="geometry-probe" xmlns:xlink="http://www.w3.org/1999/xlink"  viewBox="0 0 484.702342 188.13252" xmlns="http://www.w3.org/2000/svg" version="1.1">
+<svg aria-hidden="true" id="geometry-probe" xmlns:xlink="http://www.w3.org/1999/xlink"  viewBox="0 0 494.738536 188.13252" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <defs>
   <style type="text/css">#geometry-probe *{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>
  <g id="probe-figure_1">
   <g id="probe-patch_1">
    <path d="M -0 188.13252
-L 484.702342 188.13252
-L 484.702342 -0
+L 494.738536 188.13252
+L 494.738536 -0
 L -0 -0
 L -0 188.13252
 z
@@ -278,13 +278,13 @@ L 154.530062 130.197915
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="probe-line2d_19">
-    <path d="M 163.035024 109.999924
-L 154.530062 130.197915
+    <path d="M 79.017837 88.646345
+L 70.512875 108.844337
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="probe-line2d_20">
-    <path d="M 167.235884 111.067603
-L 158.730922 131.265594
+    <path d="M 83.218697 89.714024
+L 74.713735 109.912016
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="probe-line2d_21">
@@ -388,17 +388,17 @@ z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
    </g>
    <g id="probe-patch_27">
-    <path d="M 156.135285 128.949628
-Q 157.260489 129.235607 158.385694 129.521586
+    <path d="M 72.118098 107.59605
+Q 73.243302 107.882029 74.368507 108.168008
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
-    <path d="M 159.180972 131.580938
-L 156.135285 128.949628
-L 160.067745 128.091865
+    <path d="M 75.163785 110.22736
+L 72.118098 107.59605
+L 76.050558 106.738287
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
-    <path d="M 155.340007 126.890276
-L 158.385694 129.521586
-L 154.453234 130.379349
+    <path d="M 71.32282 105.536698
+L 74.368507 108.168008
+L 70.436047 109.025771
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
    </g>
@@ -885,15 +885,15 @@ z
    </g>
    <g id="probe-text_5">
     <g id="probe-patch_30">
-     <path d="M 143.771592 65.758487
-L 223.231592 65.758487
-L 223.231592 55.357862
-L 143.771592 55.357862
+     <path d="M 161.771592 56.758487
+L 241.231592 56.758487
+L 241.231592 46.357862
+L 161.771592 46.357862
 z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- aperture_size[0] -->
-    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(144.971592 62.636612) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(162.971592 53.636612) scale(0.08 -0.08)">
      <defs>
       <path id="probe-DejaVuSansMono-44" d="M 2194 1759
 L 2003 1759
@@ -1442,15 +1442,15 @@ z
    </g>
    <g id="probe-text_9">
     <g id="probe-patch_34">
-     <path d="M 170.427989 137.43592
-L 192.092989 137.43592
-L 192.092989 127.035295
-L 170.427989 127.035295
+     <path d="M 56.410802 123.082341
+L 78.075802 123.082341
+L 78.075802 112.681716
+L 56.410802 112.681716
 z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- kerf -->
-    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(171.627989 134.314045) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(57.610802 119.960466) scale(0.08 -0.08)">
      <defs>
       <path id="probe-DejaVuSansMono-4e" d="M 738 4863
 L 1331 4863
@@ -2012,21 +2012,21 @@ z
    </g>
    <g id="probe-patch_36">
     <path d="M 345.335438 111.369529
-Q 340.732637 117.792736 336.650819 123.48891
+Q 340.732635 117.792736 336.650816 123.48891
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
-    <path d="M 340.210863 121.61112
-L 336.650819 123.48891
-L 337.284614 119.514202
+    <path d="M 340.21086 121.611121
+L 336.650816 123.48891
+L 337.284611 119.514202
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
    </g>
    <g id="probe-patch_37">
     <path d="M 355.064008 117.747858
-Q 351.293446 124.69237 347.949667 130.850843
+Q 351.293447 124.692369 347.94967 130.850842
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
-    <path d="M 351.249309 128.545987
-L 347.949667 130.850843
-L 348.085568 126.828216
+    <path d="M 351.249312 128.545986
+L 347.94967 130.850842
+L 348.085571 126.828215
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
    </g>
@@ -2042,21 +2042,21 @@ z
    </g>
    <g id="probe-patch_39">
     <path d="M 376.987005 125.296552
-Q 375.68278 133.090291 374.526178 140.001868
+Q 375.682781 133.090291 374.52618 140.001868
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
-    <path d="M 376.895664 136.748326
-L 374.526178 140.001868
-L 373.345036 136.154154
+    <path d="M 376.895665 136.748325
+L 374.52618 140.001868
+L 373.345037 136.154154
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
    </g>
    <g id="probe-patch_40">
     <path d="M 400.17322 125.296552
-Q 401.477445 133.090291 402.634046 140.001868
+Q 401.477444 133.090291 402.634045 140.001868
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
-    <path d="M 403.815189 136.154154
-L 402.634046 140.001868
-L 400.264561 136.748326
+    <path d="M 403.815188 136.154154
+L 402.634045 140.001868
+L 400.264559 136.748325
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
    </g>
@@ -2072,21 +2072,21 @@ z
    </g>
    <g id="probe-patch_42">
     <path d="M 422.096216 117.747858
-Q 425.866779 124.69237 429.210558 130.850843
+Q 425.866777 124.692369 429.210555 130.850842
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
-    <path d="M 429.074657 126.828216
-L 429.210558 130.850843
-L 425.910915 128.545987
+    <path d="M 429.074654 126.828215
+L 429.210555 130.850842
+L 425.910912 128.545986
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
    </g>
    <g id="probe-patch_43">
     <path d="M 431.824786 111.369529
-Q 436.427588 117.792736 440.509405 123.48891
+Q 436.427589 117.792736 440.509408 123.48891
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
-    <path d="M 439.875611 119.514202
-L 440.509405 123.48891
-L 436.949362 121.61112
+    <path d="M 439.875613 119.514202
+L 440.509408 123.48891
+L 436.949365 121.611121
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.8; stroke-linecap: round"/>
    </g>
@@ -2124,6 +2124,11 @@ L 388.580112 125.253635
 L 386.780112 121.653635
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
+   </g>
+   <g id="probe-patch_47">
+    <path d="M 453.824786 94.369529
+Q 444.010455 101.95333 434.196124 109.537132
+" style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.7; stroke-linecap: round"/>
    </g>
    <g id="probe-text_15">
     <!-- Curved array -->
@@ -2220,16 +2225,16 @@ z
     </g>
    </g>
    <g id="probe-text_17">
-    <g id="probe-patch_47">
-     <path d="M 408.572342 147.837193
-L 478.702342 147.837193
-L 478.702342 137.436568
-L 408.572342 137.436568
+    <g id="probe-patch_48">
+     <path d="M 408.572338 147.837193
+L 478.702338 147.837193
+L 478.702338 137.436568
+L 408.572338 137.436568
 z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- element normals -->
-    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(409.772342 144.715318) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(409.772338 144.715318) scale(0.08 -0.08)">
      <defs>
       <path id="probe-DejaVuSans-50" d="M 3328 2828
 Q 3544 3216 3844 3400
@@ -2413,7 +2418,7 @@ z
     </g>
    </g>
    <g id="probe-text_21">
-    <g id="probe-patch_48">
+    <g id="probe-patch_49">
      <path d="M 368.061987 89.297865
 L 409.098237 89.297865
 L 409.098237 67.694115
@@ -2448,7 +2453,7 @@ z
    </g>
    <g id="probe-text_22">
     <!-- probe_geometry -->
-    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(303.621688 102.447967) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(420.111036 91.447967) scale(0.08 -0.08)">
      <use xlink:href="#probe-DejaVuSansMono-53"/>
      <use xlink:href="#probe-DejaVuSansMono-55" transform="translate(60.203125 0)"/>
      <use xlink:href="#probe-DejaVuSansMono-52" transform="translate(120.40625 0)"/>

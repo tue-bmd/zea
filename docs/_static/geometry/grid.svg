@@ -689,78 +689,78 @@ z
    </g>
    <g id="grid-line2d_29">
     <path d="M 111.653202 101.263105
-L 102.317697 101.263105
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-width: 0.7; stroke-linecap: round"/>
+L 120.988707 101.263105
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.7; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_30">
     <path d="M 111.653202 192.659656
-L 120.988707 192.659656
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-width: 0.7; stroke-linecap: round"/>
+L 102.317697 192.659656
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.7; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_31">
     <path d="M 52.898274 192.659654
 L 52.898274 207.021972
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_32">
     <path d="M 170.40813 192.659654
 L 170.40813 207.021972
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_33">
     <path d="M 111.653202 201.799311
 L 111.653202 207.021972
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-width: 0.7; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.7; stroke-linecap: round"/>
    </g>
    <g id="grid-patch_3">
-    <path d="M 104.472044 89.324488
-Q 104.472044 94.734779 104.472044 100.145071
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
-    <path d="M 102.672044 92.924488
-L 104.472044 89.324488
-L 106.272044 92.924488
-z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
-    <path d="M 106.272044 96.545071
-L 104.472044 100.145071
-L 102.672044 96.545071
-z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
-   </g>
-   <g id="grid-patch_4">
     <path d="M 118.83436 89.324488
-Q 118.83436 140.433055 118.83436 191.541622
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
+Q 118.83436 94.734779 118.83436 100.145071
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
     <path d="M 117.03436 92.924488
 L 118.83436 89.324488
 L 120.63436 92.924488
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
-    <path d="M 120.63436 187.941622
-L 118.83436 191.541622
-L 117.03436 187.941622
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
+    <path d="M 120.63436 96.545071
+L 118.83436 100.145071
+L 117.03436 96.545071
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
+   </g>
+   <g id="grid-patch_4">
+    <path d="M 104.472044 89.324488
+Q 104.472044 140.433055 104.472044 191.541622
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
+    <path d="M 102.672044 92.924488
+L 104.472044 89.324488
+L 106.272044 92.924488
+z
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
+    <path d="M 106.272044 187.941622
+L 104.472044 191.541622
+L 102.672044 187.941622
+z
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
    </g>
    <g id="grid-patch_5">
     <path d="M 111.653202 204.410642
 Q 82.275738 204.410642 54.016308 204.410642
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
     <path d="M 57.616308 206.210642
 L 54.016308 204.410642
 L 57.616308 202.610642
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
    </g>
    <g id="grid-patch_6">
     <path d="M 111.653202 204.410642
 Q 141.030666 204.410642 169.290096 204.410642
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
     <path d="M 165.690096 202.610642
 L 169.290096 204.410642
 L 165.690096 206.210642
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
    </g>
    <g id="grid-text_1">
     <!-- grid_type='cartesian' -->
@@ -1167,15 +1167,15 @@ z
    </g>
    <g id="grid-text_3">
     <g id="grid-patch_7">
-     <path d="M 59.007044 99.956342
-L 99.937044 99.956342
-L 99.937044 89.513217
-L 59.007044 89.513217
+     <path d="M 84.007044 133.120233
+L 124.937044 133.120233
+L 124.937044 122.677108
+L 84.007044 122.677108
 z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
-    <!-- zlims[0] -->
-    <g style="fill: var(--color-foreground-primary, #010101)" transform="translate(60.207044 96.834467) scale(0.08 -0.08)">
+    <!-- zlims[1] -->
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(85.207044 129.998358) scale(0.08 -0.08)">
      <defs>
       <path id="grid-DejaVuSansMono-5d" d="M 709 3506
 L 3250 3506
@@ -1296,6 +1296,54 @@ L 1447 -844
 L 1447 4863
 z
 " transform="scale(0.015625)"/>
+      <path id="grid-DejaVuSansMono-14" d="M 844 531
+L 1825 531
+L 1825 4097
+L 769 3859
+L 769 4434
+L 1819 4666
+L 2450 4666
+L 2450 531
+L 3419 531
+L 3419 0
+L 844 0
+L 844 531
+z
+" transform="scale(0.015625)"/>
+      <path id="grid-DejaVuSansMono-40" d="M 2406 4863
+L 2406 -844
+L 1081 -844
+L 1081 -397
+L 1831 -397
+L 1831 4416
+L 1081 4416
+L 1081 4863
+L 2406 4863
+z
+" transform="scale(0.015625)"/>
+     </defs>
+     <use xlink:href="#grid-DejaVuSansMono-5d"/>
+     <use xlink:href="#grid-DejaVuSansMono-4f" transform="translate(60.203125 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-4c" transform="translate(120.40625 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-50" transform="translate(180.609375 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-56" transform="translate(240.8125 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-3e" transform="translate(301.015625 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-14" transform="translate(361.21875 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-40" transform="translate(421.421875 0)"/>
+    </g>
+   </g>
+   <g id="grid-text_4">
+    <g id="grid-patch_8">
+     <path d="M 123.36936 99.956342
+L 164.29936 99.956342
+L 164.29936 89.513217
+L 123.36936 89.513217
+z
+" style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
+    </g>
+    <!-- zlims[0] -->
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(124.56936 96.834467) scale(0.08 -0.08)">
+     <defs>
       <path id="grid-DejaVuSansMono-13" d="M 1509 2344
 Q 1509 2516 1629 2641
 Q 1750 2766 1919 2766
@@ -1327,17 +1375,6 @@ Q 416 3525 797 4137
 Q 1178 4750 1925 4750
 z
 " transform="scale(0.015625)"/>
-      <path id="grid-DejaVuSansMono-40" d="M 2406 4863
-L 2406 -844
-L 1081 -844
-L 1081 -397
-L 1831 -397
-L 1831 4416
-L 1081 4416
-L 1081 4863
-L 2406 4863
-z
-" transform="scale(0.015625)"/>
      </defs>
      <use xlink:href="#grid-DejaVuSansMono-5d"/>
      <use xlink:href="#grid-DejaVuSansMono-4f" transform="translate(60.203125 0)"/>
@@ -1346,43 +1383,6 @@ z
      <use xlink:href="#grid-DejaVuSansMono-56" transform="translate(240.8125 0)"/>
      <use xlink:href="#grid-DejaVuSansMono-3e" transform="translate(301.015625 0)"/>
      <use xlink:href="#grid-DejaVuSansMono-13" transform="translate(361.21875 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-40" transform="translate(421.421875 0)"/>
-    </g>
-   </g>
-   <g id="grid-text_4">
-    <g id="grid-patch_8">
-     <path d="M 98.36936 133.120233
-L 139.29936 133.120233
-L 139.29936 122.677108
-L 98.36936 122.677108
-z
-" style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
-    </g>
-    <!-- zlims[1] -->
-    <g style="fill: var(--color-foreground-primary, #010101)" transform="translate(99.56936 129.998358) scale(0.08 -0.08)">
-     <defs>
-      <path id="grid-DejaVuSansMono-14" d="M 844 531
-L 1825 531
-L 1825 4097
-L 769 3859
-L 769 4434
-L 1819 4666
-L 2450 4666
-L 2450 531
-L 3419 531
-L 3419 0
-L 844 0
-L 844 531
-z
-" transform="scale(0.015625)"/>
-     </defs>
-     <use xlink:href="#grid-DejaVuSansMono-5d"/>
-     <use xlink:href="#grid-DejaVuSansMono-4f" transform="translate(60.203125 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-4c" transform="translate(120.40625 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-50" transform="translate(180.609375 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-56" transform="translate(240.8125 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-3e" transform="translate(301.015625 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-14" transform="translate(361.21875 0)"/>
      <use xlink:href="#grid-DejaVuSansMono-40" transform="translate(421.421875 0)"/>
     </g>
    </g>
@@ -1614,7 +1614,7 @@ z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- xlims[0] -->
-    <g style="fill: var(--color-foreground-primary, #010101)" transform="translate(63.010738 206.510329) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(63.010738 206.510329) scale(0.08 -0.08)">
      <defs>
       <path id="grid-DejaVuSansMono-5b" d="M 3494 3500
 L 2241 1825
@@ -1652,7 +1652,7 @@ z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- xlims[1] -->
-    <g style="fill: var(--color-foreground-primary, #010101)" transform="translate(121.765666 206.510329) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(121.765666 206.510329) scale(0.08 -0.08)">
      <use xlink:href="#grid-DejaVuSansMono-5b"/>
      <use xlink:href="#grid-DejaVuSansMono-4f" transform="translate(60.203125 0)"/>
      <use xlink:href="#grid-DejaVuSansMono-4c" transform="translate(120.40625 0)"/>
@@ -2372,13 +2372,13 @@ L 292.231948 91.343188
    </g>
    <g id="grid-line2d_62">
     <path d="M 326.826798 101.263105
-L 317.491293 101.263105
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-width: 0.7; stroke-linecap: round"/>
+L 336.162303 101.263105
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.7; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_63">
     <path d="M 326.826798 192.659656
-L 336.162303 192.659656
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-width: 0.7; stroke-linecap: round"/>
+L 317.491293 192.659656
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.7; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_64">
     <path d="M 326.826798 35.979855
@@ -2404,41 +2404,46 @@ L 243.799155 91.343188
 " style="fill: none; stroke-dasharray: 4,3; stroke-dashoffset: 0; stroke: var(--geometry-grid, #1f7a3d)"/>
    </g>
    <g id="grid-line2d_68">
-    <path d="M 326.826798 35.979855
-L 319.65171 31.496361
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+    <path d="M 334.007956 94.734779
+L 368.608079 97.998942
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.7; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_69">
-    <path d="M 292.231948 91.343187
-L 285.05686 86.859693
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+    <path d="M 326.826798 35.979855
+L 319.65171 31.496361
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_70">
-    <path d="M 326.826798 35.979855
-L 310.084926 25.518369
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+    <path d="M 292.231948 91.343187
+L 285.05686 86.859693
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_71">
-    <path d="M 243.799152 168.851862
-L 227.05728 158.390377
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+    <path d="M 326.826798 35.979855
+L 310.084926 25.518369
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_72">
+    <path d="M 243.799152 168.851862
+L 227.05728 158.390377
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+   </g>
+   <g id="grid-line2d_73">
     <path d="M 326.826798 35.979855
 L 369.130345 35.979855
 " style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
-   <g id="grid-line2d_73">
+   <g id="grid-line2d_74">
     <path d="M 326.826798 88.206454
 L 369.130345 88.206454
 " style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
-   <g id="grid-line2d_74">
+   <g id="grid-line2d_75">
     <path d="M 243.799152 168.851862
 L 236.188284 181.031796
 " style="fill: none; stroke: var(--geometry-angle, #9b2fae); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
-   <g id="grid-line2d_75">
+   <g id="grid-line2d_76">
     <path d="M 326.826798 204.410643
 L 323.583223 204.379411
 L 320.340851 204.285714
@@ -2470,12 +2475,12 @@ L 243.138681 182.148349
 L 240.339339 180.509611
 " style="fill: none; stroke: var(--geometry-angle, #9b2fae); stroke-width: 1.3; stroke-linecap: round"/>
    </g>
-   <g id="grid-line2d_76">
+   <g id="grid-line2d_77">
     <path d="M 409.854444 168.851862
 L 417.465312 181.031796
 " style="fill: none; stroke: var(--geometry-angle, #9b2fae); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
-   <g id="grid-line2d_77">
+   <g id="grid-line2d_78">
     <path d="M 326.826798 204.410643
 L 330.070373 204.379411
 L 333.312746 204.285714
@@ -2507,12 +2512,12 @@ L 410.514915 182.148349
 L 413.314257 180.509611
 " style="fill: none; stroke: var(--geometry-angle, #9b2fae); stroke-width: 1.3; stroke-linecap: round"/>
    </g>
-   <g id="grid-line2d_78">
+   <g id="grid-line2d_79">
     <path d="M 326.826798 201.799313
 L 326.826798 207.021973
 " style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-width: 0.7; stroke-linecap: round"/>
    </g>
-   <g id="grid-line2d_79">
+   <g id="grid-line2d_80">
     <defs>
      <path id="grid-mfefbc55963" d="M 0 2.5
 C 0.663008 2.5 1.29895 2.236584 1.767767 1.767767
@@ -2531,64 +2536,64 @@ z
     </g>
    </g>
    <g id="grid-patch_12">
-    <path d="M 319.64564 89.324488
-Q 319.64564 94.734779 319.64564 100.145071
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
-    <path d="M 317.84564 92.924488
-L 319.64564 89.324488
-L 321.44564 92.924488
-z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
-    <path d="M 321.44564 96.545071
-L 319.64564 100.145071
-L 317.84564 96.545071
-z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
-   </g>
-   <g id="grid-patch_13">
     <path d="M 334.007956 89.324488
-Q 334.007956 140.433055 334.007956 191.541622
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
+Q 334.007956 94.734779 334.007956 100.145071
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
     <path d="M 332.207956 92.924488
 L 334.007956 89.324488
 L 335.807956 92.924488
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
-    <path d="M 335.807956 187.941622
-L 334.007956 191.541622
-L 332.207956 187.941622
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
+    <path d="M 335.807956 96.545071
+L 334.007956 100.145071
+L 332.207956 96.545071
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
+   </g>
+   <g id="grid-patch_13">
+    <path d="M 319.64564 89.324488
+Q 319.64564 140.433055 319.64564 191.541622
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
+    <path d="M 317.84564 92.924488
+L 319.64564 89.324488
+L 321.44564 92.924488
+z
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
+    <path d="M 321.44564 187.941622
+L 319.64564 191.541622
+L 317.84564 187.941622
+z
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-linecap: round"/>
    </g>
    <g id="grid-patch_14">
     <path d="M 319.649977 32.681803
 Q 302.885773 59.510137 286.121569 86.338472
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 316.215781 34.780922
 L 319.649977 32.681803
 L 319.268754 36.688631
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 289.555765 84.239353
 L 286.121569 86.338472
 L 286.502792 82.331644
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
    </g>
    <g id="grid-patch_15">
     <path d="M 310.791844 27.146626
 Q 269.811242 92.729298 228.83064 158.311969
-" style="fill: none; stroke: var(--color-foreground-primary, #010101); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 307.357648 29.245744
 L 310.791844 27.146626
 L 310.410621 31.153453
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 232.264836 156.212851
 L 228.83064 158.311969
 L 229.211862 154.305142
 z
-" style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
    </g>
    <g id="grid-patch_16">
     <path d="M 365.996749 36.986085
@@ -2695,36 +2700,15 @@ z
    </g>
    <g id="grid-text_12">
     <g id="grid-patch_19">
-     <path d="M 274.18064 99.956342
-L 315.11064 99.956342
-L 315.11064 89.513217
-L 274.18064 89.513217
-z
-" style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
-    </g>
-    <!-- zlims[0] -->
-    <g style="fill: var(--color-foreground-primary, #010101)" transform="translate(275.38064 96.834467) scale(0.08 -0.08)">
-     <use xlink:href="#grid-DejaVuSansMono-5d"/>
-     <use xlink:href="#grid-DejaVuSansMono-4f" transform="translate(60.203125 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-4c" transform="translate(120.40625 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-50" transform="translate(180.609375 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-56" transform="translate(240.8125 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-3e" transform="translate(301.015625 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-13" transform="translate(361.21875 0)"/>
-     <use xlink:href="#grid-DejaVuSansMono-40" transform="translate(421.421875 0)"/>
-    </g>
-   </g>
-   <g id="grid-text_13">
-    <g id="grid-patch_20">
-     <path d="M 313.542956 133.120233
-L 354.472956 133.120233
-L 354.472956 122.677108
-L 313.542956 122.677108
+     <path d="M 299.18064 133.120233
+L 340.11064 133.120233
+L 340.11064 122.677108
+L 299.18064 122.677108
 z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- zlims[1] -->
-    <g style="fill: var(--color-foreground-primary, #010101)" transform="translate(314.742956 129.998358) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(300.38064 129.998358) scale(0.08 -0.08)">
      <use xlink:href="#grid-DejaVuSansMono-5d"/>
      <use xlink:href="#grid-DejaVuSansMono-4f" transform="translate(60.203125 0)"/>
      <use xlink:href="#grid-DejaVuSansMono-4c" transform="translate(120.40625 0)"/>
@@ -2735,17 +2719,17 @@ z
      <use xlink:href="#grid-DejaVuSansMono-40" transform="translate(421.421875 0)"/>
     </g>
    </g>
-   <g id="grid-text_14">
-    <g id="grid-patch_21">
-     <path d="M 414.205692 96.543188
-L 445.503192 96.543188
-L 445.503192 86.143188
-L 414.205692 86.143188
+   <g id="grid-text_13">
+    <g id="grid-patch_20">
+     <path d="M 414.205692 195.859654
+L 445.503192 195.859654
+L 445.503192 185.459654
+L 414.205692 185.459654
 z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- extent -->
-    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(415.405692 93.421313) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(415.405692 192.737779) scale(0.08 -0.08)">
      <use xlink:href="#grid-DejaVuSansMono-48"/>
      <use xlink:href="#grid-DejaVuSansMono-5b" transform="translate(60.203125 0)"/>
      <use xlink:href="#grid-DejaVuSansMono-57" transform="translate(120.40625 0)"/>
@@ -2754,8 +2738,21 @@ z
      <use xlink:href="#grid-DejaVuSansMono-57" transform="translate(301.015625 0)"/>
     </g>
    </g>
+   <g id="grid-text_14">
+    <!-- zlims[0] -->
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(369.608079 100.09863) scale(0.08 -0.08)">
+     <use xlink:href="#grid-DejaVuSansMono-5d"/>
+     <use xlink:href="#grid-DejaVuSansMono-4f" transform="translate(60.203125 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-4c" transform="translate(120.40625 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-50" transform="translate(180.609375 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-56" transform="translate(240.8125 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-3e" transform="translate(301.015625 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-13" transform="translate(361.21875 0)"/>
+     <use xlink:href="#grid-DejaVuSansMono-40" transform="translate(421.421875 0)"/>
+    </g>
+   </g>
    <g id="grid-text_15">
-    <g id="grid-patch_22">
+    <g id="grid-patch_21">
      <path d="M 296.46911 79.632448
 L 318.158708 44.921841
 L 309.302436 39.387827
@@ -2764,7 +2761,7 @@ z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- rlims[0] -->
-    <g style="fill: var(--color-foreground-primary, #010101)" transform="translate(294.457513 76.960448) rotate(-57.999996) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(294.457513 76.960448) rotate(-57.999996) scale(0.08 -0.08)">
      <use xlink:href="#grid-DejaVuSansMono-55"/>
      <use xlink:href="#grid-DejaVuSansMono-4f" transform="translate(60.203125 0)"/>
      <use xlink:href="#grid-DejaVuSansMono-4c" transform="translate(120.40625 0)"/>
@@ -2776,7 +2773,7 @@ z
     </g>
    </g>
    <g id="grid-text_16">
-    <g id="grid-patch_23">
+    <g id="grid-patch_22">
      <path d="M 253.431261 128.796249
 L 275.120859 94.085642
 L 266.264587 88.551628
@@ -2785,7 +2782,7 @@ z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- rlims[1] -->
-    <g style="fill: var(--color-foreground-primary, #010101)" transform="translate(251.419664 126.124249) rotate(-57.999996) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(251.419664 126.124249) rotate(-57.999996) scale(0.08 -0.08)">
      <use xlink:href="#grid-DejaVuSansMono-55"/>
      <use xlink:href="#grid-DejaVuSansMono-4f" transform="translate(60.203125 0)"/>
      <use xlink:href="#grid-DejaVuSansMono-4c" transform="translate(120.40625 0)"/>
@@ -2797,7 +2794,7 @@ z
     </g>
    </g>
    <g id="grid-text_17">
-    <g id="grid-patch_24">
+    <g id="grid-patch_23">
      <path d="M 368.266749 67.293467
 L 447.726749 67.293467
 L 447.726749 56.892842
@@ -2911,7 +2908,7 @@ z
     </g>
    </g>
    <g id="grid-text_18">
-    <g id="grid-patch_25">
+    <g id="grid-patch_24">
      <path d="M 214.83697 216.295672
 L 321.087361 216.295672
 L 321.087361 206.355242
@@ -2947,7 +2944,7 @@ z
     </g>
    </g>
    <g id="grid-text_19">
-    <g id="grid-patch_26">
+    <g id="grid-patch_25">
      <path d="M 332.566235 216.295672
 L 438.816626 216.295672
 L 438.816626 206.355242

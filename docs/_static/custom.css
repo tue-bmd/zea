@@ -220,9 +220,15 @@ body[data-theme="dark"] {
   margin: 2em 0;
 }
 
+/* On narrow screens the figure scrolls sideways, so that its labels stay readable. */
+.geometry-figure > div[role="img"] {
+  overflow-x: auto;
+}
+
 .geometry-figure svg {
   display: block;
   width: 100%;
+  min-width: 600px;
   height: auto;
 }
 

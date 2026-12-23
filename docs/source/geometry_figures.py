@@ -279,6 +279,7 @@ def draw_probe(theme):
         "aperture_size[0]",
         shift=back + [0, -2.9, 0],
         color="probe",
+        offset=(18, 9),
     )
     panel.dimension(
         elements[5], elements[6], "pitch", shift=back + [0, -0.9, 0], color="probe", offset=(8, 9)
@@ -302,12 +303,12 @@ def draw_probe(theme):
         offset=(27, -14),
     )
     panel.dimension(
-        elements[6] + near + [width / 2, 0, 0],
-        elements[7] + near - [width / 2, 0, 0],
+        elements[0] + near + [width / 2, 0, 0],
+        elements[1] + near - [width / 2, 0, 0],
         "kerf",
         shift=below,
         color="probe",
-        offset=(24, -3),
+        offset=(-6, -10),
     )
     corner = np.array([x_edge, -height / 2, 0])
     panel.dimension(
@@ -352,7 +353,7 @@ def draw_probe(theme):
     panel.text(center, "centre of curvature", "probe", offset=(0, 10), code=False, box=False)
     panel.arrow(center, [0, 0, 0], color="probe", style="<|-|>", lw=0.9)
     panel.text(0.68 * center, "radius of\ncurvature", "probe", code=False)
-    panel.text(geometry[0], "probe_geometry", "probe", offset=(-8, 11), box=False)
+    panel.leader(geometry[-1], "probe_geometry", "probe", offset=(22, 22))
     right.set_xlim(-42, 42)
     right.set_ylim(-20, 48)
     return fig
@@ -420,9 +421,10 @@ def draw_transmit(theme):
             panel.text(focus, "focal point", "transmit", offset=(0, -12), code=False)
             slope = view(focus)
             panel.text(
-                0.45 * focus,
+                0.41 * focus,
                 "focus_distances",
                 "transmit",
+                fontsize=7.5,
                 offset=(9, 4),
                 rotation=np.degrees(np.arctan2(slope[1], slope[0])),
                 box=False,
@@ -433,8 +435,10 @@ def draw_transmit(theme):
                 at=0.0,
                 offset=(-42, -20),
             )
-            arc = foot + 15 * direction(np.pi / 2, azimuth * sweep)
-            panel.angle(arc, "azimuth_angles φ", at=0.3, offset=(50, 8))
+            # Wide enough to start clear of the beam, on the +x direction it is measured from.
+            arc = foot + 18 * direction(np.pi / 2, azimuth * sweep)
+            panel.line(foot, arc[0], color="angle", lw=1.0)
+            panel.angle(arc, "azimuth_angles φ", at=0.0, offset=(44, 3))
         else:
             panel.angle(
                 25 * direction(lateral * sweep),
@@ -452,7 +456,7 @@ def draw_transmit(theme):
                 code=False,
             )
         ax.set_xlim(-34, 46)
-        ax.set_ylim(-66, 12)
+        ax.set_ylim(-66, 16)
 
     # The sign of focus_distances sets the wave type.
     probe = create_probe_geometry(n_el=17, pitch=1.5e-3) * MM
@@ -553,20 +557,20 @@ def draw_grid(theme):
         panel.dots(probe, "probe", size=3)
 
         # Depths along the central ray mean the same for both grids.
-        for z, x, name in [(zlims[0], -5.5, "zlims[0]"), (zlims[1], 5.5, "zlims[1]")]:
-            panel.arrow([x, 0, 0], [x, 0, z], color="ink", style="<|-|>", lw=1.0)
-            panel.line([0, 0, z], [1.3 * x, 0, z], color="ink", lw=0.7)
-        panel.text([-5.5, 0, zlims[0] / 2], "zlims[0]", offset=(-25, 0))
-        panel.text([5.5, 0, 0.38 * zlims[1]], "zlims[1]")
+        for z, x, name in [(zlims[0], 5.5, "zlims[0]"), (zlims[1], -5.5, "zlims[1]")]:
+            panel.arrow([x, 0, 0], [x, 0, z], color="grid", style="<|-|>", lw=1.0)
+            panel.line([0, 0, z], [1.3 * x, 0, z], color="grid", lw=0.7)
+        panel.text([-5.5, 0, 0.38 * zlims[1]], "zlims[1]", "grid")
 
         if grid_type == "cartesian":
+            panel.text([5.5, 0, zlims[0] / 2], "zlims[0]", "grid", offset=(25, 0))
             panel.text(probe[-1], "probe_geometry", "probe", offset=(12, 11), box=False)
             z = zlims[1] + 9
             for x, name, offset in [(x0, "xlims[0]", -1), (x1, "xlims[1]", 1)]:
-                panel.line([x, 0, z1], [x, 0, z + 2], color="ink", lw=0.5, alpha=0.6)
-                panel.arrow([0, 0, z], [x, 0, z], color="ink", lw=1.0)
-                panel.text([x / 2, 0, z], name)
-            panel.line([0, 0, z - 2], [0, 0, z + 2], color="ink", lw=0.7)
+                panel.line([x, 0, z1], [x, 0, z + 2], color="grid", lw=0.5, alpha=0.6)
+                panel.arrow([0, 0, z], [x, 0, z], color="grid", lw=1.0)
+                panel.text([x / 2, 0, z], name, "grid")
+            panel.line([0, 0, z - 2], [0, 0, z + 2], color="grid", lw=0.7)
             panel.text([0, 0, z], "$x = 0$", "muted", offset=(0, -11), code=False, box=False)
             panel.text([x1, 0, z0], "extent", "grid", offset=(20, -4), box=False)
             continue
@@ -579,7 +583,11 @@ def draw_grid(theme):
         panel.line(apex, [0, 0, 0], color="muted", lw=0.8, ls=DASHED)
         box = np.array([[x0, 0, z0], [x1, 0, z0], [x1, 0, z1], [x0, 0, z1], [x0, 0, z0]])
         panel.line(box, color="grid", lw=1.0, ls=DASHED)
-        panel.text([x1, 0, z0], "extent", "grid", offset=(20, 0))
+        panel.text([x1, 0, z1], "extent", "grid", offset=(20, 2))
+        # The sector fills the space next to this arrow, so its label is beside the sector.
+        label = np.array([32, 0, 7.5])
+        panel.line([5.5, 0, zlims[0] / 2], label, color="grid", lw=0.7)
+        panel.text(label, "zlims[0]", "grid", offset=(1, 0), ha="left", box=False)
 
         # Radii are measured along a ray, so draw them next to the first column.
         ray, outward = direction(limits[0]), direction(limits[0] - np.pi / 2)
@@ -588,7 +596,15 @@ def draw_grid(theme):
             (rlims[0], 6, "rlims[0]", 0.5),
             (rlims[1], 14, "rlims[1]", 0.62),
         ]:
-            panel.dimension(apex, apex + r * ray, name, shift=shift * outward, at=at, rotation=tilt)
+            panel.dimension(
+                apex,
+                apex + r * ray,
+                name,
+                shift=shift * outward,
+                color="grid",
+                at=at,
+                rotation=tilt,
+            )
         panel.dimension(
             apex, [0, 0, 0], "distance_to_apex", shift=(30, 0, 0), color="grid", offset=(42, 0)
         )
@@ -639,7 +655,7 @@ def draw_frustum(theme):
     def view(points):
         return project(points, turn=36, tilt=27, distance=420)
 
-    fig, (left, right) = plt.subplots(1, 2, figsize=(7.6, 4.6), gridspec_kw={"wspace": 0.02})
+    fig, (left, right) = plt.subplots(1, 2, figsize=(7.6, 4.6), gridspec_kw={"wspace": 0.26})
     lat, ele, rad = (np.linspace(*limits, 40) for limits in (lateral, elevation, rlims))
 
     # Left: the volume as a solid, with only the three faces the viewer can see.
@@ -683,7 +699,7 @@ def draw_frustum(theme):
     panel.text([box[0, 1], box[1, 1], box[2, 1]], "extent", "grid", offset=(0, -10))
     for r, shift, name, where in [(rlims[0], 9, "rlims[0]", 0.5), (rlims[1], 24, "rlims[1]", 0.6)]:
         edge = at(r, lateral[1], elevation[0])
-        panel.dimension(apex, edge, name, shift=(shift, -shift, 0), at=where)
+        panel.dimension(apex, edge, name, shift=(shift, -shift, 0), color="grid", at=where)
 
     # Right: the two planes through the apex in which the angles are measured.
     panel = Panel(right, view, theme, "Angles")
@@ -709,12 +725,12 @@ def draw_frustum(theme):
 
     sweep = np.linspace(0, 1, 40)
     radius = rlims[0] + 0.5 * np.ptp(rlims)
-    for i, offset in enumerate([(-36, 27), (62, -9)]):
+    for i, offset in enumerate([(-59, 13), (62, -9)]):
         arc = at(radius, lateral[i] * sweep)
         panel.angle(
             arc, f"lateral_angle_limits[{i}]", at=1.0, offset=offset, fontsize=7.5, box=False
         )
-    for i, offset in enumerate([(62, 48), (-44, -44)]):
+    for i, offset in enumerate([(62, 48), (-48, -44)]):
         arc = at(radius, 0.0, elevation[i] * sweep)
         # The far half is behind the x-z plane, so its arc is dashed.
         if i == 0:
