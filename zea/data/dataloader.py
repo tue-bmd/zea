@@ -52,6 +52,12 @@ from zea.data.metadata import (
     slice_metadata,
 )
 from zea.data.spec import dim_names_for_key
+from zea.data.workers import (
+    WORKER_NUM_THREADS,
+    WORKER_PREFETCH_BUFFER_SIZE,
+    prefetch_in_workers,
+    worker_index,
+)
 from zea.func.tensor import translate
 from zea.utils import canonicalize_axis, map_negative_indices
 
@@ -412,6 +418,56 @@ def _missing_metadata_error(metadata_gaps: dict, n_files: int) -> KeyError:
     )
 
 
+def _hashable(value):
+    """``value`` as a dict key; ``slice`` is only hashable from Python 3.12, a list never."""
+    if isinstance(value, slice):
+        return ("slice", value.start, value.stop, value.step)
+    if isinstance(value, list):
+        return ("list", *value)
+    return value
+
+
+def _encode_indices(indices: list) -> tuple | list:
+    """Encode the ``(file, key, selection)`` index table for pickling.
+
+    A table of hundreds of thousands of tuples of slices takes seconds to pickle, and
+    grain pickles it once per worker process. Each column (file, key and every axis of
+    the selection) holds few distinct values, so the table becomes one lookup list per
+    column plus an int32 array of codes, which pickles in milliseconds. Tables whose
+    selections differ in length are returned unchanged.
+
+    Args:
+        indices (list): Entries ``(file_name, key, selection)``.
+
+    Returns:
+        tuple | list: ``(columns, codes)``, or ``indices`` itself if not encodable.
+    """
+    if not indices or len({len(selection) for _, _, selection in indices}) != 1:
+        return indices
+    n_columns = 2 + len(indices[0][2])
+    lookups = [{} for _ in range(n_columns)]
+    columns = [[] for _ in range(n_columns)]
+    codes = np.empty((len(indices), n_columns), np.int32)
+    for i, (file_name, key, selection) in enumerate(indices):
+        for j, value in enumerate((file_name, key, *selection)):
+            code = lookups[j].setdefault(_hashable(value), len(columns[j]))
+            if code == len(columns[j]):
+                columns[j].append(value)
+            codes[i, j] = code
+    return columns, codes
+
+
+def _decode_indices(encoded: tuple | list) -> list:
+    """Rebuild the index table encoded by :func:`_encode_indices`."""
+    if isinstance(encoded, list):
+        return encoded
+    (files, keys, *axes), codes = encoded
+    return [
+        (files[row[0]], keys[row[1]], tuple(axis[c] for axis, c in zip(axes, row[2:])))
+        for row in codes.tolist()
+    ]
+
+
 def _resized_shape(resizer: "Resizer", shape: tuple) -> tuple:
     """The shape ``resizer`` produces for ``shape``, asked of the resizer itself.
 
@@ -511,30 +567,53 @@ def _metadata_batch_error(conflicts: dict, batch_size: int) -> ValueError:
     )
 
 
-def _build_once(fn: Callable) -> Callable:
-    """Make the first call to an unbuilt Keras layer safe from several threads.
+def _seed_states(layer: keras.layers.Layer) -> list:
+    """The variables holding the random state of ``layer`` and the layers inside it."""
+    return [v for v in layer.variables if v.name == "seed_generator_state"]
 
-    Grain maps batches in parallel threads, but Keras builds a layer on its first
-    call without a lock: an unbuilt ``keras.Sequential`` called from two threads at
-    once adds two ``InputLayer`` objects and then fails. Calls wait for each other
-    until one has returned, after which they run in parallel as before.
+
+class _MappedLayer:
+    """A Keras layer that several threads and worker processes can call.
+
+    Threads: Keras builds a layer on its first call without a lock, so an unbuilt
+    ``keras.Sequential`` called from two threads at once adds two ``InputLayer`` objects
+    and then fails. Calls wait for each other until one has returned, after which they
+    run in parallel.
+
+    Processes: the lock is dropped when pickling. Keras does not restore the random state
+    of a layer, so workers would all repeat the same augmentations (fixed ``seed``) or
+    draw irreproducible ones (no ``seed``). The state is sent along, and every worker
+    offsets the seed by its index.
     """
-    if not isinstance(fn, keras.layers.Layer) or fn.built:
-        return fn
-    lock = threading.Lock()
-    done = False
 
-    def call(x):
-        nonlocal done
-        if not done:
-            with lock:
-                if not done:
-                    out = fn(x)
-                    done = True
+    def __init__(self, layer: keras.layers.Layer):
+        self.layer = layer
+        self._lock = threading.Lock()
+        self._done = layer.built
+
+    def __call__(self, x):
+        if not self._done:
+            with self._lock:
+                if not self._done:
+                    out = self.layer(x)
+                    self._done = True
                     return out
-        return fn(x)
+        return self.layer(x)
 
-    return call
+    def __getstate__(self) -> dict:
+        seeds = [ops.convert_to_numpy(v).tolist() for v in _seed_states(self.layer)]
+        return {"layer": self.layer, "seeds": seeds}
+
+    def __setstate__(self, state: dict):
+        self.__init__(state["layer"])
+        offset = worker_index() or 0
+        for variable, (seed, counter) in zip(_seed_states(self.layer), state["seeds"]):
+            variable.assign(np.array([(seed + offset) % 2**31, counter], variable.dtype))
+
+
+def _shareable(fn: Callable) -> Callable:
+    """Wrap ``fn`` in :class:`_MappedLayer` if it is a Keras layer."""
+    return _MappedLayer(fn) if isinstance(fn, keras.layers.Layer) else fn
 
 
 class H5DataSource:
@@ -859,6 +938,32 @@ class H5DataSource:
         dummy = np.broadcast_to(np.zeros((), np.uint8), file_shape)[selection]
         return tuple(np.shape(self._place_frames(dummy)))
 
+    def __getstate__(self) -> dict:
+        """Drop locks and open file handles so the source can be sent to worker processes.
+
+        Grain's ``mp_prefetch`` pickles the dataset into each worker. Handles would not
+        survive the trip anyway, so every process reopens its own lazily. The index
+        table is sent encoded (see :func:`_encode_indices`), and the encoding is cached
+        because grain pickles the source once per worker, serially.
+        """
+        state = self.__dict__.copy()
+        for name in ("_metadata_lock", "_local", "_all_caches", "_all_caches_lock"):
+            state.pop(name, None)
+        cached = state.pop("_encoded_indices_cache", None)
+        if cached is None or cached[0] is not self.indices:
+            cached = (self.indices, _encode_indices(self.indices))
+            self._encoded_indices_cache = cached
+        state["indices"] = cached[1]
+        return state
+
+    def __setstate__(self, state: dict):
+        self.__dict__.update(state)
+        self.indices = _decode_indices(self.indices)
+        self._metadata_lock = threading.Lock()
+        self._local = threading.local()
+        self._all_caches = set()
+        self._all_caches_lock = threading.Lock()
+
     def __len__(self) -> int:
         return len(self.indices)
 
@@ -1121,14 +1226,27 @@ class Dataloader:
             Must satisfy ``0 <= shard_index < num_shards``.
         num_shards: Total number of shards for distributed loading.
             Sharding happens before downstream transforms. Default is ``1``.
-        num_threads: Number of Grain read threads (``0`` means main thread only).
-            Default is ``16``.
+        num_threads: Number of Grain read threads (``0`` means main thread only), per worker
+            process if ``num_workers > 0``. Default is ``None``: ``16``, or ``2`` with workers.
         prefetch_buffer_size: How many elements the Grain buffer holds, per Python process
             (not per thread). An element here is whatever this loader yields, so with a
             ``batch_size`` it counts *batches*: ``prefetch_buffer_size=500,
             batch_size=16`` keeps up to 8000 examples in RAM.
-            Useful when reading from a distributed file system. Default is ``500``.
+            Useful when reading from a distributed file system. Default is ``None``: ``500``,
+            or ``4`` per worker process if ``num_workers > 0``.
             Set to ``0`` to disable prefetching and read sequentially instead.
+        num_workers: Number of processes to load the data in. Default is ``0``: load with
+            threads in this process. Try workers if your training step has to wait for data
+            and you train for long enough to earn back the several seconds they take to start.
+            They restart whenever you iterate the loader, so to train for several epochs prefer
+            one iterator with ``dataset_repetitions``. Every worker keeps its own ``cache``.
+            Batches travel through shared memory, which Docker limits to 64 MB; raise it with
+            ``docker run --shm-size=8g``. Your script needs an ``if __name__ == "__main__":``
+            guard; see :func:`zea.data.prefetch_in_workers`.
+        worker_backend: Keras backend that the workers use to resize and augment, on the CPU.
+            Default is ``None``: the current backend, or ``"numpy"`` if that is ``"jax"``,
+            which is slow in workers. Set it if your ``augmentation`` needs a specific backend.
+            Batches are converted to tensors of the backend of this process either way.
         reshuffle_each_epoch: Whether to reshuffle the dataset after each epoch.
             Default is ``True``. For evaluation it might be useful to set this to
             ``False``. Or when you want to use a persistent iterator between epochs, using
@@ -1285,8 +1403,10 @@ class Dataloader:
         lazy: bool = True,
         shard_index: int | None = None,
         num_shards: int = 1,
-        num_threads: int = 16,
-        prefetch_buffer_size: int = 500,
+        num_threads: int | None = None,
+        prefetch_buffer_size: int | None = None,
+        num_workers: int = 0,
+        worker_backend: str | None = None,
         reshuffle_each_epoch: bool = True,
         convert_to_tensor: bool = True,
         axis_selections: dict | None = None,
@@ -1306,6 +1426,8 @@ class Dataloader:
         if num_shards > 1:
             assert shard_index is not None, "shard_index must be specified"
             assert 0 <= shard_index < num_shards
+        if num_workers < 0:
+            raise ValueError(f"num_workers must be 0 or more, got {num_workers}.")
 
         resize_kwargs = resize_kwargs or {}
 
@@ -1313,8 +1435,14 @@ class Dataloader:
         self.batch_size = batch_size
         self.return_metadata = normalize_metadata_paths(return_metadata)
         self.returns_metadata = self.return_metadata is not None
+        if num_threads is None:
+            num_threads = WORKER_NUM_THREADS if num_workers else 16
+        if prefetch_buffer_size is None:
+            prefetch_buffer_size = WORKER_PREFETCH_BUFFER_SIZE if num_workers else 500
         self.num_threads = num_threads
         self.prefetch_buffer_size = prefetch_buffer_size
+        self.num_workers = num_workers
+        self.worker_backend = worker_backend
         self._shuffle = shuffle
         self.reshuffle_each_epoch = reshuffle_each_epoch
 
@@ -1434,18 +1562,21 @@ class Dataloader:
                 # The final batch is short, so no single size describes axis 0.
                 self._shape = (None, *sample_shape)
 
+    def _ds_map(self, ds, fn):
+        """Map ``fn`` over the data of ``ds`` on the CPU, passing metadata through."""
+
+        def on_cpu(x):
+            with keras.device("cpu"):
+                return fn(x)
+
+        if self.returns_metadata:
+            return ds.map(lambda item: (on_cpu(item[0]), item[1]))
+        return ds.map(on_cpu)
+
     def _build_pipeline(self, seed: int):
         """Build the Grain MapDataset pipeline with the given seed."""
         cfg = self._pipeline_cfg
-
-        def _ds_map(ds, fn):
-            def on_cpu(x, _fn=fn):
-                with keras.device("cpu"):
-                    return _fn(x)
-
-            if self.returns_metadata:
-                return ds.map(lambda item: (on_cpu(item[0]), item[1]))
-            return ds.map(on_cpu)
+        _ds_map = self._ds_map
 
         ds = grain.MapDataset.source(self.source)
 
@@ -1469,7 +1600,7 @@ class Dataloader:
             ds = _ds_map(ds, lambda x, _r=_ir: Dataloader._assert_image_range(x, _r))
 
         if cfg["resizer"] is not None:
-            ds = _ds_map(ds, cfg["resizer"])
+            ds = _ds_map(ds, _shareable(cfg["resizer"]))
             ds = _ds_map(ds, ops.convert_to_numpy)
 
         if cfg["dataset_repetitions"] is not None:
@@ -1489,7 +1620,10 @@ class Dataloader:
             ds = _ds_map(ds, lambda x, _a=_ir, _b=_nr: Dataloader._normalize(x, _a, _b))
 
         if cfg["augmentation"] is not None:
-            ds = _ds_map(ds, _build_once(cfg["augmentation"]))
+            ds = _ds_map(ds, _shareable(cfg["augmentation"]))
+
+        # Workers stop here: tensors are made in the main process, on its own backend.
+        self._unconverted_dataset = ds
 
         if cfg["convert_to_tensor"]:
             ds = _ds_map(ds, ops.convert_to_tensor)
@@ -1498,7 +1632,11 @@ class Dataloader:
 
     @property
     def dataset(self):
-        """The underlying ``grain.MapDataset``."""
+        """The underlying ``grain.MapDataset``, which runs in this process.
+
+        ``num_workers`` only applies when iterating the loader. To run a pipeline built on
+        top of this dataset in workers, use :func:`zea.data.prefetch_in_workers`.
+        """
         return self._map_dataset
 
     @property
@@ -1538,7 +1676,19 @@ class Dataloader:
 
         This is called automatically when you iterate, but you can call
         it explicitly if you want to hold onto the ``IterDataset`` object.
+        With ``num_workers > 0`` the pipeline runs in worker processes.
         """
+        if self.num_workers > 0:
+            ds = prefetch_in_workers(
+                self._unconverted_dataset,
+                self.num_workers,
+                worker_backend=self.worker_backend,
+                num_threads=self.num_threads,
+                prefetch_buffer_size=self.prefetch_buffer_size,
+            )
+            if self._pipeline_cfg["convert_to_tensor"]:
+                ds = self._ds_map(ds, ops.convert_to_tensor)
+            return ds
 
         return self._map_dataset.to_iter_dataset(
             grain.ReadOptions(
@@ -1569,7 +1719,8 @@ class Dataloader:
             f"Dataloader(n_samples={len(self.source)}, "
             f"batch_size={self.batch_size}, "
             f"key='{self.source.key}', "
-            f"threads={self.num_threads})"
+            f"threads={self.num_threads}, "
+            f"workers={self.num_workers})"
         )
 
     @staticmethod

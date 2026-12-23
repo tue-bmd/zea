@@ -9193,6 +9193,7 @@ name = "zea"
 version = "0.2.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cloudpickle" },
     { name = "decorator" },
     { name = "fsspec", extra = ["http"] },
     { name = "grain" },
@@ -9341,10 +9342,11 @@ torch-gpu = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cloudpickle", specifier = ">=3.1.1" },
     { name = "decorator", specifier = ">=5" },
     { name = "fsspec", extras = ["http"] },
     { name = "gradio", marker = "extra == 'app'", specifier = ">=6.0" },
-    { name = "grain", specifier = ">=0.2.8" },
+    { name = "grain", specifier = ">=0.2.18" },
     { name = "h5py", specifier = ">=3.11" },
     { name = "hdf5plugin", specifier = ">=4.4" },
     { name = "huggingface-hub", specifier = ">=2.0" },
