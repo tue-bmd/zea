@@ -42,8 +42,8 @@ along the array (lateral), ``y`` across it (elevation) and ``+z`` points into th
 - ``probe_geometry`` holds the element centres ``(x, y, z)``, and
   :attr:`~zea.Parameters.aperture_size` is the distance between the outermost centres along
   each axis.
-- ``pitch`` and ``kerf`` are derived by :class:`~zea.Probe` from ``probe_geometry`` and
-  ``element_width``, for flat arrays with evenly spaced elements.
+- ``pitch`` is the distance between the centres of neighbouring elements, and ``kerf`` the
+  gap between them: ``pitch - element_width``.
 - For a curved array the middle of the array is at the origin and the other elements curve
   back toward ``-z``.
 - Element normals (:func:`~zea.beamform.compute_element_normals`) are the axes of the receive
@@ -165,10 +165,8 @@ lie above ``zlims[0]``, because the corners of the inner arc are shallower than 
 ray.
 
 The rays of a polar grid fan out from its apex at ``(0, 0, -distance_to_apex)``. Radii are
-measured from there, while depth is measured from the array. By default
-:attr:`~zea.Parameters.distance_to_apex` is the radius of curvature for a curved array and 0
-for a flat array. The transmits are not taken into account, so set it yourself when the beams
-of a flat array meet in a virtual apex behind it.
+measured from there, while depth is measured from the array. See
+:attr:`~zea.Parameters.distance_to_apex` for its default.
 
 The shape of :attr:`~zea.Parameters.grid` is ``(grid_size_z, grid_size_x, 3)``, with depth
 first, while each position is ``(x, y, z)``. Setting ``ylims`` and ``grid_size_y`` makes a
