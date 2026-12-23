@@ -2334,6 +2334,11 @@ def test_predicted_sample_shape_matches_pipeline(tmp_path, kwargs):
             ("b.hdf5", "data/image", (slice(3, 6, 1), slice(None, 12), 0)),
             ("a.hdf5", "data/image", (slice(3, 6, 1), slice(None, 10), 2)),
         ],
+        [
+            ("a.hdf5", "data/image", (slice(0, 3, 1), [0, 2])),
+            ("b.hdf5", "data/image", (slice(0, 3, 1), [0, 2])),
+            ("b.hdf5", "data/image", (slice(3, 6, 1), [1])),
+        ],
         [],
         # Selections of different lengths are kept as they are.
         [("a.hdf5", "k", (slice(0, 3),)), ("b.hdf5", "k", (slice(0, 3), 1))],
@@ -2421,6 +2426,34 @@ def test_prefetch_in_workers_explains_full_shared_memory():
     dataset = grain.MapDataset.range(4).map(lambda _: os.kill(os.getpid(), signal.SIGBUS))
     with pytest.raises(RuntimeError, match="shared memory is full.*--shm-size"):
         list(prefetch_in_workers(dataset, num_workers=1))
+
+
+@pytest.mark.parametrize("exhausted", [True, False])
+def test_prefetch_in_workers_restores_state(monkeypatch, exhausted):
+    """Workers that start after restoring a checkpoint get the worker environment too."""
+    monkeypatch.setenv("OMP_NUM_THREADS", "3")
+    dataset = grain.MapDataset.range(6).map(lambda i: (i, int(os.environ["OMP_NUM_THREADS"])))
+    dataset = prefetch_in_workers(dataset, num_workers=2)
+    iterator = iter(dataset)
+    next(iterator)
+    state = iterator.get_state()
+    if exhausted:
+        assert len(list(iterator)) == 5
+    else:
+        iterator.close()
+        iterator = iter(dataset)
+    iterator.set_state(state)
+    assert list(iterator) == [(i, 1) for i in range(1, 6)]
+    assert os.environ["OMP_NUM_THREADS"] == "3"
+
+
+def test_prefetch_in_workers_start_timeout(monkeypatch):
+    """Workers that do not start in time raise an error, and the environment is restored."""
+    monkeypatch.setattr("zea.data.workers._START_TIMEOUT_S", -1)
+    environment = dict(os.environ)
+    with pytest.raises(RuntimeError, match="of 2 data loading workers started"):
+        iter(prefetch_in_workers(grain.MapDataset.range(4), num_workers=2))
+    assert dict(os.environ) == environment
 
 
 def test_prefetch_in_workers_stops_early():

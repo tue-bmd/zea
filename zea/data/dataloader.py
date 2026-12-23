@@ -419,8 +419,12 @@ def _missing_metadata_error(metadata_gaps: dict, n_files: int) -> KeyError:
 
 
 def _hashable(value):
-    """``value`` as a dict key; ``slice`` is only hashable from Python 3.12."""
-    return ("slice", value.start, value.stop, value.step) if isinstance(value, slice) else value
+    """``value`` as a dict key; ``slice`` is only hashable from Python 3.12, a list never."""
+    if isinstance(value, slice):
+        return ("slice", value.start, value.stop, value.step)
+    if isinstance(value, list):
+        return ("list", *value)
+    return value
 
 
 def _encode_indices(indices: list) -> tuple | list:

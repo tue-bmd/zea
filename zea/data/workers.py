@@ -112,11 +112,26 @@ def _grain_workers() -> set[int | None]:
 
 
 class _WorkerIterator(grain.DatasetIterator):
-    """Explain the error when a worker is killed because shared memory is full."""
+    """Restart workers in their own environment, and explain it when shared memory is full."""
+
+    def __init__(self, parent: grain.DatasetIterator, num_workers: int, backend: str):
+        super().__init__(parent)
+        self._num_workers = num_workers
+        self._backend = backend
+        self._may_start_workers = 0
+
+    def _next(self):
+        if not self._may_start_workers:
+            return next(self._parent)
+        # Returns once the worker whose turn it is has started and yielded an element.
+        with _worker_environment(self._backend):
+            element = next(self._parent)
+        self._may_start_workers -= 1
+        return element
 
     def __next__(self):
         try:
-            return next(self._parent)
+            return self._next()
         except RuntimeError as error:
             # Writing to full shared memory kills the worker, so it cannot raise an error itself.
             if f"exit code {-signal.SIGBUS}." not in str(error):
@@ -135,6 +150,8 @@ class _WorkerIterator(grain.DatasetIterator):
 
     def set_state(self, state):
         self._parent.set_state(state)
+        # Grain now starts missing workers when it is their turn, one per element.
+        self._may_start_workers = self._num_workers
 
 
 class _WorkerIterDataset(grain.IterDataset):
@@ -154,14 +171,21 @@ class _WorkerIterDataset(grain.IterDataset):
             running = _grain_workers()
             iterator.start_prefetch()
             # Grain starts the workers from background threads too, so wait for them before
-            # restoring the environment. If one cannot start, iterating raises the error.
+            # restoring the environment. Count workers that already stopped as started:
+            # iterating raises their error.
+            started = set()
             deadline = time.monotonic() + _START_TIMEOUT_S
-            while len(_grain_workers() - running) < self._num_workers:
+            while len(started := started | (_grain_workers() - running)) < self._num_workers:
                 if time.monotonic() > deadline:
-                    log.warning("Not all data loading workers have started.")
-                    break
+                    # A worker that starts later would not get the right environment.
+                    iterator.close()
+                    raise RuntimeError(
+                        f"Only {len(started)} of {self._num_workers} data loading workers "
+                        f"started within {_START_TIMEOUT_S} s. Look for errors of the workers "
+                        "in the output above, or use fewer workers."
+                    )
                 time.sleep(0.01)
-        return _WorkerIterator(iterator)
+        return _WorkerIterator(iterator, self._num_workers, self._backend)
 
 
 def prefetch_in_workers(
@@ -172,7 +196,9 @@ def prefetch_in_workers(
     num_threads: int = WORKER_NUM_THREADS,
     prefetch_buffer_size: int = WORKER_PREFETCH_BUFFER_SIZE,
 ) -> grain.IterDataset:
-    """Run a Grain pipeline in worker processes, keeping the order of its elements.
+    """Run a Grain pipeline in worker processes.
+
+    The elements of a ``grain.MapDataset`` keep their order.
 
     Threads share Python's interpreter lock and h5py's read lock, processes do not. This
     helps when loading is slower than the training step and takes CPU time (decompressing,
@@ -196,6 +222,12 @@ def prefetch_in_workers(
 
     .. note::
 
+        Workers divide the elements of the last ``grain.MapDataset`` in the pipeline. Batching
+        or filtering a ``grain.IterDataset`` happens per worker, so the result then depends on
+        ``num_workers``. Do that on the ``grain.MapDataset``, or after this function, instead.
+
+    .. note::
+
         Each worker has its own copy of the pipeline, so a Keras layer with a fixed ``seed``
         that you map yourself draws the same random numbers in every worker. The
         ``augmentation`` of a :class:`zea.Dataloader` does not have this problem.
@@ -211,7 +243,7 @@ def prefetch_in_workers(
             a ``grain.MapDataset``.
 
     Returns:
-        grain.IterDataset: Yields the elements of ``dataset``.
+        grain.IterDataset: Yields the elements of ``dataset``, see the note on batching.
 
     Example:
         .. code-block:: python
