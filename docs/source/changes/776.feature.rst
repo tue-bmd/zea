@@ -1,0 +1,1 @@
+- :class:`zea.Dataloader` can load data in worker processes with ``num_workers``, which speeds up training that waits for data (:gh:`776` by :user:`wesselvannierop`)
