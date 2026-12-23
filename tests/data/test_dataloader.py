@@ -5,7 +5,9 @@ import hashlib
 import multiprocessing
 import os
 import pickle
+import signal
 import threading
+import time
 from pathlib import Path
 
 import cloudpickle
@@ -2412,6 +2414,23 @@ def test_prefetch_in_workers_releases_shared_memory():
     for batch, item in zip(batches, data):
         assert type(batch["x"]) is np.ndarray and batch["x"].flags.owndata
         np.testing.assert_array_equal(batch["x"], item["x"])
+
+
+def test_prefetch_in_workers_explains_full_shared_memory():
+    """Full shared memory kills a worker with SIGBUS, which is reported as such."""
+    dataset = grain.MapDataset.range(4).map(lambda _: os.kill(os.getpid(), signal.SIGBUS))
+    with pytest.raises(RuntimeError, match="shared memory is full.*--shm-size"):
+        list(prefetch_in_workers(dataset, num_workers=1))
+
+
+def test_prefetch_in_workers_stops_early():
+    """Abandoning the iterator does not wait for Grain to time out on blocked workers."""
+    dataset = grain.MapDataset.source(range(1000)).map(lambda i: np.full((4 << 20,), i, np.uint8))
+    iterator = iter(prefetch_in_workers(dataset, num_workers=2))
+    next(iterator)
+    start = time.monotonic()
+    iterator.close()
+    assert time.monotonic() - start < 10  # Grain gives up on a worker after 25 s
 
 
 def test_num_workers_negative(tmp_path):

@@ -1236,8 +1236,9 @@ class Dataloader:
             and you train for long enough to earn back the several seconds they take to start.
             They restart whenever you iterate the loader, so to train for several epochs prefer
             one iterator with ``dataset_repetitions``. Every worker keeps its own ``cache``.
-            Your script needs an ``if __name__ == "__main__":`` guard; see
-            :func:`zea.data.prefetch_in_workers` for this and for shared memory in Docker.
+            Batches travel through shared memory, which Docker limits to 64 MB; raise it with
+            ``docker run --shm-size=8g``. Your script needs an ``if __name__ == "__main__":``
+            guard; see :func:`zea.data.prefetch_in_workers`.
         worker_backend: Keras backend that the workers use to resize and augment, on the CPU.
             Default is ``None``: the current backend, or ``"numpy"`` if that is ``"jax"``,
             which is slow in workers. Set it if your ``augmentation`` needs a specific backend.

@@ -8,6 +8,8 @@ mix of several dataloaders.
 import functools
 import multiprocessing
 import os
+import shutil
+import signal
 import threading
 import time
 from contextlib import contextmanager
@@ -109,6 +111,32 @@ def _grain_workers() -> set[int | None]:
     }
 
 
+class _WorkerIterator(grain.DatasetIterator):
+    """Explain the error when a worker is killed because shared memory is full."""
+
+    def __next__(self):
+        try:
+            return next(self._parent)
+        except RuntimeError as error:
+            # Writing to full shared memory kills the worker, so it cannot raise an error itself.
+            if f"exit code {-signal.SIGBUS}." not in str(error):
+                raise
+            size = shutil.disk_usage("/dev/shm").total / 2**20
+            raise RuntimeError(
+                "A data loading worker was killed (SIGBUS), most likely because shared memory "
+                f"is full: /dev/shm is {size:.0f} MB. In Docker, raise the limit with "
+                "`docker run --shm-size=8g`, or add that option to `runArgs` in "
+                "devcontainer.json. Otherwise use fewer workers, smaller batches, or "
+                "num_workers=0."
+            ) from error
+
+    def get_state(self):
+        return self._parent.get_state()
+
+    def set_state(self, state):
+        self._parent.set_state(state)
+
+
 class _WorkerIterDataset(grain.IterDataset):
     """Start the workers of an ``mp_prefetch`` dataset in their own environment."""
 
@@ -133,7 +161,7 @@ class _WorkerIterDataset(grain.IterDataset):
                     log.warning("Not all data loading workers have started.")
                     break
                 time.sleep(0.01)
-        return iterator
+        return _WorkerIterator(iterator)
 
 
 def prefetch_in_workers(
@@ -163,7 +191,7 @@ def prefetch_in_workers(
     .. note::
 
         Batches travel through shared memory, up to about four per worker at a time. Docker
-        limits that to 64 MB, and workers that run out are killed with exit code -7. Raise it
+        limits that to 64 MB, and iterating raises an error when it is full. Raise the limit
         with ``docker run --shm-size=8g``.
 
     .. note::
