@@ -1929,12 +1929,12 @@ L 448.284957 126.259865
 " style="fill: none; stroke-dasharray: 3.2,2.4; stroke-dashoffset: 0; stroke: var(--color-foreground-muted, #6b6f76); stroke-width: 0.8"/>
    </g>
    <g id="probe-line2d_25">
-    <path d="M 388.580112 56.018873
+    <path d="M 388.580112 56.018872
 L 345.335438 111.369529
 " style="fill: none; stroke-dasharray: 3.2,2.4; stroke-dashoffset: 0; stroke: var(--color-foreground-muted, #6b6f76); stroke-width: 0.8"/>
    </g>
    <g id="probe-line2d_26">
-    <path d="M 388.580112 56.018873
+    <path d="M 388.580112 56.018872
 L 431.824786 111.369529
 " style="fill: none; stroke-dasharray: 3.2,2.4; stroke-dashoffset: 0; stroke: var(--color-foreground-muted, #6b6f76); stroke-width: 0.8"/>
    </g>
@@ -1994,7 +1994,7 @@ z
    </g>
    <g id="probe-line2d_29">
     <defs>
-     <path id="probe-mb2586acded" d="M 0 2.5
+     <path id="probe-m7175ca9216" d="M 0 2.5
 C 0.663008 2.5 1.29895 2.236584 1.767767 1.767767
 C 2.236584 1.29895 2.5 0.663008 2.5 0
 C 2.5 -0.663008 2.236584 -1.29895 1.767767 -1.767767
@@ -2007,7 +2007,7 @@ z
 "/>
     </defs>
     <g>
-     <use xlink:href="#probe-mb2586acded" x="388.580112" y="56.018873" style="fill: var(--color-foreground-primary, #010101)"/>
+     <use xlink:href="#probe-m7175ca9216" x="388.580112" y="56.018872" style="fill: var(--geometry-probe, #b84a00)"/>
     </g>
    </g>
    <g id="probe-patch_36">
@@ -2111,12 +2111,12 @@ z
 " style="fill: var(--color-foreground-primary, #010101); stroke: var(--color-foreground-primary, #010101); stroke-width: 1.4; stroke-linecap: round"/>
    </g>
    <g id="probe-patch_46">
-    <path d="M 388.580112 57.025104
+    <path d="M 388.580112 57.025103
 Q 388.580112 91.139369 388.580112 125.253635
 " style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
-    <path d="M 386.780112 60.625104
-L 388.580112 57.025104
-L 390.380112 60.625104
+    <path d="M 386.780112 60.625103
+L 388.580112 57.025103
+L 390.380112 60.625103
 z
 " style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 390.380112 121.653635
@@ -2323,22 +2323,9 @@ z
     </g>
    </g>
    <g id="probe-text_20">
-    <!-- apex (centre of curvature) -->
-    <g style="fill: var(--color-foreground-primary, #010101)" transform="translate(335.940737 48.097311) scale(0.08 -0.08)">
+    <!-- centre of curvature -->
+    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(350.082612 48.09731) scale(0.08 -0.08)">
      <defs>
-      <path id="probe-DejaVuSans-b" d="M 1984 4856
-Q 1566 4138 1362 3434
-Q 1159 2731 1159 2009
-Q 1159 1288 1364 580
-Q 1569 -128 1984 -844
-L 1484 -844
-Q 1016 -109 783 600
-Q 550 1309 550 2009
-Q 550 2706 781 3412
-Q 1013 4119 1484 4856
-L 1984 4856
-z
-" transform="scale(0.015625)"/>
       <path id="probe-DejaVuSans-46" d="M 3122 3366
 L 3122 2828
 Q 2878 2963 2633 3030
@@ -2403,92 +2390,60 @@ M 1991 3584
 L 1991 3584
 z
 " transform="scale(0.015625)"/>
-      <path id="probe-DejaVuSans-c" d="M 513 4856
-L 1013 4856
-Q 1481 4119 1714 3412
-Q 1947 2706 1947 2009
-Q 1947 1309 1714 600
-Q 1481 -109 1013 -844
-L 513 -844
-Q 928 -128 1133 580
-Q 1338 1288 1338 2009
-Q 1338 2731 1133 3434
-Q 928 4138 513 4856
-z
-" transform="scale(0.015625)"/>
      </defs>
-     <use xlink:href="#probe-DejaVuSans-44"/>
-     <use xlink:href="#probe-DejaVuSans-53" transform="translate(61.28125 0)"/>
-     <use xlink:href="#probe-DejaVuSans-48" transform="translate(124.765625 0)"/>
-     <use xlink:href="#probe-DejaVuSans-5b" transform="translate(184.546875 0)"/>
-     <use xlink:href="#probe-DejaVuSans-3" transform="translate(243.734375 0)"/>
-     <use xlink:href="#probe-DejaVuSans-b" transform="translate(275.515625 0)"/>
-     <use xlink:href="#probe-DejaVuSans-46" transform="translate(314.53125 0)"/>
-     <use xlink:href="#probe-DejaVuSans-48" transform="translate(369.515625 0)"/>
-     <use xlink:href="#probe-DejaVuSans-51" transform="translate(431.046875 0)"/>
-     <use xlink:href="#probe-DejaVuSans-57" transform="translate(494.421875 0)"/>
-     <use xlink:href="#probe-DejaVuSans-55" transform="translate(533.625 0)"/>
-     <use xlink:href="#probe-DejaVuSans-48" transform="translate(572.53125 0)"/>
-     <use xlink:href="#probe-DejaVuSans-3" transform="translate(634.0625 0)"/>
-     <use xlink:href="#probe-DejaVuSans-52" transform="translate(665.84375 0)"/>
-     <use xlink:href="#probe-DejaVuSans-49" transform="translate(727.03125 0)"/>
-     <use xlink:href="#probe-DejaVuSans-3" transform="translate(762.234375 0)"/>
-     <use xlink:href="#probe-DejaVuSans-46" transform="translate(794.015625 0)"/>
-     <use xlink:href="#probe-DejaVuSans-58" transform="translate(849 0)"/>
-     <use xlink:href="#probe-DejaVuSans-55" transform="translate(912.375 0)"/>
-     <use xlink:href="#probe-DejaVuSans-59" transform="translate(953.484375 0)"/>
-     <use xlink:href="#probe-DejaVuSans-44" transform="translate(1012.671875 0)"/>
-     <use xlink:href="#probe-DejaVuSans-57" transform="translate(1073.953125 0)"/>
-     <use xlink:href="#probe-DejaVuSans-58" transform="translate(1113.15625 0)"/>
-     <use xlink:href="#probe-DejaVuSans-55" transform="translate(1176.53125 0)"/>
-     <use xlink:href="#probe-DejaVuSans-48" transform="translate(1215.4375 0)"/>
-     <use xlink:href="#probe-DejaVuSans-c" transform="translate(1276.96875 0)"/>
+     <use xlink:href="#probe-DejaVuSans-46"/>
+     <use xlink:href="#probe-DejaVuSans-48" transform="translate(54.984375 0)"/>
+     <use xlink:href="#probe-DejaVuSans-51" transform="translate(116.515625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-57" transform="translate(179.890625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-55" transform="translate(219.09375 0)"/>
+     <use xlink:href="#probe-DejaVuSans-48" transform="translate(258 0)"/>
+     <use xlink:href="#probe-DejaVuSans-3" transform="translate(319.53125 0)"/>
+     <use xlink:href="#probe-DejaVuSans-52" transform="translate(351.3125 0)"/>
+     <use xlink:href="#probe-DejaVuSans-49" transform="translate(412.5 0)"/>
+     <use xlink:href="#probe-DejaVuSans-3" transform="translate(447.703125 0)"/>
+     <use xlink:href="#probe-DejaVuSans-46" transform="translate(479.484375 0)"/>
+     <use xlink:href="#probe-DejaVuSans-58" transform="translate(534.46875 0)"/>
+     <use xlink:href="#probe-DejaVuSans-55" transform="translate(597.84375 0)"/>
+     <use xlink:href="#probe-DejaVuSans-59" transform="translate(638.953125 0)"/>
+     <use xlink:href="#probe-DejaVuSans-44" transform="translate(698.140625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-57" transform="translate(759.421875 0)"/>
+     <use xlink:href="#probe-DejaVuSans-58" transform="translate(798.625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-55" transform="translate(862 0)"/>
+     <use xlink:href="#probe-DejaVuSans-48" transform="translate(900.90625 0)"/>
     </g>
    </g>
    <g id="probe-text_21">
     <g id="probe-patch_48">
-     <path d="M 348.850112 83.696303
-L 428.310112 83.696303
-L 428.310112 73.295678
-L 348.850112 73.295678
+     <path d="M 368.061987 89.297865
+L 409.098237 89.297865
+L 409.098237 67.694115
+L 368.061987 67.694115
 z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
-    <!-- distance_to_apex -->
-    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(350.050112 80.574428) scale(0.08 -0.08)">
-     <defs>
-      <path id="probe-DejaVuSansMono-5b" d="M 3494 3500
-L 2241 1825
-L 3616 0
-L 2950 0
-L 1925 1403
-L 903 0
-L 238 0
-L 1613 1825
-L 359 3500
-L 997 3500
-L 1925 2234
-L 2847 3500
-L 3494 3500
-z
-" transform="scale(0.015625)"/>
-     </defs>
-     <use xlink:href="#probe-DejaVuSansMono-47"/>
-     <use xlink:href="#probe-DejaVuSansMono-4c" transform="translate(60.203125 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-56" transform="translate(120.40625 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-57" transform="translate(180.609375 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-44" transform="translate(240.8125 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-51" transform="translate(301.015625 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-46" transform="translate(361.21875 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-48" transform="translate(421.421875 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-42" transform="translate(481.625 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-57" transform="translate(541.828125 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-52" transform="translate(602.03125 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-42" transform="translate(662.234375 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-44" transform="translate(722.4375 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-53" transform="translate(782.640625 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-48" transform="translate(842.84375 0)"/>
-     <use xlink:href="#probe-DejaVuSansMono-5b" transform="translate(903.046875 0)"/>
+    <!-- radius of -->
+    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(371.088237 75.773646) scale(0.08 -0.08)">
+     <use xlink:href="#probe-DejaVuSans-55"/>
+     <use xlink:href="#probe-DejaVuSans-44" transform="translate(41.109375 0)"/>
+     <use xlink:href="#probe-DejaVuSans-47" transform="translate(102.390625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-4c" transform="translate(165.875 0)"/>
+     <use xlink:href="#probe-DejaVuSans-58" transform="translate(193.65625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-56" transform="translate(257.03125 0)"/>
+     <use xlink:href="#probe-DejaVuSans-3" transform="translate(309.125 0)"/>
+     <use xlink:href="#probe-DejaVuSans-52" transform="translate(340.90625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-49" transform="translate(402.09375 0)"/>
+    </g>
+    <!-- curvature -->
+    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(369.261987 85.375209) scale(0.08 -0.08)">
+     <use xlink:href="#probe-DejaVuSans-46"/>
+     <use xlink:href="#probe-DejaVuSans-58" transform="translate(54.984375 0)"/>
+     <use xlink:href="#probe-DejaVuSans-55" transform="translate(118.359375 0)"/>
+     <use xlink:href="#probe-DejaVuSans-59" transform="translate(159.46875 0)"/>
+     <use xlink:href="#probe-DejaVuSans-44" transform="translate(218.65625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-57" transform="translate(279.9375 0)"/>
+     <use xlink:href="#probe-DejaVuSans-58" transform="translate(319.140625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-55" transform="translate(382.515625 0)"/>
+     <use xlink:href="#probe-DejaVuSans-48" transform="translate(421.421875 0)"/>
     </g>
    </g>
    <g id="probe-text_22">

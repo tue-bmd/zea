@@ -38,7 +38,11 @@ from keras import ops
 import zea
 from zea.beamform import compute_element_normals
 from zea.display import compute_scan_convert_3d_coordinates, frustum_to_xyz
-from zea.probes import create_curved_probe_geometry, create_probe_geometry
+from zea.probes import (
+    create_curved_probe_geometry,
+    create_probe_geometry,
+    fit_curved_probe_radius,
+)
 
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "_static" / "geometry"
 MM = 1e3  # all figures are drawn in mm
@@ -326,17 +330,15 @@ def draw_probe(theme):
     geometry = create_curved_probe_geometry(
         n_el, pitch=2 * radius * np.radians(38) / 16, radius=radius
     )
-    parameters = zea.Parameters(probe_geometry=geometry)
     normals = ops.convert_to_numpy(compute_element_normals(ops.convert_to_tensor(geometry)))
-    distance_to_apex = float(parameters.distance_to_apex) * MM
+    center = np.array([0, 0, -fit_curved_probe_radius(geometry) * MM])
     geometry = geometry * MM
-    apex = np.array([0, 0, -distance_to_apex])
 
     panel = Panel(right, flat, theme, "Curved array")
     panel.line([-34, 0, 0], [34, 0, 0], color="muted", lw=0.8, ls=DASHED)
     panel.text([-34, 0, 0], "$z = 0$", "muted", offset=(2, -9), code=False, box=False)
     for i in (0, -1):
-        panel.line(apex, geometry[i], color="muted", lw=0.8, ls=DASHED)
+        panel.line(center, geometry[i], color="muted", lw=0.8, ls=DASHED)
     panel.line(geometry, color="probe", lw=1.0, alpha=0.5)
     panel.dots(geometry, "probe", size=4.5)
     for i in range(0, n_el, 2):
@@ -346,10 +348,10 @@ def draw_probe(theme):
         geometry[-3] + 9 * normals[-3], "element normals", "probe", offset=(14, -11), code=False
     )
     panel.axes((38, 0, 16), names=("x", "z"))
-    panel.dots(apex, "ink", size=5)
-    panel.text(apex, "apex (centre of curvature)", offset=(0, 10), code=False, box=False)
-    panel.arrow(apex, [0, 0, 0], color="probe", style="<|-|>", lw=0.9)
-    panel.text(0.68 * apex, "distance_to_apex", "probe")
+    panel.dots(center, "probe", size=5)
+    panel.text(center, "centre of curvature", "probe", offset=(0, 10), code=False, box=False)
+    panel.arrow(center, [0, 0, 0], color="probe", style="<|-|>", lw=0.9)
+    panel.text(0.68 * center, "radius of\ncurvature", "probe", code=False)
     panel.text(geometry[0], "probe_geometry", "probe", offset=(-8, 11), box=False)
     right.set_xlim(-42, 42)
     right.set_ylim(-20, 48)
@@ -591,7 +593,7 @@ def draw_grid(theme):
         ]:
             panel.dimension(apex, apex + r * ray, name, shift=shift * outward, at=at, rotation=tilt)
         panel.dimension(
-            apex, [0, 0, 0], "distance_to_apex", shift=(30, 0, 0), color="probe", offset=(42, 0)
+            apex, [0, 0, 0], "distance_to_apex", shift=(30, 0, 0), color="grid", offset=(42, 0)
         )
         radius = rlims[1] + 9
         for i, limit in enumerate(limits):
@@ -738,7 +740,7 @@ def draw_frustum(theme):
         ax.set_ylim(-122, 24)
     panel.axes((78, 62, rlims[1] - distance_to_apex + 16))
     panel.dimension(
-        apex, [0, 0, 0], "distance_to_apex", shift=(-22, 0, 0), color="probe", offset=(-42, 0)
+        apex, [0, 0, 0], "distance_to_apex", shift=(-22, 0, 0), color="grid", offset=(-42, 0)
     )
     return fig
 

@@ -420,10 +420,11 @@ class Parameters(BaseParameters):
     def distance_to_apex(self):
         """The distance from the transducer surface to the apex of the polar pixel grid.
 
-        The apex is the point the beams fan out from. For a curved array it is the centre
-        of curvature, so this is the probe's radius of curvature, fitted from
-        :attr:`probe_geometry`. A flat array has no centre of curvature and its beams
-        originate at the array itself, giving 0. Set it explicitly to override the fit.
+        The apex is the point the rays of the grid fan out from, at
+        ``(0, 0, -distance_to_apex)``. The default only depends on the shape of the probe:
+        the radius of curvature for a curved array, fitted from :attr:`probe_geometry`, and
+        0 for a flat array. Set it explicitly when the beams meet somewhere else, such as in
+        a virtual apex behind a flat array. See :ref:`pixel-grid-geometry`.
         """
         value = self._params.get("distance_to_apex")
         if value is not None:

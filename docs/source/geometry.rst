@@ -22,7 +22,7 @@ Probe
 
 Every position in zea is given in the **transducer frame**, which is right-handed: ``x`` runs
 along the array (lateral), ``y`` across it (elevation) and ``+z`` points into the medium
-(axial, or depth).
+(axial, or depth). The origin is on the array, at its middle for the arrays that zea creates.
 
 .. container:: geometry-figure
 
@@ -45,9 +45,7 @@ along the array (lateral), ``y`` across it (elevation) and ``+z`` points into th
 - ``pitch`` and ``kerf`` are derived by :class:`~zea.Probe` from ``probe_geometry`` and
   ``element_width``, for flat arrays with evenly spaced elements.
 - For a curved array the middle of the array is at the origin and the other elements curve
-  back toward ``-z``. Its centre of curvature is the apex of the polar grid, so
-  :attr:`~zea.Parameters.distance_to_apex` is by default the radius of curvature. It is 0
-  for a flat array.
+  back toward ``-z``.
 - Element normals (:func:`~zea.beamform.compute_element_normals`) are the axes of the receive
   cone set by ``f_number``. For a flat array they all equal ``+z``.
 
@@ -131,6 +129,11 @@ Pixel grid
 ``extent`` is ordered ``(xmin, xmax, ymin, ymax, zmin, zmax)``. For a polar grid its top can
 lie above ``zlims[0]``, because the corners of the inner arc are shallower than the central
 ray. Use :attr:`~zea.Parameters.extent_imshow` to plot an image with matplotlib.
+
+The rays of a polar grid fan out from its apex at ``(0, 0, -distance_to_apex)``. By default
+:attr:`~zea.Parameters.distance_to_apex` follows from the shape of the probe: the radius of
+curvature for a curved array, and 0 for a flat array. The transmits are not taken into
+account, so set it yourself when the beams of a flat array meet in a virtual apex behind it.
 
 Setting ``ylims`` and ``grid_size_y`` turns a cartesian grid into a 3D grid, with ``ylims`` as
 the limits in elevation.

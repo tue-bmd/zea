@@ -3890,12 +3890,12 @@ L 302.999114 112.826151
    <g id="frustum-line2d_62">
     <path d="M 321.538326 35.938496
 L 298.936783 28.924753
-" style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="frustum-line2d_63">
     <path d="M 321.538326 51.046778
 L 299.26897 43.701378
-" style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="frustum-patch_22">
     <path d="M 288.287899 80.428027
@@ -3965,17 +3965,17 @@ z
    <g id="frustum-patch_29">
     <path d="M 300.586597 30.436222
 Q 300.720054 36.830582 300.853511 43.224943
-" style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 298.862109 34.072998
 L 300.586597 30.436222
 L 302.461325 33.997878
 z
-" style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 302.578 39.588167
 L 300.853511 43.224943
 L 298.978784 39.663286
 z
-" style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
    </g>
    <g id="frustum-text_6">
     <!-- Angles -->
@@ -4418,7 +4418,7 @@ z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- distance_to_apex -->
-    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(220.1912 38.963924) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(220.1912 38.963924) scale(0.08 -0.08)">
      <defs>
       <path id="frustum-DejaVuSansMono-47" d="M 2681 3053
 L 2681 4863

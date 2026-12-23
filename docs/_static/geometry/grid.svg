@@ -2524,12 +2524,12 @@ L 227.05728 158.390377
    <g id="grid-line2d_74">
     <path d="M 326.826798 35.979855
 L 369.130345 35.979855
-" style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_75">
     <path d="M 326.826798 88.206454
 L 369.130345 88.206454
-" style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-opacity: 0.6; stroke-width: 0.5; stroke-linecap: round"/>
    </g>
    <g id="grid-line2d_76">
     <path d="M 243.799152 168.851862
@@ -2701,17 +2701,17 @@ z
    <g id="grid-patch_20">
     <path d="M 365.996749 36.986085
 Q 365.996749 62.093154 365.996749 87.200224
-" style="fill: none; stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: none; stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 364.196749 40.586085
 L 365.996749 36.986085
 L 367.796749 40.586085
 z
-" style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 367.796749 83.600224
 L 365.996749 87.200224
 L 364.196749 83.600224
 z
-" style="fill: var(--geometry-probe, #b84a00); stroke: var(--geometry-probe, #b84a00); stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: var(--geometry-grid, #1f7a3d); stroke: var(--geometry-grid, #1f7a3d); stroke-width: 0.9; stroke-linecap: round"/>
    </g>
    <g id="grid-patch_21">
     <path d="M 243.138681 182.148349
@@ -2944,7 +2944,7 @@ z
 " style="fill: var(--color-background-primary, #fefefe); opacity: 0.85"/>
     </g>
     <!-- distance_to_apex -->
-    <g style="fill: var(--geometry-probe, #b84a00)" transform="translate(369.466749 64.171592) scale(0.08 -0.08)">
+    <g style="fill: var(--geometry-grid, #1f7a3d)" transform="translate(369.466749 64.171592) scale(0.08 -0.08)">
      <defs>
       <path id="grid-DejaVuSansMono-44" d="M 2194 1759
 L 2003 1759
