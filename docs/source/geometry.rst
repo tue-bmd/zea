@@ -1,0 +1,201 @@
+.. role:: geometry-probe
+.. role:: geometry-transmit
+.. role:: geometry-grid
+.. role:: geometry-angle
+
+.. _geometry:
+
+Geometry and conventions
+========================
+
+This page shows the names zea uses for positions, distances and angles, in one common frame
+of reference. All lengths are in metres and all angles in radians. The figures are not to
+scale.
+
+Colours mean the same in every figure:
+:geometry-probe:`probe`, :geometry-transmit:`transmit`, :geometry-grid:`pixel grid` and
+:geometry-angle:`angles`.
+
+----------------------------
+Probe
+----------------------------
+
+Every position in zea is given in the **transducer frame**, which is right-handed: ``x`` runs
+along the array (lateral), ``y`` across it (elevation) and ``+z`` points into the medium
+(axial, or depth). The origin is on the array, at its middle for the arrays that zea creates.
+
+.. container:: geometry-figure
+
+   .. raw:: html
+
+      <div role="img" aria-label="Transducer frame with a flat array, and a curved array in the x-z plane">
+
+   .. raw:: html
+      :file: ../_static/geometry/probe.svg
+
+   .. raw:: html
+
+      </div>
+
+   Left: a flat array, seen from behind. Right: a curved array in the x-z plane.
+
+- ``probe_geometry`` holds the element centres ``(x, y, z)``, and
+  :attr:`~zea.Parameters.aperture_size` is the distance between the outermost centres along
+  each axis.
+- ``pitch`` is the distance between the centres of neighbouring elements, and ``kerf`` the
+  gap between them: ``pitch - element_width``.
+- For a curved array the middle of the array is at the origin and the other elements curve
+  back toward ``-z``.
+- Element normals (:func:`~zea.beamform.compute_element_normals`) are the axes of the receive
+  cone set by ``f_number``. For a flat array they all equal ``+z``.
+
+----------------------------
+Transmit
+----------------------------
+
+Each transmit has an origin, a direction and a focus distance along that direction. The
+variables have one entry per transmit:
+
+.. math::
+
+   \text{focal point} = \texttt{transmit\_origins} + \texttt{focus\_distances}
+   \begin{pmatrix} \sin\theta\cos\phi \\ \sin\theta\sin\phi \\ \cos\theta \end{pmatrix}
+
+.. container:: geometry-figure
+
+   .. raw:: html
+
+      <div role="img" aria-label="Origin, focus distance and steering angles of a transmit, and the three wave types">
+
+   .. raw:: html
+      :file: ../_static/geometry/transmit.svg
+
+   .. raw:: html
+
+      </div>
+
+   Top: one transmit in the spherical angles that zea stores, and in the projected angles of the grid, where the beam is projected onto the x-z and y-z planes. Bottom: the sign of the focus distance sets the wave type. These are drawn in the x-z plane (``azimuth_angles = 0``), where :math:`\theta` equals the lateral angle.
+
+.. _angle-conventions:
+
+Angle conventions
+~~~~~~~~~~~~~~~~~
+
+The direction of a transmit is stored in `spherical coordinates
+<https://en.wikipedia.org/wiki/Spherical_coordinate_system>`_ (physics convention,
+ISO 80000-2):
+
+- ``polar_angles``, :math:`\theta`: the angle between the direction and the ``+z`` axis.
+  Signed, positive toward ``+x``.
+- ``azimuth_angles``, :math:`\phi`: the rotation of the direction around the ``z`` axis,
+  measured from ``+x``. Zero for 2D imaging. In 3D, kept in :math:`(-\pi/2, \pi/2]`, so the
+  sign of :math:`\theta` still gives the side in ``x``.
+
+The :ref:`pixel grid <pixel-grid-geometry>` and :ref:`scan conversion <frustum-geometry>` use
+two other angles: the **lateral angle** and the **elevation angle**. These are the angles
+from ``+z`` after projecting the direction onto the x-z and y-z planes, positive toward ``+x``
+and ``+y``.
+
+.. _angle-conversion:
+
+To find where a transmit falls on the grid, convert its angles:
+
+.. math::
+
+   \text{lateral angle} &= \operatorname{atan}(x/z) = \operatorname{atan}(\tan\theta\cos\phi) \\
+   \text{elevation angle} &= \operatorname{atan}(y/z) = \operatorname{atan}(\tan\theta\sin\phi)
+
+A transmit steered only along the array has a lateral angle equal to :math:`\theta`.
+
+.. note::
+
+   In ultrasound, "azimuth" usually names the *lateral* direction, along the array (``x``).
+   In zea, azimuth :math:`\phi` is the rotation around the ``z`` axis. "Elevation" keeps its
+   ultrasound meaning: the tilt toward ``y``, across the array.
+
+.. _pixel-grid-geometry:
+
+----------------------------
+Pixel grid
+----------------------------
+
+.. container:: geometry-figure
+
+   .. raw:: html
+
+      <div role="img" aria-label="Cartesian and polar pixel grids in front of the same curved array">
+
+   .. raw:: html
+      :file: ../_static/geometry/grid.svg
+
+   .. raw:: html
+
+      </div>
+
+   A cartesian and a polar grid in front of the same curved array.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * -
+     - ``grid_type="cartesian"``
+     - ``grid_type="polar"``
+   * - :attr:`~zea.Parameters.zlims`
+     - Depth of the first and last row
+     - The same, along the central ray
+   * - Lateral limits
+     - :attr:`~zea.Parameters.xlims`
+     - :attr:`~zea.Parameters.lateral_angle_limits`; ``xlims`` does not set the grid's width
+   * - :attr:`~zea.Parameters.rlims`
+     - Not used
+     - ``zlims + distance_to_apex``, radii from the apex
+   * - ``grid_size_z``, ``grid_size_x``
+     - Pixels along ``z`` and ``x``
+     - Pixels along each ray, and number of rays
+   * - Pixel spacing
+     - ``dz``, ``dx``
+     - ``dr``, ``d_lateral_angle``
+   * - :attr:`~zea.Parameters.extent`
+     - ``xlims`` and ``zlims``
+     - Bounding box of the sector, which is also the image after scan conversion
+
+``extent`` is ordered ``(xmin, xmax, ymin, ymax, zmin, zmax)``. For a polar grid its top can
+lie above ``zlims[0]``, because the corners of the inner arc are shallower than the central
+ray.
+
+The rays of a polar grid fan out from its apex at ``(0, 0, -distance_to_apex)``. Radii are
+measured from there, while depth is measured from the array. See
+:attr:`~zea.Parameters.distance_to_apex` for its default.
+
+The shape of :attr:`~zea.Parameters.grid` is ``(grid_size_z, grid_size_x, 3)``, with depth
+first, while each position is ``(x, y, z)``. Setting ``ylims`` and ``grid_size_y`` makes a
+cartesian grid 3D, with shape ``(grid_size_z, grid_size_x, grid_size_y, 3)``.
+
+.. _frustum-geometry:
+
+----------------------------
+3D frustum
+----------------------------
+
+A frustum extends the 2D sector of a polar grid in elevation. Its samples are given by a
+radius, a lateral angle and an elevation angle, with limits ``rlims``,
+``lateral_angle_limits`` and ``elevation_angle_limits``.
+
+.. container:: geometry-figure
+
+   .. raw:: html
+
+      <div role="img" aria-label="3D frustum with its radius, lateral angle and elevation angle limits">
+
+   .. raw:: html
+      :file: ../_static/geometry/frustum.svg
+
+   .. raw:: html
+
+      </div>
+
+   Left: the sampled volume and the bounding box of the converted volume. Right: the x-z and y-z planes through the apex, in which the angles are measured. Dashed lines there are hidden behind the x-z plane.
+
+The inner and outer surfaces are parts of a sphere around the apex, see
+:func:`~zea.display.frustum_to_xyz`.

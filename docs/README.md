@@ -33,6 +33,18 @@ make docs-clean && make docs-build
 
 This will generate the HTML documentation in `docs/_build/html`.
 
+### Quick rebuild
+
+After a full build, you can rebuild only the pages that changed. From the `docs` directory, run:
+
+```sh
+sphinx-build -b html -j 8 source _build/html
+```
+
+This skips regenerating the API and parameter pages, which `make docs-build` does every time. Run
+`make docs-build` again after adding or removing a module or changing the parameters, and before
+you rely on the result: a quick rebuild only shows warnings for the pages it rebuilds.
+
 ## 3. View the documentation
 
 Open the generated documentation in your browser:

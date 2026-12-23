@@ -220,7 +220,7 @@ class Parameters(BaseParameters):
     """Dynamic range for image display in dB, shape (2,) as (min_dB, max_dB)."""
 
     resolution: float | None
-    """Resolution for scan conversion [mm/pixel]. If None, computed from the image."""
+    """Pixel size of the scan-converted image [m]. If None, computed from the image."""
 
     f_number: float
     """F-number of the transducer. Defaults to 1.0."""
@@ -420,10 +420,11 @@ class Parameters(BaseParameters):
     def distance_to_apex(self):
         """The distance from the transducer surface to the apex of the polar pixel grid.
 
-        The apex is the point the beams fan out from. For a curved array it is the centre
-        of curvature, so this is the probe's radius of curvature, fitted from
-        :attr:`probe_geometry`. A flat array has no centre of curvature and its beams
-        originate at the array itself, giving 0. Set it explicitly to override the fit.
+        The apex is the point the rays of the grid fan out from, at
+        ``(0, 0, -distance_to_apex)``. The default only depends on the shape of the probe:
+        the radius of curvature for a curved array, fitted from :attr:`probe_geometry`, and
+        0 for a flat array. Set it explicitly when the beams meet somewhere else, such as in
+        a virtual apex behind a flat array. See :ref:`pixel-grid-geometry`.
         """
         value = self._params.get("distance_to_apex")
         if value is not None:
@@ -649,7 +650,7 @@ class Parameters(BaseParameters):
     def grid_size_y(self):
         """Grid height in pixels. For a cartesian grid, this is the vertical (y) pixels in the grid,
         set to prevent aliasing if not provided. For a polar grid, this can be thought of as
-        the number for rays in the azimuthal direction. For 2D setups (no elevation extent in
+        the number of rays in elevation. For 2D setups (no elevation extent in
         :attr:`ylims`), the default is 1.
         """
         grid_size_y = self._params.get("grid_size_y")
@@ -809,7 +810,7 @@ class Parameters(BaseParameters):
 
     @cache_with_dependencies("extent")
     def extent_imshow(self):
-        """The extent of the beamforming grid in the format: (xmin, xmax, ymin, ymax, zmin, zmax).
+        """The x and z limits of :attr:`extent`, ordered for matplotlib's ``plt.imshow``.
 
         Returns:
             np.ndarray: The extent of the beamforming grid in the format (xmin, xmax, zmax, zmin).
