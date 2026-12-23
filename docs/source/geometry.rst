@@ -73,7 +73,7 @@ A transmit has an origin, a direction and a focus distance along that direction:
 
       </div>
 
-   Top: one transmit in the spherical angles that zea stores, and in the projected angles of the grid, where the beam is projected onto the x-z and y-z planes. Bottom: the sign of the focus distance sets the wave type.
+   Top: one transmit in the spherical angles that zea stores, and in the projected angles of the grid, where the beam is projected onto the x-z and y-z planes. Bottom: the sign of the focus distance sets the wave type. These are drawn in the x-z plane (``azimuth_angles = 0``), where :math:`\theta` equals the lateral angle.
 
 Each of these variables has one entry per transmit. The stored angles and the grid angles are
 the same for a transmit steered only along the array, and differ once it is also steered in
