@@ -568,9 +568,6 @@ def draw_grid(theme):
                 panel.text([x / 2, 0, z], name)
             panel.line([0, 0, z - 2], [0, 0, z + 2], color="ink", lw=0.7)
             panel.text([0, 0, z], "$x = 0$", "muted", offset=(0, -11), code=False, box=False)
-            a, b, c = grid[7, -2], grid[7, -1], grid[8, -1]
-            panel.dimension(a, b, "dx", color="grid", offset=(0, 8))
-            panel.dimension(b, c, "dz", shift=(4, 0, 0), color="grid", offset=(12, 0))
             panel.text([x1, 0, z0], "extent", "grid", offset=(20, -4), box=False)
             continue
 
@@ -613,12 +610,6 @@ def draw_grid(theme):
         panel.line([0, 0, radius + apex[2] - 2], [0, 0, radius + apex[2] + 2], lw=0.7)
         panel.dots(apex, "ink", size=5)
         panel.text(apex, "apex", offset=(0, 9), code=False, box=False)
-        a, b, c = grid[7, -2], grid[7, -1], grid[8, -1]
-        panel.dimension(
-            b, c, "dr", shift=4 * direction(limits[1] + np.pi / 2), color="grid", offset=(10, 5)
-        )
-        a, b = grid[8, -2], grid[8, -1]
-        panel.dimension(a, b, "d_lateral_angle", color="grid", offset=(-31, 9))
 
     axes[0].set_xlim(-80, 80)
     axes[1].set_xlim(-80, 80)
