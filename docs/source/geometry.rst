@@ -77,6 +77,44 @@ A transmit has an origin, a direction and a focus distance along that direction:
 
 Each of these variables has one entry per transmit.
 
+.. _angle-conventions:
+
+Angle conventions
+~~~~~~~~~~~~~~~~~
+
+The direction of a transmit is stored in `spherical coordinates
+<https://en.wikipedia.org/wiki/Spherical_coordinate_system>`_ (physics convention,
+ISO 80000-2):
+
+- ``polar_angles``, :math:`\theta`: the angle between the direction and the ``+z`` axis.
+  Signed, positive toward ``+x``.
+- ``azimuth_angles``, :math:`\phi`: the rotation of the direction around the ``z`` axis,
+  measured from ``+x``. Zero for 2D imaging. In 3D, kept in :math:`(-\pi/2, \pi/2]`, so the
+  sign of :math:`\theta` still gives the side in ``x``.
+
+The :ref:`pixel grid <pixel-grid-geometry>` and :ref:`scan conversion <frustum-geometry>` use
+two other angles: the **lateral angle** and the **elevation angle**. These are the angles
+from ``+z`` after projecting the direction onto the x-z and y-z planes, positive toward ``+x``
+and ``+y``.
+
+.. _angle-conversion:
+
+To find where a transmit falls on the grid, convert its angles:
+
+.. math::
+
+   \text{lateral angle} &= \operatorname{atan}(x/z) = \operatorname{atan}(\tan\theta\cos\phi) \\
+   \text{elevation angle} &= \operatorname{atan}(y/z) = \operatorname{atan}(\tan\theta\sin\phi)
+
+A transmit steered only along the array has a lateral angle equal to :math:`\theta`.
+Once it is also steered in elevation, the two differ.
+
+.. note::
+
+   In ultrasound, "azimuth" usually names the *lateral* direction, along the array (``x``).
+   In zea, azimuth :math:`\phi` is the rotation around the ``z`` axis. "Elevation" keeps its
+   ultrasound meaning: the tilt toward ``y``, across the array.
+
 .. _pixel-grid-geometry:
 
 ----------------------------
@@ -128,6 +166,11 @@ Pixel grid
 lie above ``zlims[0]``, because the corners of the inner arc are shallower than the central
 ray. Use :attr:`~zea.Parameters.extent_imshow` to plot an image with matplotlib.
 
+A pixel of a polar grid is given by a radius and a lateral angle. The **radius** is the
+distance from the apex of the grid, not the depth, which is measured from the array. The
+**lateral angle** is the angle of the pixel's ray from ``+z``, positive toward ``+x``. Rows run
+over ``rlims`` and columns over ``lateral_angle_limits``.
+
 The rays of a polar grid fan out from its apex at ``(0, 0, -distance_to_apex)``. By default
 :attr:`~zea.Parameters.distance_to_apex` follows from the shape of the probe: the radius of
 curvature for a curved array, and 0 for a flat array. The transmits are not taken into
@@ -139,6 +182,8 @@ the limits in elevation.
 Depth comes first in the shape of :attr:`~zea.Parameters.grid`, while each position is
 ``(x, y, z)``: the shape is ``(grid_size_z, grid_size_x, 3)``, or
 ``(grid_size_z, grid_size_x, grid_size_y, 3)`` for a 3D grid.
+
+.. _frustum-geometry:
 
 ----------------------------
 3D frustum
@@ -166,90 +211,3 @@ these variables describe scan conversion and not a beamforming grid.
 A sample at radius :math:`r` lies at that distance from the apex, also at the corners of the
 volume, so the inner and outer surfaces are parts of a sphere. See
 :func:`~zea.display.frustum_to_xyz` for the conversion.
-
-.. _angle-conventions:
-
-----------------------------
-Angle conventions
-----------------------------
-
-zea uses two separate angle systems. They are not the same coordinates: a transmit's
-:math:`\theta` is not directly a grid angle. Convert between them with the formula
-:ref:`below <angle-conversion>`.
-
-**Transmit directions (spherical).** Each transmit's steering direction is stored in
-`spherical coordinates <https://en.wikipedia.org/wiki/Spherical_coordinate_system>`_
-(physics convention, ISO 80000-2), as in the file format.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 12 18 46 24
-
-   * - Symbol
-     - Name
-     - Meaning
-     - Variables
-   * - :math:`\theta`
-     - Polar angle (spherical)
-     - Angle between a transmit direction and the ``+z`` axis. Signed, positive toward
-       ``+x``.
-     - ``polar_angles``, one per transmit
-   * - :math:`\phi`
-     - Azimuth angle (spherical)
-     - Rotation of a transmit direction around the ``z`` axis, measured from ``+x``.
-       Zero for 2D imaging. In 3D, kept in :math:`(-\pi/2, \pi/2]`, so the sign of
-       :math:`\theta` still gives the side in ``x``.
-     - ``azimuth_angles``, one per transmit
-
-**Grid and scan conversion (projected).** Polar grids and scan conversion use a radius
-plus angles projected onto the x-z and y-z planes, so a 3D volume is a frustum that
-extends the 2D sector in elevation.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 12 18 46 24
-
-   * - Symbol
-     - Name
-     - Meaning
-     - Variables
-   * - :math:`r`, :math:`\rho`
-     - Radius
-     - Distance from the apex of the polar grid. Not the depth, which is measured from the
-       array.
-     - ``rlims``, first and last row of a polar grid; ``radius`` in the frustum functions
-       (:func:`zea.display.frustum_to_xyz` etc.); ``n_r`` rows; ``dr`` row spacing from
-       :class:`zea.ops.ScanConvert`
-   * - :math:`\operatorname{atan}(x/z)`
-     - Lateral angle
-     - Angle from ``+z`` within the x-z plane, signed, positive toward ``+x``. In 3D, the
-       angle of the direction's projection onto that plane.
-     - ``lateral_angle_limits``, first and last column of a polar grid; ``lateral_angle``
-       in the frustum functions; ``n_lateral_angles`` columns; ``d_lateral_angle`` column
-       spacing
-   * - :math:`\operatorname{atan}(y/z)`
-     - Elevation angle
-     - Angle from ``+z`` within the y-z plane, signed, positive toward ``+y``. Only in 3D.
-     - ``elevation_angle_limits``, first and last slice of a 3D frustum;
-       ``elevation_angle`` in the frustum functions; ``n_elevation_angles`` slices;
-       ``d_elevation_angle`` slice spacing
-
-.. _angle-conversion:
-
-**From transmit to grid.** To find where a transmit falls on the grid, convert its
-spherical angles:
-
-.. math::
-
-   \operatorname{atan}(x/z) = \operatorname{atan}(\tan\theta\cos\phi), \qquad
-   \operatorname{atan}(y/z) = \operatorname{atan}(\tan\theta\sin\phi)
-
-A transmit steered only along the array has a lateral angle equal to :math:`\theta`.
-Once it is also steered in elevation, the two differ.
-
-.. note::
-
-   **Ultrasound jargon.** In ultrasound, "azimuth" usually names the *lateral* direction,
-   along the array (``x``). In zea, azimuth :math:`\phi` is the rotation around the ``z``
-   axis, as in spherical coordinates. "Elevation" keeps its ultrasound meaning: the tilt
-   toward ``y``, across the array.
