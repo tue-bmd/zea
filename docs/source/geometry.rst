@@ -53,7 +53,8 @@ along the array (lateral), ``y`` across it (elevation) and ``+z`` points into th
 Transmit
 ----------------------------
 
-A transmit has an origin, a direction and a focus distance along that direction:
+Each transmit has an origin, a direction and a focus distance along that direction. The
+variables have one entry per transmit:
 
 .. math::
 
@@ -74,8 +75,6 @@ A transmit has an origin, a direction and a focus distance along that direction:
       </div>
 
    Top: one transmit in the spherical angles that zea stores, and in the projected angles of the grid, where the beam is projected onto the x-z and y-z planes. Bottom: the sign of the focus distance sets the wave type. These are drawn in the x-z plane (``azimuth_angles = 0``), where :math:`\theta` equals the lateral angle.
-
-Each of these variables has one entry per transmit.
 
 .. _angle-conventions:
 
@@ -107,7 +106,6 @@ To find where a transmit falls on the grid, convert its angles:
    \text{elevation angle} &= \operatorname{atan}(y/z) = \operatorname{atan}(\tan\theta\sin\phi)
 
 A transmit steered only along the array has a lateral angle equal to :math:`\theta`.
-Once it is also steered in elevation, the two differ.
 
 .. note::
 
@@ -164,24 +162,17 @@ Pixel grid
 
 ``extent`` is ordered ``(xmin, xmax, ymin, ymax, zmin, zmax)``. For a polar grid its top can
 lie above ``zlims[0]``, because the corners of the inner arc are shallower than the central
-ray. Use :attr:`~zea.Parameters.extent_imshow` to plot an image with matplotlib.
+ray.
 
-A pixel of a polar grid is given by a radius and a lateral angle. The **radius** is the
-distance from the apex of the grid, not the depth, which is measured from the array. The
-**lateral angle** is the angle of the pixel's ray from ``+z``, positive toward ``+x``. Rows run
-over ``rlims`` and columns over ``lateral_angle_limits``.
+The rays of a polar grid fan out from its apex at ``(0, 0, -distance_to_apex)``. Radii are
+measured from there, while depth is measured from the array. By default
+:attr:`~zea.Parameters.distance_to_apex` is the radius of curvature for a curved array and 0
+for a flat array. The transmits are not taken into account, so set it yourself when the beams
+of a flat array meet in a virtual apex behind it.
 
-The rays of a polar grid fan out from its apex at ``(0, 0, -distance_to_apex)``. By default
-:attr:`~zea.Parameters.distance_to_apex` follows from the shape of the probe: the radius of
-curvature for a curved array, and 0 for a flat array. The transmits are not taken into
-account, so set it yourself when the beams of a flat array meet in a virtual apex behind it.
-
-Setting ``ylims`` and ``grid_size_y`` turns a cartesian grid into a 3D grid, with ``ylims`` as
-the limits in elevation.
-
-Depth comes first in the shape of :attr:`~zea.Parameters.grid`, while each position is
-``(x, y, z)``: the shape is ``(grid_size_z, grid_size_x, 3)``, or
-``(grid_size_z, grid_size_x, grid_size_y, 3)`` for a 3D grid.
+The shape of :attr:`~zea.Parameters.grid` is ``(grid_size_z, grid_size_x, 3)``, with depth
+first, while each position is ``(x, y, z)``. Setting ``ylims`` and ``grid_size_y`` makes a
+cartesian grid 3D, with shape ``(grid_size_z, grid_size_x, grid_size_y, 3)``.
 
 .. _frustum-geometry:
 
@@ -189,9 +180,9 @@ Depth comes first in the shape of :attr:`~zea.Parameters.grid`, while each posit
 3D frustum
 ----------------------------
 
-:func:`~zea.display.scan_convert_3d` converts a volume sampled in radius, lateral angle and
-elevation angle, a frustum, to a cartesian volume. Beamforming on a polar grid is 2D only, so
-these variables describe scan conversion and not a beamforming grid.
+A frustum extends the 2D sector of a polar grid in elevation. Its samples are given by a
+radius, a lateral angle and an elevation angle, with limits ``rlims``,
+``lateral_angle_limits`` and ``elevation_angle_limits``.
 
 .. container:: geometry-figure
 
@@ -208,6 +199,5 @@ these variables describe scan conversion and not a beamforming grid.
 
    Left: the sampled volume and the bounding box of the converted volume. Right: the x-z and y-z planes through the apex, in which the angles are measured. Dashed lines there are hidden behind the x-z plane.
 
-A sample at radius :math:`r` lies at that distance from the apex, also at the corners of the
-volume, so the inner and outer surfaces are parts of a sphere. See
-:func:`~zea.display.frustum_to_xyz` for the conversion.
+The inner and outer surfaces are parts of a sphere around the apex, see
+:func:`~zea.display.frustum_to_xyz`.
