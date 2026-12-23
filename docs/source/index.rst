@@ -79,6 +79,7 @@ Check out the :doc:`about` page for the motivation behind ``zea`` and the :ref:`
    _autosummary/zea
    data-acquisition
    config
+   geometry
    pipeline
    models
    agent

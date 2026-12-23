@@ -185,3 +185,50 @@ body[data-theme="dark"] .admonition.citation-admonition {
 .example-card-tags span + span::before {
   content: " · ";
 }
+
+/* geometry.rst -- figures drawn by docs/source/geometry_figures.py. The SVGs are
+   inlined and use these variables, so they follow furo's theme toggle. */
+body {
+  --geometry-probe: #b84a00;
+  --geometry-transmit: #1261c4;
+  --geometry-grid: #1f7a3d;
+  --geometry-angle: #9b2fae;
+}
+
+body[data-theme="dark"] {
+  --geometry-probe: #ff9d5c;
+  --geometry-transmit: #74b3ff;
+  --geometry-grid: #6fd08c;
+  --geometry-angle: #e29af0;
+}
+
+@media (prefers-color-scheme: dark) {
+  body:not([data-theme="light"]) {
+    --geometry-probe: #ff9d5c;
+    --geometry-transmit: #74b3ff;
+    --geometry-grid: #6fd08c;
+    --geometry-angle: #e29af0;
+  }
+}
+
+.geometry-probe { color: var(--geometry-probe); font-weight: 600; }
+.geometry-transmit { color: var(--geometry-transmit); font-weight: 600; }
+.geometry-grid { color: var(--geometry-grid); font-weight: 600; }
+.geometry-angle { color: var(--geometry-angle); font-weight: 600; }
+
+.geometry-figure {
+  margin: 2em 0;
+}
+
+.geometry-figure svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.geometry-figure > p {
+  margin-top: 0.75em;
+  font-style: italic;
+  color: var(--color-foreground-secondary, #666);
+  text-align: center;
+}

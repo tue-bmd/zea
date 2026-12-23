@@ -220,7 +220,7 @@ class Parameters(BaseParameters):
     """Dynamic range for image display in dB, shape (2,) as (min_dB, max_dB)."""
 
     resolution: float | None
-    """Resolution for scan conversion [mm/pixel]. If None, computed from the image."""
+    """Pixel size of the scan-converted image [m]. If None, computed from the image."""
 
     f_number: float
     """F-number of the transducer. Defaults to 1.0."""
@@ -649,7 +649,7 @@ class Parameters(BaseParameters):
     def grid_size_y(self):
         """Grid height in pixels. For a cartesian grid, this is the vertical (y) pixels in the grid,
         set to prevent aliasing if not provided. For a polar grid, this can be thought of as
-        the number for rays in the azimuthal direction. For 2D setups (no elevation extent in
+        the number of rays in elevation. For 2D setups (no elevation extent in
         :attr:`ylims`), the default is 1.
         """
         grid_size_y = self._params.get("grid_size_y")
@@ -809,7 +809,7 @@ class Parameters(BaseParameters):
 
     @cache_with_dependencies("extent")
     def extent_imshow(self):
-        """The extent of the beamforming grid in the format: (xmin, xmax, ymin, ymax, zmin, zmax).
+        """The x and z limits of :attr:`extent`, ordered for matplotlib's ``plt.imshow``.
 
         Returns:
             np.ndarray: The extent of the beamforming grid in the format (xmin, xmax, zmax, zmin).

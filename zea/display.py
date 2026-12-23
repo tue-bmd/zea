@@ -523,7 +523,7 @@ def compute_scan_convert_2d_coordinates(
         # arc length along the polar direction at 1/4 depth
         sRT = 0.25 * (rho[0] + rho[-1]) * d_theta
         # average of arc lengths and radial step
-        resolution = ops.mean([sRT, d_rho])  # mm per pixel
+        resolution = ops.mean([sRT, d_rho])  # same unit as rlims, per pixel
 
     x_vec = ops.arange(x_lim[0], x_lim[1], resolution)
     z_vec = ops.arange(z_lim[0], z_lim[1], resolution)
@@ -724,7 +724,7 @@ def compute_scan_convert_3d_coordinates(
         # arc length along constant theta at 1/4 depth
         sRP = 0.25 * (rho[0] + rho[-1]) * d_phi
         # average of arc lengths and radial step
-        resolution = ops.mean([sRT, sRP, d_rho])  # mm per pixel
+        resolution = ops.mean([sRT, sRP, d_rho])  # same unit as rlims, per pixel
 
     z_vec = ops.arange(z_lim[0], z_lim[1], resolution)
     x_vec = ops.arange(x_lim[0], x_lim[1], resolution)
