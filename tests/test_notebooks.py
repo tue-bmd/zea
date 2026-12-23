@@ -18,7 +18,6 @@ Or to run a specific notebook:
 
 import contextlib
 import os
-import shutil
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 
@@ -31,7 +30,8 @@ import pytest
 
 from . import _notebook_timings
 
-CONFIG_DIR = Path("configs")
+# Absolute, because the notebooks do not run in the repo root (see `_execute_notebook`)
+CONFIG_DIR = Path("configs").resolve()
 
 # Automatically discover notebooks
 NOTEBOOKS_DIR = Path("docs/source/notebooks")
@@ -204,6 +204,7 @@ def _execute_notebook(notebook, output_path, parameters=None, cell_timeout=DEFAU
     the source of the cell that hung, which is what makes a stall diagnosable from a CI
     log alone.
     """
+    output_path = Path(output_path).resolve()
     with _capped_cpu_affinity():
         return pm.execute_notebook(
             input_path=str(notebook),
@@ -211,6 +212,7 @@ def _execute_notebook(notebook, output_path, parameters=None, cell_timeout=DEFAU
             kernel_name="python3",
             parameters=parameters or {},
             execution_timeout=cell_timeout,
+            cwd=str(output_path.parent),
         )
 
 
@@ -220,31 +222,6 @@ def _notebook_case(notebook):
 
 
 NOTEBOOK_CASES = [_notebook_case(notebook) for notebook in NOTEBOOKS]
-
-
-# Files the notebooks write into the working directory to be self-contained. They are
-# part of what the notebook demonstrates, so they belong in the notebook rather than in
-# a fixture -- but a test run should not leave them behind in a checkout.
-NOTEBOOK_ARTIFACTS = (Path("users.yaml"), Path("zea-data"))
-
-
-@pytest.fixture(autouse=True)
-def clean_notebook_artifacts():
-    """Remove working-directory files a notebook created, keeping anything pre-existing.
-
-    ``zea_local_data.ipynb`` writes a ``users.yaml`` and a data folder so that it runs
-    warning-free on a machine that has never seen zea. Anything already present belongs
-    to the developer running the tests and is left untouched.
-    """
-    pre_existing = {path for path in NOTEBOOK_ARTIFACTS if path.exists()}
-    yield
-    for path in NOTEBOOK_ARTIFACTS:
-        if path in pre_existing or not path.exists():
-            continue
-        if path.is_dir():
-            shutil.rmtree(path)
-        else:
-            path.unlink()
 
 
 @pytest.mark.notebook
@@ -327,3 +304,17 @@ def test_cell_timeout_does_not_disturb_normal_execution(tmp_path):
     _execute_notebook(notebook, output_path, cell_timeout=DEFAULT_CELL_TIMEOUT)
 
     assert output_path.exists()
+
+
+def test_notebook_files_stay_out_of_the_checkout(tmp_path):
+    """Files saved under a relative path land next to the output notebook."""
+    notebook = _write_notebook(
+        tmp_path / "writes.ipynb",
+        ["from pathlib import Path\nPath('figure.png').touch()"],
+    )
+    output_dir = tmp_path / "run"
+    output_dir.mkdir()
+
+    _execute_notebook(notebook, output_dir / "out.ipynb")
+
+    assert (output_dir / "figure.png").exists()
